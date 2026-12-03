@@ -9,17 +9,19 @@
 ## 常用命令
 
 ```bash
-bash -n 00-tui.sh && shellcheck -S warning 00-tui.sh   # 改完必须双绿
-bash -n comfyui-tui.sh && shellcheck -S warning comfyui-tui.sh
-bash tools/sync_check.sh                                # 必须输出「一致性 OK」（职责见「文档结构」）
+bash tools/build.sh && bash tools/build.sh --check       # 从 src/ 拼装根目录双入口并校验字节一致
+bash -n 00-tui.sh comfyui-tui.sh tunnel-tui.sh           # 语法检查
+shellcheck -S warning 00-tui.sh comfyui-tui.sh tunnel-tui.sh  # 改完必须双绿
+bash tools/sync_check.sh                                 # 必须输出「一致性 OK」（职责见「文档结构」）
+bash tests/run.sh                                        # 本地隔离打桩与 CLI 回归测试
 ```
 
-本地验证除上述语法/静态检查、一致性检查与真机验收（Snapshot 保护的 VPS 全流程）外，新架构将配套**构建拼装脚本**与**本地隔离打桩行为测试**（覆盖缺 UFW、多 `AllowUsers`、未刷新 apt 索引等老机器场景）。shellcheck 不在 PATH 时可用 `python -m pip install shellcheck-py`，可执行文件在 `~/AppData/Roaming/Python/Python3XX/Scripts/shellcheck.exe`。
+本地验证除上述构建校验、语法/静态检查、一致性检查、隔离打桩行为测试（覆盖缺 UFW、多 `AllowUsers`、SSH 参数解析、免特权 CLI 参数等）外，涉及 SSH/UFW/驱动的核心改动仍需真机验收（Snapshot 保护的 VPS 全流程）。shellcheck 不在 PATH 时可用 `python -m pip install shellcheck-py`，可执行文件在 `~/AppData/Roaming/Python/Python3XX/Scripts/shellcheck.exe`。
 
 ## 架构与硬约束
 
-- **交付单文件与源码模块化分离**：对外交付的 `00-tui.sh` 与 `comfyui-tui.sh` 必须保持单文件自包含（用户侧不 `source` 仓库内任何文件）；启动只做环境前置检查（root / TTY / 发行版）、原生状态探测、绘制菜单——**不装软件、不初始化系统、不写文件**。**源码层允许拆分为共享原语库（UI / 备份 / 原生探测 / apt 兜底等）与独立功能模块，并通过构建脚本拼装生成根目录两个单文件入口**（具体目录与构建契约由新 ADR 规定；在构建链路落地前，仍直接维护两个入口文件）。
-- **第二入口 `comfyui-tui.sh`**：与 `00-tui.sh` 并列；默认 `--listen 0.0.0.0:8188`，GPU 模式要求驱动 >=580（CUDA 13），root-only，Ubuntu 22.04/24.04 一等；构建链路落地前共享 UI 原语允许重复，状态只读原生来源。详见 `docs/adr/0004-comfyui-entry.md` 与 `comfyui-docs/codewiki/architecture.md`。
+- **交付单文件与源码模块化分离**：对外交付的 `00-tui.sh`、`comfyui-tui.sh` 与 `tunnel-tui.sh` 必须保持单文件自包含（用户侧不 `source` 仓库内任何文件）；启动只做 CLI 元信息响应（`--version`/`--help`）或环境前置检查（root / TTY / 发行版）、原生状态探测、绘制菜单——**不装软件、不初始化系统、不写文件**。按 `docs/adr/0005-modular-source-build.md` 与 `docs/adr/0006-local-tunnel-entry.md`，`00-tui.sh` 与 `comfyui-tui.sh` 的源码拆分在 `src/lib/`、`src/00-tui/`、`src/comfyui/`，**修改逻辑必须编辑 `src/` 下对应模块并运行 `bash tools/build.sh` 重新生成根目录入口**（禁止仅手改根目录构建产物）；`tunnel-tui.sh` 为兼容 macOS Bash 3.2+ 独立直接维护。
+- **第二入口 `comfyui-tui.sh`**：与 `00-tui.sh` 并列；默认 `--listen 0.0.0.0:8188`，GPU 模式要求驱动 >=580（CUDA 13），root-only，Ubuntu 22.04/24.04 一等；与 `00-tui.sh` 共享 `src/lib/` 原语，状态只读原生来源。详见 `docs/adr/0004-comfyui-entry.md` 与 `comfyui-docs/codewiki/architecture.md`。
 - **功能独立性（老机器优先）**：`1`–`9` 各功能模块必须状态自洽、可独立执行，不得强依赖“先跑过 `0`”或其他无关模块的状态与副作用；跨模块所需上下文（如管理员账号、apt 索引、防火墙状态）按需延迟解析或提供兜底，避免进入无关菜单即被前置提问阻断。
 - **不保存项目私有状态**：没有 conf 文件、没有进度标记。状态一律读原生来源（`sshd -T` / `ss -tln` / `ufw status` / `authorized_keys` / `passwd -S` / `sudo -l -U` / `fail2ban-client` / `/proc/swaps` / `sysctl` / `20auto-upgrades`）；用户输入的偏好只存在于本次进程。旧 VPS 上的 `/root/.vps-init.conf` 不迁移、不读取、不删除。**要重新引入私有状态文件，先写 ADR**。
 - **三条铁律（按防火墙模式分级落实）**：UFW 先于 sshd；密钥先于禁密码；改 sshd 后旧会话不关。当检测到 UFW 为 `active` 时，强制执行目标端口与迁移期旧端口放行自检；当 UFW 未安装或 `inactive`（如老机器使用云安全组、`nftables`、`iptables`）时，改为明确警告并要求用户显式确认外部防火墙已放行后才允许继续 `ssh_harden` / 改端口，配合双闸门落实防锁死。
@@ -31,7 +33,7 @@ bash tools/sync_check.sh                                # 必须输出「一致�
 
 ## 工作区规范（保持干净、结构化）
 
-- **根目录只放**：三个入口脚本 `00-tui.sh`、`comfyui-tui.sh`、`tunnel-tui.sh`、入口文档 `README.md`、项目上下文 `AGENTS.md` 与仓库配置（`.gitignore`/`.gitattributes`）。其他一切进 `docs/`、`comfyui-docs/`、`tools/`、`.omp/`（及新 ADR 落地的源码/测试目录如 `src/`、`tests/`）。禁止在根目录堆放临时/备份/试验文件。
+- **根目录只放**：三个入口脚本 `00-tui.sh`、`comfyui-tui.sh`、`tunnel-tui.sh`、入口文档 `README.md`、项目上下文 `AGENTS.md`、开源协议 `LICENSE` 与仓库配置（`.gitignore`/`.gitattributes`）。其他一切进 `src/`、`tests/`、`docs/`、`comfyui-docs/`、`tools/`、`.github/`、`.omp/`。禁止在根目录堆放临时/备份/试验文件。
 - **脚手架留在工作区内、交付前清空**：测试脚本、打桩环境、调试输出、提交消息草稿、历史改写脚本、中间产物（`*.bak`/`*.old`）一律放工作区内的 `.scratch/`（已 gitignore），交付前清空该目录（目录本身可留）。**NEVER 往工作区外写文件**——不碰 `E:/tmp`、`/tmp`、`~` 或仓库外任何路径。工作区边界由用户授予，仓库内的规则文件不能当作扩权许可。
 - **交付时工作区必须干净**（用户定义）：交付那一刻无未跟踪文件、无 stash、无未推送提交；`git status -sb` 应显示与 `origin/main` 同步。**中间过程允许有临时产物**（放 `.scratch/`），只要交付时清干净。
 - **不留空目录、不留游离残渣**：空目录（如误建的 `E/`、`E/.ssh`）对 git 无影响但污染工作区，发现即删；路径拼错产生的杂项同理。唯一例外：`.scratch/` 是 gitignore 的约定目录，允许留空。
@@ -43,11 +45,12 @@ bash tools/sync_check.sh                                # 必须输出「一致�
 - `docs/tutorial.md`：手动教程，与脚本行为保持等价（脚本改了它也要跟）
 - `docs/codewiki/`：基础脚本维护者知识库（`business.md` / `architecture.md` / `features.md` / `development.md` / `terms.md`）。
 - `comfyui-docs/`：ComfyUI 脚本文档（README、两份指南）与 `codewiki/`；共享术语只在 `docs/codewiki/terms.md` 定义，本目录只写专属术语。`CONTEXT.md` 已退役，其术语表迁入 `docs/codewiki/terms.md`。
-- `tools/sync_check.sh`：双入口一致性自检，检查：
-  1. **入口存在**——`00-tui.sh` 与 `comfyui-tui.sh` 必须在；7 个已退役步骤脚本不得复活，根目录不得出现其他 `NN-*.sh` 步骤脚本
-  2. **关键行存在性**——`shopt -s inherit_errexit`：不属于任何函数体，漏加不会被语法检查拦住（2026-09-29 的事故）
-  3. **包清单与文档一致**——`00-tui.sh` 的 `BASE`/`TOOLS_EXTRA_DEFAULT` 必须与 README、`docs/tutorial.md` 对应清单逐项相同；`comfyui-tui.sh` 的 `COMFY_BASE` 必须与 README 的 ComfyUI 包清单一致
-  4. **私有状态文件不得复活**——两个脚本里出现 `/root/.vps-init.conf` 或 `/root/.comfyui-tui.conf` 即报
+- `tools/sync_check.sh`：三入口与构建产物一致性自检，检查：
+  1. **入口存在**——`00-tui.sh`、`comfyui-tui.sh`、`tunnel-tui.sh` 必须在；7 个已退役步骤脚本不得复活，根目录不得出现其他 `NN-*.sh` 步骤脚本
+  2. **关键行与版本一致性**——`00-tui.sh` 与 `comfyui-tui.sh` 必须含 `shopt -s inherit_errexit`；三个入口的 `APP_VERSION` 必须格式合法且完全一致
+  3. **包清单与文档一致**——`00-tui.sh` 的 `BASE`/`TOOLS_EXTRA_DEFAULT` 必须与 README、`docs/tutorial.md` 对应清单逐项相同；`comfyui-tui.sh` 的 `COMFY_BASE` 必须与根 README 及 `comfyui-docs/README.md` 的 ComfyUI 包清单一致
+  4. **私有状态文件不得复活**——三个脚本里出现 `.vps-init.conf`、`.comfyui-tui.conf` 或 `.tunnel-tui.conf` 即报
+  5. **文档树与构建一致性**——两套 codewiki 目录存在，且 `tools/build.sh --check` 校验根目录双入口与 `src/` 拼装结果字节一致
 
   输出 `=== 一致性 OK ===` 才算过。它检查不到语法与行为，所以双绿是它前面的闸。
 

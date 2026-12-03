@@ -7,7 +7,7 @@ draw_main_menu() {
   fw_refresh
   scr_clear
   ui_rule
-  printf '%s 1804 VPS Setup TUI%s %s（原生状态，无项目私有配置文件）%s\n' "${C_B}" "${C_0}" "${C_D}" "${C_0}"
+  printf '%s 1804 VPS Setup TUI v%s%s %s（原生状态，无项目私有配置文件）%s\n' "${C_B}" "${APP_VERSION}" "${C_0}" "${C_D}" "${C_0}"
   ui_sep
   if [[ -n "${sshp}" ]]; then ui_kv "SSH 端口" "${sshp}"; else ui_kv "SSH 端口" "$(ui_no '未知（sshd -T 失败）')"; fi
   case "$(fw_state)" in
@@ -40,7 +40,7 @@ draw_main_menu() {
   ui_item 5 "UFW 与 SSH"
   ui_item 6 "fail2ban"
   ui_item 7 "Swap"
-  ui_item 8 "BBR"
+  ui_item 8 "网络与 BBR"
   ui_item 9 "终检与报告"
   printf '  %sq%s) 退出\n' "${C_R}" "${C_0}"
   ui_sep
@@ -58,7 +58,31 @@ ask_main() {
   done
 }
 
+print_usage() {
+  cat <<EOF
+${SCRIPT_NAME} v${APP_VERSION} — Debian/Ubuntu 个人 VPS 基础安全初始化与运维 TUI
+
+用法：
+  sudo -i
+  bash ${SCRIPT_NAME}              进入交互式主菜单（要求 root + 交互终端，不自动改系统）
+  bash ${SCRIPT_NAME} --version    输出版本号并退出（无需 root / TTY）
+  bash ${SCRIPT_NAME} --help       输出本帮助并退出（无需 root / TTY）
+
+文档：https://github.com/Pathto1804/1804-vps-setup
+EOF
+}
+
 main() {
+  if (( $# > 0 )); then
+    case "$1" in
+      -v|--version) printf '%s v%s\n' "${SCRIPT_NAME}" "${APP_VERSION}"; return 0 ;;
+      -h|--help)    print_usage; return 0 ;;
+      *)
+        printf '%s: 未知参数：%s（使用 --help 查看用法；本工具不支持无人值守参数）\n' "${SCRIPT_NAME}" "$1" >&2
+        exit 2
+        ;;
+    esac
+  fi
   require_root
   require_tty
   require_distro

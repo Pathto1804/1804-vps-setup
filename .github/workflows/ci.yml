@@ -31,5 +31,48 @@ jobs:
       - name: Sync check
         run: bash tools/sync_check.sh
 
-      - name: Isolated stub tests
+      - name: Isolated stub and CLI tests
         run: bash tests/run.sh
+
+  macos-bash32:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify tunnel-tui.sh under macOS /bin/bash (3.2)
+        shell: /bin/bash {0}
+        run: |
+          set -euo pipefail
+          printf 'Using bash: %s (%s)\n' "${BASH}" "${BASH_VERSION}"
+          if [[ "${BASH_VERSINFO[0]}" -ne 3 ]]; then
+            echo "Expected macOS /bin/bash major version 3, got ${BASH_VERSION}" >&2
+            exit 1
+          fi
+          /bin/bash -n tunnel-tui.sh
+          /bin/bash -n tests/lib/mock_env.sh
+          /bin/bash -n tests/test_tunnel.sh
+          /bin/bash tunnel-tui.sh --version < /dev/null
+          /bin/bash tunnel-tui.sh --help < /dev/null
+          /bin/bash tests/test_tunnel.sh
+
+  debian12-smoke:
+    runs-on: ubuntu-latest
+    container:
+      image: debian:12
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify Debian 12 bookworm package list and test suite
+        run: |
+          set -euo pipefail
+          apt-get -o Acquire::Retries=3 update
+          base_pkgs="$(sed -n 's/^BASE="\(.*\)"$/\1/p' 00-tui.sh)"
+          extra_pkgs="$(sed -n 's/^TOOLS_EXTRA_DEFAULT="\(.*\)"$/\1/p' 00-tui.sh)"
+          for pkg in ${base_pkgs} ${extra_pkgs}; do
+            if ! apt-cache show "${pkg}" >/dev/null 2>&1; then
+              echo "Package not found in Debian 12 apt repository: ${pkg}" >&2
+              exit 1
+            fi
+          done
+          bash tools/sync_check.sh
+          bash tests/run.sh

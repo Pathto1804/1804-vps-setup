@@ -132,6 +132,67 @@ base_do_extra() {
   return 0
 }
 
+base_do_clean() {
+  local sim_out remv_pkgs cache_size j_usage rc=0
+
+  # 1. 孤立包清理：先模拟预览
+  sim_out="$(LC_ALL=C DEBIAN_FRONTEND=noninteractive apt-get -s autoremove 2>&1)" || rc=$?
+  if (( rc != 0 )); then
+    warn "apt-get -s autoremove 预览失败，跳过孤立包清理"
+    [[ -n "${sim_out}" ]] && printf '%s\n' "${sim_out}" >&2
+  else
+    remv_pkgs="$(awk '/^Remv /{print $2}' <<<"${sim_out}" | tr '\n' ' ' | sed 's/ *$//')" || true
+    if [[ -z "${remv_pkgs}" ]]; then
+      log "无孤立包，无需 autoremove 清理"
+    else
+      printf '待移除孤立包：%s\n' "${remv_pkgs}"
+      if ask_yesno "确认移除以上孤立包（apt-get autoremove -y）？" n; then
+        if ! DEBIAN_FRONTEND=noninteractive apt-get autoremove -y; then
+          die_action "apt-get autoremove 失败"
+          return 1
+        fi
+        log "已完成孤立包清理"
+      else
+        log "已跳过孤立包清理"
+      fi
+    fi
+  fi
+
+  # 2. 软件包缓存清理
+  cache_size=""
+  if [[ -d "${APT_CACHE_DIR}" ]]; then
+    cache_size="$(du -sh "${APT_CACHE_DIR}" 2>/dev/null | awk '{print $1}')" || true
+  fi
+  printf '软件包缓存目录（%s）占用：%s\n' "${APT_CACHE_DIR}" "${cache_size:-未知}"
+  if ask_yesno "确认清理 apt 软件包缓存（apt-get clean）？" y; then
+    if ! DEBIAN_FRONTEND=noninteractive apt-get clean; then
+      die_action "apt-get clean 失败"
+      return 1
+    fi
+    log "已清理 apt 软件包缓存"
+  else
+    log "已跳过 apt 缓存清理"
+  fi
+
+  # 3. 可选 systemd 日志瘦身
+  if command -v journalctl >/dev/null 2>&1 && systemd_present; then
+    j_usage="$(journalctl --disk-usage 2>/dev/null || true)"
+    [[ -n "${j_usage}" ]] && printf '%s\n' "${j_usage}"
+    if ask_yesno "是否裁剪 systemd 日志（保留 7 天内且上限 100M）？" n; then
+      if ! journalctl --vacuum-time=7d --vacuum-size=100M; then
+        die_action "journalctl 日志裁剪失败"
+        return 1
+      fi
+      log "已完成 systemd 日志裁剪"
+    else
+      log "已跳过 systemd 日志裁剪"
+    fi
+  else
+    log "未检测到运行中的 systemd 或 journalctl，跳过日志裁剪"
+  fi
+  return 0
+}
+
 base_menu() {
   local n miss extra_state
   while :; do
@@ -156,15 +217,17 @@ base_menu() {
     ui_item 2 "补齐必要包"
     ui_item 3 "选择并安装可选工具"
     ui_item 4 "启用自动安全更新"
+    ui_item 5 "系统安全清理"
     ui_quit
     ui_sep
-    ask_menu "选择操作" 4
+    ask_menu "选择操作" 5
     case "${UI_REPLY}" in
       0) return 0 ;;
       1) act base_do_update ;;
       2) act install_missing_base ;;
       3) act base_do_extra ;;
       4) act ua_enable ;;
+      5) act base_do_clean ;;
     esac
     page_wait "按回车返回系统更新菜单…"
   done

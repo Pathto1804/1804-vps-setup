@@ -2,7 +2,7 @@
 
 入口 `comfyui-tui.sh`。本节按主菜单编号排列；编号与脚本实际输出一致，改菜单必须同批更新本页与 `README.md`。
 
-启动只做前置检查与原生上下文发现（优先从已有 `comfyui.service` / `/start.d/comfyui.sh`、常见目录含 `main.py`、conda/venv 探测 `COMFY_DIR` 与 `ENV_PY`），不装软件、不写文件；所有写操作由用户在子菜单显式选择。
+传入 `--version`/`-v` 或 `--help`/`-h` 时在 root/TTY/x86_64 校验前直接输出版本或帮助并退出（`rc=0`，未知参数返回 `rc=2`）；常规启动只做前置检查与原生上下文发现（优先从已有 `comfyui.service` / `/start.d/comfyui.sh`、常见目录含 `main.py`、conda/venv 探测 `COMFY_DIR` 与 `ENV_PY`），不装软件、不写文件；所有写操作由用户在子菜单显式选择。
 
 ## 主菜单
 

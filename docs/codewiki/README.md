@@ -26,8 +26,8 @@
 
 | 项 | 值 |
 |---|---|
-| 脚本数 | 2（`00-tui.sh` 基础；`comfyui-tui.sh` ComfyUI） |
-| 代码量 | 基础约 3260 行 bash；ComfyUI 约 2000 行 |
-| 平台 | 基础：Debian 12/13 一等；ComfyUI：Ubuntu 22.04/24.04 一等，Debian 12/13 兼容未逐版本验证 |
-| 决策记录 | [ADR-0003](../adr/0003-single-tui-native-state.md)（基础）；[ADR-0004](../adr/0004-comfyui-entry.md)（第二入口）；ADR-0001/0002 已被 0003 取代 |
-| 自动检查 | `tools/sync_check.sh`；无 CI、无测试框架 |
+| 脚本数 | 3（`00-tui.sh` 基础服务端；`comfyui-tui.sh` ComfyUI 服务端；`tunnel-tui.sh` 本地 SSH 隧道） |
+| 源码组织 | `src/lib/` + `src/00-tui/` + `src/comfyui/` 经 `tools/build.sh` 生成单文件；`tunnel-tui.sh` 独立维护（Bash 3.2+） |
+| 平台 | 基础：Debian 12/13 一等；ComfyUI：Ubuntu 22.04/24.04 一等，Debian 12/13 兼容；隧道：Linux / macOS / WSL / Git Bash |
+| 决策记录 | [ADR-0003](../adr/0003-single-tui-native-state.md)、[ADR-0004](../adr/0004-comfyui-entry.md)、[ADR-0005](../adr/0005-modular-source-build.md)、[ADR-0006](../adr/0006-local-tunnel-entry.md)（0001/0002 已退役） |
+| 自动检查 | `tools/build.sh --check`、`tools/sync_check.sh`、`tests/run.sh`、GitHub Actions（`.github/workflows/ci.yml` 与 `release.yml`） |

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# 双入口一致性自检
+# 三入口与构建产物一致性自检
 # 检查项：
-#   1. 两个入口存在；已退役步骤脚本与根目录其他 NN-*.sh 不得复活
-#   2. 关键行存在性：两个脚本都有 shopt -s inherit_errexit
+#   1. 三个入口存在；已退役步骤脚本与根目录其他 NN-*.sh 不得复活
+#   2. 关键行与版本号：00-tui.sh / comfyui-tui.sh 含 shopt -s inherit_errexit；三入口 APP_VERSION 合法且一致
 #   3. 包清单：00-tui.sh 的 BASE/TOOLS_EXTRA_DEFAULT vs README/教程；
 #      comfyui-tui.sh 的 COMFY_BASE vs README 及 comfyui-docs/README 的 ComfyUI 包清单
-#   4. 项目私有状态文件不得复活：/root/.vps-init.conf、/root/.comfyui-tui.conf
+#   4. 项目私有状态文件不得复活：/root/.vps-init.conf、/root/.comfyui-tui.conf、~/.tunnel-tui.conf
 #   5. 两套文档树存在（docs/、comfyui-docs/）
 #   6. 源码构建一致性：tools/build.sh --check
 set -euo pipefail
@@ -29,12 +29,29 @@ while IFS= read -r f; do
   BAD+=1
 done < <(find . -maxdepth 1 -type f -name '[0-9][0-9]-*.sh' -print 2>/dev/null)
 
-# ---- 2. 关键行存在性 ----
+# ---- 2. 关键行存在性与三端版本号一致性 ----
 for f in "${ENTRY}" "${COMFY_ENTRY}"; do
   [[ -f "${f}" ]] || continue
   grep -qxF 'shopt -s inherit_errexit' "${f}" 2>/dev/null || {
     echo "❌ ${f} 缺少关键行：shopt -s inherit_errexit"; BAD+=1; }
 done
+
+BASE_VER="$(sed -n 's/^APP_VERSION="\(.*\)"$/\1/p' "${ENTRY}" 2>/dev/null || true)"
+COMFY_VER="$(sed -n 's/^APP_VERSION="\(.*\)"$/\1/p' "${COMFY_ENTRY}" 2>/dev/null || true)"
+TUNNEL_VER="$(sed -n 's/^APP_VERSION="\(.*\)"$/\1/p' "${TUNNEL_ENTRY}" 2>/dev/null || true)"
+if [[ ! "${BASE_VER}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "❌ ${ENTRY} 的 APP_VERSION 缺失或格式非法（须为单行 X.Y.Z）：${BASE_VER:-<空>}"
+  BAD+=1
+else
+  [[ "${COMFY_VER}" == "${BASE_VER}" ]] || {
+    echo "❌ ${COMFY_ENTRY} 的 APP_VERSION (${COMFY_VER:-<空>}) 与 ${ENTRY} (${BASE_VER}) 不一致"
+    BAD+=1
+  }
+  [[ "${TUNNEL_VER}" == "${BASE_VER}" ]] || {
+    echo "❌ ${TUNNEL_ENTRY} 的 APP_VERSION (${TUNNEL_VER:-<空>}) 与 ${ENTRY} (${BASE_VER}) 不一致"
+    BAD+=1
+  }
+fi
 
 # ---- 3. 包清单一致性 ----
 norm_list() { tr ' ' '\n' | grep -v '^$' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ *$//'; }

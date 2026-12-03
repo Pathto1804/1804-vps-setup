@@ -2,7 +2,7 @@
 
 基础入口 `00-tui.sh`。本节按**主菜单编号**排列：每项写清状态来源、动作、写哪些文件、失败语义与验证口径。菜单编号与脚本实际输出一致，改菜单必须同批更新本节与 README。
 
-启动本身不写任何文件；所有写操作都必须由用户在子菜单里显式选择。ComfyUI 入口 `comfyui-tui.sh` 的菜单见 [`comfyui-docs/codewiki/features.md`](../../comfyui-docs/codewiki/features.md)。
+启动本身不写任何文件；传入 `--version`/`-v` 或 `--help`/`-h` 时在前置 root/TTY 校验前直接输出版本或帮助并退出（`rc=0`，未知参数返回 `rc=2`）。所有写操作都必须由用户在子菜单里显式选择。ComfyUI 入口 `comfyui-tui.sh` 的菜单见 [`comfyui-docs/codewiki/features.md`](../../comfyui-docs/codewiki/features.md)。
 
 ---
 
@@ -20,7 +20,7 @@
 | `5` | UFW 与 SSH |
 | `6` | fail2ban |
 | `7` | Swap |
-| `8` | BBR |
+| `8` | 网络与 BBR |
 | `9` | 终检与报告 |
 | `q` | 退出 |
 
@@ -58,8 +58,9 @@
 | `2` 补齐必要包 | `missing_pkgs ${BASE}`，为空则"已满足"；有缺失时先显示缺失列表并确认，回答否不安装；确认后只装缺的 |
 | `3` 选择并安装可选工具 | 回车取 `TOOLS_EXTRA_DEFAULT`（`jq tmux lsof rsync zip`），`none` 不装；只装缺的 |
 | `4` 启用自动安全更新 | `20auto-upgrades` 两行已为 `"1"` 则跳过写入；否则先备份再写；`systemctl enable --now apt-daily.timer apt-daily-upgrade.timer` |
+| `5` 系统安全清理 | `apt-get -s autoremove` 预览孤立包（无孤立包跳过，有则二次确认默认 `n` 后执行 `autoremove -y`）→ 显示 `/var/cache/apt/archives` 占用并确认（默认 `y`）执行 `apt-get clean` → 检测到运行中 `systemd` 与 `journalctl` 时显示占用并可选裁剪（默认 `n`，`journalctl --vacuum-time=7d --vacuum-size=100M`） |
 
-**写**：`/etc/apt/apt.conf.d/20auto-upgrades`、apt 包集合。
+**写**：`/etc/apt/apt.conf.d/20auto-upgrades`、apt 包集合与缓存、可选 systemd journal。
 **不写**：不装 git、tcpdump/strace/sysstat。
 
 ---
@@ -151,21 +152,25 @@
 
 ---
 
-## `8` BBR
+## `8` 网络与 BBR
 
-**只读**：显示当前 `tcp_congestion_control` / `default_qdisc`，以及 `/etc/sysctl.d/99-bbr.conf` 是否存在（该文件由用户按外部说明自行写入，本程序不创建）。`1` 打印外部来源与风险说明（`bbr_external_notes`，站点常量 `BBR_SITE`）；`2` 只读查看当前 sysctl 值与文件内容。不内置参数集、不写 sysctl、无"应用"动作；终检仍把 `tcp_congestion_control` 不是 `bbr` 标黄。
+- **BBR（绝对只读）**：显示当前 `tcp_congestion_control` / `default_qdisc`，以及 `/etc/sysctl.d/99-bbr.conf` 是否存在（该文件由用户按外部说明自行写入，本程序不创建）。`1` 打印外部来源与风险说明（`bbr_external_notes`，站点常量 `BBR_SITE`）；`2` 只读查看当前 sysctl 值与文件内容。不内置参数集、不写 sysctl；终检仍把 `tcp_congestion_control` 不是 `bbr` 标黄。
+- **出站优先级（`/etc/gai.conf`）**：顶部状态栏显示 `出站优先`（`gai_state`，只读检测 `${GAI_CONF}` 中是否存在未注释的 `precedence ::ffff:0:0/96 100`）。`3` 交互确认后切换 IPv4 优先 / 系统默认（IPv6 优先）：仅维护 glibc 的 `precedence ::ffff:0:0/96 100` 行，**绝不通过 sysctl 禁用 IPv6**；文件存在时先 `backup_file` 备份，再通过同目录临时文件 + 原子 `mv` 替换并保留其余规则（新建时权限 `644`），写完后重读 `${GAI_CONF}` 复查。
 
 ---
 
 ## `9` 终检与报告
 
-只读。全部结论来自当前系统状态，**不从任何缓存推断历史端口或历史选择**。
+只读。子菜单提供三项：
+- `1` 运行终检并生成报告（只读检查）；
+- `2` 查看当前 `/root/vps-init-report.md`；
+- `3` 本机硬件、流量与监听端口概览（只读）：纯本地采集主机名、发行版（`/etc/os-release`）、内核/架构（`uname`）、CPU 型号与核数（`/proc/cpuinfo` / `nproc`）、负载（`/proc/loadavg`）、运行时长（`/proc/uptime`）、内存与 Swap（`free -m`）、挂载点使用率（`df -h`）、网卡地址（`ip -br addr`）、网卡累计收发流量（`/proc/net/dev`）与监听端口进程（`ss -tulnp`）；缺工具或文件时优雅降级显示"不可用"并返回 0，严禁外连公网 API。
 
 **红灯**：`passwordauthentication` / `permitrootlogin` 不为 `no`；sshd 端口不可读；ufw 未安装/未启用/未放行当前 SSH 端口；fail2ban 未安装/未运行/jail 端口未写或与 sshd 不一致；`20auto-upgrades` 未启用；needrestart 未安装。
 
 **黄灯**：swap 未启用、BBR 未启用、NTP 未激活、根分区 ≥90%、存在 `reboot-required`、**历史端口无法自动判定**（提示人工核对规则列表）。
 
-**输出**：屏幕绿/红/黄逐项 + `/root/vps-init-report.md`（主机、时间、发行版、当前系统状态、完整 ufw 规则、检查结果）。写入失败时明确报告路径不可写。有红灯返回 1。
+**输出**：屏幕绿/红/黄逐项 + `/root/vps-init-report.md`（脚本版本 `v${APP_VERSION}`、主机、时间、发行版、当前系统状态、完整 ufw 规则、检查结果）。写入失败时明确报告路径不可写。有红灯返回 1。
 
 ---
 

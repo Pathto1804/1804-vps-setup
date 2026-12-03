@@ -12,6 +12,7 @@ if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )
 fi
 
 SCRIPT_NAME="$(basename "${BASH_SOURCE[0]}")"
+APP_VERSION="0.1.0"
 
 # 本次进程内的状态；不落盘
 SSH_BIN=""
@@ -817,8 +818,8 @@ draw_main_menu() {
   fi
   scr_clear
   ui_rule
-  printf '%s 本地 SSH 隧道 TUI%s %s（%s，不落盘配置）%s\n' \
-    "${C_B}" "${C_0}" "${C_D}" "$(os_label)" "${C_0}"
+  printf '%s 本地 SSH 隧道 TUI v%s%s %s（%s，不落盘配置）%s\n' \
+    "${C_B}" "${APP_VERSION}" "${C_0}" "${C_D}" "$(os_label)" "${C_0}"
   ui_sep
   ui_kv "SSH 客户端" "${SSH_BIN:-$(ui_no '未找到')}"
   ui_kv "登录目标" "${SSH_DEST:-$(ui_no '未设置（选 1 或 2 输入）')}"
@@ -849,7 +850,30 @@ ask_main() {
   done
 }
 
+print_usage() {
+  cat <<EOF
+${SCRIPT_NAME} v${APP_VERSION} — 本地电脑 SSH 端口转发隧道辅助 TUI
+
+用法：
+  bash ${SCRIPT_NAME}              进入交互式主菜单（在本地 Linux / macOS / WSL / Git Bash 运行，无需 root）
+  bash ${SCRIPT_NAME} --version    输出版本号并退出（无需 TTY）
+  bash ${SCRIPT_NAME} --help       输出本帮助并退出（无需 TTY）
+
+文档：https://github.com/Pathto1804/1804-vps-setup
+EOF
+}
+
 main() {
+  if (( $# > 0 )); then
+    case "$1" in
+      -v|--version) printf '%s v%s\n' "${SCRIPT_NAME}" "${APP_VERSION}"; return 0 ;;
+      -h|--help)    print_usage; return 0 ;;
+      *)
+        printf '%s: 未知参数：%s（使用 --help 查看用法）\n' "${SCRIPT_NAME}" "$1" >&2
+        exit 2
+        ;;
+    esac
+  fi
   require_tty
   detect_ssh_bin || warn "未检测到 ssh 客户端，请先安装 OpenSSH 后再启动隧道"
   while :; do

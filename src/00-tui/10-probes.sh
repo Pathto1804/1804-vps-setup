@@ -466,6 +466,33 @@ bbr_qdisc() {
   v="$(sysctl -n net.core.default_qdisc 2>/dev/null | tr -d '\r')" || true
   printf '%s' "${v:-未知}"
 }
+gai_ipv4_preferred() {
+  [[ -f "${GAI_CONF}" ]] || return 1
+  awk '
+    {
+      line = $0
+      sub(/#.*/, "", line)
+      n = split(line, f, /[[:space:]]+/)
+      idx = 1
+      while (idx <= n && f[idx] == "") idx++
+      if (n - idx + 1 >= 3 && f[idx] == "precedence" && f[idx+1] == "::ffff:0:0/96" && f[idx+2] == "100") {
+        found = 1
+      }
+    }
+    END { exit !found }
+  ' "${GAI_CONF}" 2>/dev/null
+}
+gai_state() {
+  if gai_ipv4_preferred; then
+    printf 'IPv4 优先'
+  else
+    printf 'IPv6 优先（系统默认）'
+  fi
+}
+systemd_present() {
+  [[ -d /run/systemd/system ]] && return 0
+  [[ "$(ps -p 1 -o comm= 2>/dev/null || true)" == "systemd" ]]
+}
 ua_enabled() {
   [[ -f "${UA_FILE}" ]] || return 1
   grep -q 'APT::Periodic::Update-Package-Lists "[1-9]' "${UA_FILE}" || return 1
@@ -506,6 +533,181 @@ apt_pending_count() {
   out="$(DEBIAN_FRONTEND=noninteractive apt-get -s full-upgrade 2>/dev/null)" || true
   n="$(grep -cE '^(Inst|Remv) ' <<<"${out}" || true)"
   printf '%s' "${n:-0}"
+}
+
+# ============ 状态探测：本机只读概览 ============
+OS_RELEASE_FILE="${OS_RELEASE_FILE:-/etc/os-release}"
+PROC_CPUINFO="${PROC_CPUINFO:-/proc/cpuinfo}"
+PROC_LOADAVG="${PROC_LOADAVG:-/proc/loadavg}"
+PROC_UPTIME="${PROC_UPTIME:-/proc/uptime}"
+PROC_NET_DEV="${PROC_NET_DEV:-/proc/net/dev}"
+
+sys_hostname() {
+  local h=""
+  if command -v hostname >/dev/null 2>&1; then
+    h="$(hostname 2>/dev/null | tr -d '\r')" || true
+  elif [[ -r /proc/sys/kernel/hostname ]]; then
+    read -r h < /proc/sys/kernel/hostname 2>/dev/null || true
+    h="${h%$'\r'}"
+  fi
+  printf '%s' "${h:-不可用}"
+}
+
+sys_os_pretty() {
+  local v=""
+  if [[ -r "${OS_RELEASE_FILE}" ]]; then
+    v="$(awk '/^PRETTY_NAME=/{sub(/^PRETTY_NAME=/,""); gsub(/^"|"$/,""); v=$0} END{print v}' "${OS_RELEASE_FILE}" 2>/dev/null | tr -d '\r')" || true
+  fi
+  printf '%s' "${v:-不可用}"
+}
+
+sys_kernel() {
+  local v=""
+  if command -v uname >/dev/null 2>&1; then
+    v="$(uname -r 2>/dev/null | tr -d '\r')" || true
+  fi
+  printf '%s' "${v:-不可用}"
+}
+
+sys_arch() {
+  local v=""
+  if command -v uname >/dev/null 2>&1; then
+    v="$(uname -m 2>/dev/null | tr -d '\r')" || true
+  fi
+  printf '%s' "${v:-不可用}"
+}
+
+sys_cpu_model() {
+  local m=""
+  if [[ -r "${PROC_CPUINFO}" ]]; then
+    m="$(awk -F':[[:space:]]*' '/^(model name|Model|Processor)[[:space:]]*:/{if(!m) m=$2} END{print m}' "${PROC_CPUINFO}" 2>/dev/null | tr -d '\r')" || true
+  fi
+  printf '%s' "${m:-不可用}"
+}
+
+sys_cpu_cores() {
+  local c=""
+  if command -v nproc >/dev/null 2>&1; then
+    c="$(nproc 2>/dev/null | tr -d '\r')" || true
+  fi
+  if [[ -z "${c}" && -r "${PROC_CPUINFO}" ]]; then
+    c="$(grep -cE '^processor[[:space:]]*:' "${PROC_CPUINFO}" 2>/dev/null || true)"
+    [[ "${c}" == "0" ]] && c=""
+  fi
+  printf '%s' "${c:-不可用}"
+}
+
+sys_loadavg() {
+  local l=""
+  if [[ -r "${PROC_LOADAVG}" ]]; then
+    l="$(awk 'NF>=3 && !done {printf "%s, %s, %s (1/5/15m)", $1, $2, $3; done=1}' "${PROC_LOADAVG}" 2>/dev/null | tr -d '\r')" || true
+  fi
+  printf '%s' "${l:-不可用}"
+}
+
+sys_uptime() {
+  local raw="" sec d h m
+  [[ -r "${PROC_UPTIME}" ]] || { printf '不可用'; return 0; }
+  read -r raw _ < "${PROC_UPTIME}" 2>/dev/null || true
+  raw="${raw%$'\r'}"
+  sec="${raw%%.*}"
+  [[ "${sec}" =~ ^[0-9]+$ ]] || { printf '不可用'; return 0; }
+  d=$(( sec / 86400 ))
+  h=$(( (sec % 86400) / 3600 ))
+  m=$(( (sec % 3600) / 60 ))
+  if (( d > 0 )); then
+    printf '%d 天 %d 小时 %d 分钟' "${d}" "${h}" "${m}"
+  elif (( h > 0 )); then
+    printf '%d 小时 %d 分钟' "${h}" "${m}"
+  else
+    printf '%d 分钟' "${m}"
+  fi
+}
+
+sys_mem_summary() {
+  local out line=""
+  command -v free >/dev/null 2>&1 || { printf '不可用'; return 0; }
+  out="$(LC_ALL=C free -m 2>/dev/null)" || true
+  line="$(awk '/^Mem:/{
+    if (NF >= 7) printf "总计 %s MiB / 已用 %s MiB / 可用 %s MiB", $2, $3, $7;
+    else if (NF >= 4) printf "总计 %s MiB / 已用 %s MiB / 空闲 %s MiB", $2, $3, $4;
+  }' <<<"${out}" | tr -d '\r')" || true
+  printf '%s' "${line:-不可用}"
+}
+
+sys_swap_mem_summary() {
+  local out line=""
+  command -v free >/dev/null 2>&1 || { printf '不可用'; return 0; }
+  out="$(LC_ALL=C free -m 2>/dev/null)" || true
+  line="$(awk '/^Swap:/{
+    if ($2+0 == 0) printf "未启用 (0 MiB)";
+    else printf "总计 %s MiB / 已用 %s MiB / 空闲 %s MiB", $2, $3, $4;
+  }' <<<"${out}" | tr -d '\r')" || true
+  printf '%s' "${line:-不可用}"
+}
+
+sys_disk_usage() {
+  local out lines=""
+  command -v df >/dev/null 2>&1 || { printf '不可用'; return 0; }
+  out="$(LC_ALL=C df -h 2>/dev/null)" || true
+  lines="$(awk '
+    NR == 1 { next }
+    NF == 1 { prev = $1; next }
+    {
+      if (prev != "") {
+        fs = prev; sz = $1; used = $2; pct = $4; mnt = $5; prev = ""
+      } else {
+        fs = $1; sz = $2; used = $3; pct = $5; mnt = $6
+      }
+      if (mnt == "/" || (fs !~ /^(tmpfs|devtmpfs|udev|efivarfs|squashfs|cgmfs|cgroup)/ && mnt !~ /^\/(dev|proc|sys|run)(\/|$)/)) {
+        if (sz != "" && pct != "" && mnt != "") {
+          printf "%-20s %s / %s (%s) -> %s\n", fs, used, sz, pct, mnt
+        }
+      }
+    }
+  ' <<<"${out}" | tr -d '\r')" || true
+  printf '%s' "${lines:-不可用}"
+}
+
+sys_net_addrs() {
+  local out lines=""
+  command -v ip >/dev/null 2>&1 || { printf '不可用'; return 0; }
+  out="$(LC_ALL=C ip -br addr 2>/dev/null)" || true
+  lines="$(awk '$1 != "lo" && NF >= 2 {print}' <<<"${out}" | tr -d '\r')" || true
+  if [[ -n "${lines}" ]]; then
+    printf '%s' "${lines}"
+  elif [[ -n "${out}" ]]; then
+    printf '%s' "${out}"
+  else
+    printf '不可用'
+  fi
+}
+
+sys_net_traffic() {
+  local lines=""
+  [[ -r "${PROC_NET_DEV}" ]] || { printf '不可用'; return 0; }
+  lines="$(awk '
+    function human(b,   u, i) {
+      split("B KiB MiB GiB TiB", u, " ")
+      i = 1
+      while (b >= 1024 && i < 5) { b /= 1024; i++ }
+      if (i == 1) return sprintf("%d %s", b, u[i])
+      return sprintf("%.2f %s", b, u[i])
+    }
+    NR > 2 {
+      sub(/:/, " ", $0)
+      if ($1 == "" || $1 == "lo" || NF < 10) next
+      printf "%-12s 收 %s / 发 %s\n", $1, human($2+0), human($10+0)
+    }
+  ' "${PROC_NET_DEV}" 2>/dev/null | tr -d '\r')" || true
+  printf '%s' "${lines:-不可用}"
+}
+
+sys_listen_ports() {
+  local out=""
+  command -v ss >/dev/null 2>&1 || { printf '不可用'; return 0; }
+  out="$(LC_ALL=C ss -tulnp 2>/dev/null | tr -d '\r')" || true
+  printf '%s' "${out:-不可用}"
 }
 
 # ============ 交互原语（显示层） ============

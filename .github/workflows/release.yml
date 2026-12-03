@@ -1,0 +1,49 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install shellcheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
+
+      - name: Run full verification gates
+        run: |
+          bash -n 00-tui.sh comfyui-tui.sh tunnel-tui.sh tools/build.sh tools/sync_check.sh tests/run.sh tests/lib/*.sh tests/test_*.sh
+          shellcheck -S warning 00-tui.sh comfyui-tui.sh tunnel-tui.sh tools/build.sh tools/sync_check.sh tests/run.sh tests/lib/*.sh tests/test_*.sh
+          bash tools/sync_check.sh
+          bash tests/run.sh
+
+      - name: Verify tag matches APP_VERSION
+        run: |
+          app_ver="$(sed -n 's/^APP_VERSION="\(.*\)"$/\1/p' 00-tui.sh)"
+          expected_tag="v${app_ver}"
+          if [[ "${GITHUB_REF_NAME}" != "${expected_tag}" ]]; then
+            echo "Git tag (${GITHUB_REF_NAME}) does not match script APP_VERSION (${expected_tag})" >&2
+            exit 1
+          fi
+
+      - name: Generate SHA256SUMS and create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          trap 'rm -f -- SHA256SUMS' EXIT
+          sha256sum 00-tui.sh comfyui-tui.sh tunnel-tui.sh > SHA256SUMS
+          cat SHA256SUMS
+          gh release create "${GITHUB_REF_NAME}" \
+            00-tui.sh \
+            comfyui-tui.sh \
+            tunnel-tui.sh \
+            SHA256SUMS \
+            --title "${GITHUB_REF_NAME}" \
+            --generate-notes

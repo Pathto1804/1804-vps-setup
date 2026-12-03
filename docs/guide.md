@@ -66,6 +66,8 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Pathto1804/1804-vps-setup/ma
 bash <(curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/Pathto1804/1804-vps-setup/main/00-tui.sh)
 ```
 
+> 安全提示：第三方代理节点不受本项目控制。若需锁定固定版本或防范中转篡改，可将链接中的 `main` 换为具体版本标签（如 `v0.1.0`），或从 GitHub Releases 下载脚本及 `SHA256SUMS` 执行 `sha256sum --ignore-missing -c SHA256SUMS` 校验通过后再以 `root` 运行；所有入口均支持 `bash 00-tui.sh --version` 与 `--help`（无需 root 或交互终端）。
+
 可替换的代理前缀包括：
 
 ```text

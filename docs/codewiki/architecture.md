@@ -3,18 +3,19 @@
 ## 仓库布局
 
 ```
-/                     两个入口：00-tui.sh + comfyui-tui.sh；README.md；AGENTS.md；仓库配置
+/                     三个入口：00-tui.sh + comfyui-tui.sh + tunnel-tui.sh；README.md；AGENTS.md；LICENSE；仓库配置
 src/                  模块化源码（src/lib/ 共享原语 + src/00-tui/ + src/comfyui/）
-tests/                隔离打桩回归测试（tests/run.sh + tests/lib/ + tests/test_*.sh）
-docs/adr/             决策记录（0005 源码模块化与构建；0004 ComfyUI 入口；0003 单入口与原生状态）
+tests/                隔离打桩与 CLI 回归测试（tests/run.sh + tests/lib/ + tests/test_*.sh）
+docs/adr/             决策记录（0006 本地隧道；0005 源码模块化与构建；0004 ComfyUI 入口；0003 单入口与原生状态）
 docs/codewiki/        基础脚本知识（本目录）
 docs/tutorial.md      基础脚本手动等价教程
 comfyui-docs/         ComfyUI 脚本知识（README + 两份指南 + codewiki/）
 tools/build.sh        从 src/ 拼装生成根目录单文件入口（支持 --check 一致性校验）
-tools/sync_check.sh   双入口与构建产物一致性自检
+tools/sync_check.sh   三入口、版本号与构建产物一致性自检
+.github/workflows/    CI 多环境门禁（ci.yml）与 Tag Release 流水线（release.yml）
 ```
 
-根目录允许放入口脚本 `00-tui.sh`、`comfyui-tui.sh`、`README.md`、`AGENTS.md` 和仓库配置；其余进 `src/`、`tests/`、`docs/`、`comfyui-docs/`、`tools/`、`.omp/`。
+根目录允许放入口脚本 `00-tui.sh`、`comfyui-tui.sh`、`tunnel-tui.sh`、`README.md`、`AGENTS.md`、`LICENSE` 和仓库配置；其余进 `src/`、`tests/`、`docs/`、`comfyui-docs/`、`tools/`、`.github/`、`.omp/`。
 
 ## 核心机制：单文件交付 + 源码模块化 + 原生状态
 
@@ -30,7 +31,7 @@ graph TD
   M -->|5| F[UFW 与 SSH]
   M -->|6| J[fail2ban]
   M -->|7| S[Swap 子 shell]
-  M -->|8| R[BBR]
+  M -->|8| R[网络与 BBR]
   M -->|9| V[终检与报告]
   TZ --> NAT
   SI --> NAT[(系统原生状态)]
@@ -59,6 +60,8 @@ graph TD
 | fail2ban | `systemctl is-active fail2ban` + `fail2ban-client status sshd` + `/etc/fail2ban/jail.local` |
 | Swap | `/proc/swaps`、`/etc/fstab`、`sysctl vm.swappiness` |
 | BBR | `sysctl net.ipv4.tcp_congestion_control`、`net.core.default_qdisc` |
+| 出站优先级 | `/etc/gai.conf`（是否存在未注释 `precedence ::ffff:0:0/96 100`） |
+| 本机只读概览（菜单 9 项 3） | `/etc/os-release`、`/proc/{cpuinfo,loadavg,uptime,net/dev}`、`free`、`df`、`ip`、`ss`（缺失降级显示“不可用”，不外连） |
 | 时区 | `timedatectl show -p Timezone --value`；有效值来自 `timedatectl list-timezones` |
 | 自动更新 | `/etc/apt/apt.conf.d/20auto-upgrades` + `apt-daily*.timer` |
 | 已装包 | `dpkg-query -W -f='${Status}'` |
@@ -75,7 +78,8 @@ graph TD
 | `/etc/ssh/sshd_config.d/01-hardening.conf` | 菜单 5 / 标准初始化第 5 步 | sshd 回到未加固状态 |
 | `/etc/fail2ban/jail.local` | 菜单 6 / 标准初始化第 6 步 | 回到 fail2ban 默认（盯 22，等于失效） |
 | `/etc/apt/apt.conf.d/20auto-upgrades` | 菜单 2 / 标准初始化第 2 步 | 自动安全更新关闭，终检判红 |
-| `/etc/sysctl.d/99-bbr.conf` | 无（菜单 8 只读，文件由用户按外部说明自建） | 与 `sysctl` 当前值一起显示；缺失不影响终检，只按 `tcp_congestion_control` 判黄 |
+| `/etc/sysctl.d/99-bbr.conf` | 无（菜单 8 项 1/2 只读，文件由用户按外部说明自建） | 与 `sysctl` 当前值一起显示；缺失不影响终检，只按 `tcp_congestion_control` 判黄 |
+| `/etc/gai.conf` | 菜单 8 项 3（存在时先 `backup_file` 备份，临时文件原子替换） | 恢复 glibc 默认（IPv6 优先） |
 | `/etc/sysctl.d/99-swappiness.conf`、`/etc/fstab` | 菜单 7（Swap） | swap 持久化丢失 |
 | `/etc/sudoers.d/<用户>` | 菜单 4 | sudo 免密关闭 |
 | `~/.ssh/authorized_keys` | 菜单 4 | 公钥丢失 |
@@ -120,11 +124,12 @@ graph TD
 
 ## 自动化检查的边界
 
-`tools/sync_check.sh` 检查以下结构项，且**只检查结构项**：
+`tools/sync_check.sh` 检查以下结构项：
 
-1. 两个入口 `00-tui.sh`、`comfyui-tui.sh` 存在；已退役的步骤脚本与根目录其他 `NN-*.sh` 不得复活
-2. 关键行存在性：两个脚本都有 `shopt -s inherit_errexit`
-3. 包清单：`00-tui.sh` 的 `BASE` / `TOOLS_EXTRA_DEFAULT` 与 README、`docs/tutorial.md` 逐项相同；`comfyui-tui.sh` 的 `COMFY_BASE` 与 README 的 ComfyUI 包清单相同
-4. 两个脚本都不得引用 `/root/.vps-init.conf` 或 `/root/.comfyui-tui.conf`（防止私有状态被重新引入）
+1. 三个入口 `00-tui.sh`、`comfyui-tui.sh`、`tunnel-tui.sh` 存在；已退役的步骤脚本与根目录其他 `NN-*.sh` 不得复活
+2. 关键行与版本号：`00-tui.sh`、`comfyui-tui.sh` 含 `shopt -s inherit_errexit`；三个入口均定义合法且相同的 `APP_VERSION`
+3. 包清单：`00-tui.sh` 的 `BASE` / `TOOLS_EXTRA_DEFAULT` 与 README、`docs/tutorial.md` 逐项相同；`comfyui-tui.sh` 的 `COMFY_BASE` 与根 README 及 `comfyui-docs/README.md` 的 ComfyUI 包清单相同
+4. 三个脚本都不得引用 `.vps-init.conf`、`.comfyui-tui.conf` 或 `.tunnel-tui.conf`（防止私有状态被重新引入）
+5. 两套文档树存在，且 `tools/build.sh --check` 确认根目录产物与 `src/` 字节一致
 
-检查不到的：语法、ShellCheck、行为正确性、文档与脚本语义是否一致、锁死链路是否被破坏。这些靠人工（见 [development.md](development.md)）。
+语法、ShellCheck、隔离打桩测试、macOS Bash 3.2 兼容及 Debian 12 包名冒烟由 `tests/run.sh` 与 `.github/workflows/ci.yml` 覆盖；真机双闸门与驱动链路仍需人工真机验收（见 [development.md](development.md)）。

@@ -53,4 +53,12 @@ assert_rc 1 parse_ssh_command 'ssh root@1.2.3.4 && id' 0
 assert_rc 1 parse_ssh_command 'ssh $(whoami)@1.2.3.4' 0
 assert_rc 1 parse_ssh_command 'ssh -i "unclosed root@1.2.3.4' 0
 
+# 7. CLI 元信息在当前 Bash（含 macOS Bash 3.2）无 TTY 下可正常返回
+cli_ver="$("${BASH}" "${REPO_ROOT}/tunnel-tui.sh" --version < /dev/null 2>&1)"
+cli_rc=$?
+assert_eq "${cli_rc}" "0" "tunnel-tui.sh --version 返回 0"
+assert_eq "${cli_ver}" "tunnel-tui.sh v${APP_VERSION}" "tunnel-tui.sh --version 输出匹配 APP_VERSION"
+assert_rc 0 "${BASH}" "${REPO_ROOT}/tunnel-tui.sh" --help < /dev/null
+assert_rc 2 "${BASH}" "${REPO_ROOT}/tunnel-tui.sh" --invalid-option < /dev/null
+
 finish_test_file "test_tunnel"

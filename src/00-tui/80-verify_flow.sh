@@ -93,6 +93,7 @@ run_verify() {
   os_name="$(grep PRETTY_NAME /etc/os-release 2>/dev/null | cut -d'"' -f2)" || true
   {
     printf '# 1804 VPS Setup 终检报告\n\n'
+    printf -- '- 脚本版本： v%s\n' "${APP_VERSION}"
     printf -- '- 主机： %s\n' "${hostn}"
     printf -- '- 时间： %s\n' "${date_str}"
     printf -- '- 发行版： %s\n' "${os_name:-未知}"
@@ -134,6 +135,42 @@ run_verify() {
   return 0
 }
 
+_print_indented_block() {
+  local line
+  [[ -n "$1" ]] || return 0
+  while IFS= read -r line; do
+    [[ -n "${line}" ]] && printf '  %s\n' "${line}"
+  done <<< "$1"
+}
+
+run_sysinfo() {
+  printf '%s── 本机硬件、流量与监听端口概览（只读） ──%s\n' "${C_B}" "${C_0}"
+  printf '\n%s[系统与硬件]%s\n' "${C_D}" "${C_0}"
+  ui_kv "主机名" "$(sys_hostname)"
+  ui_kv "发行版" "$(sys_os_pretty)"
+  ui_kv "内核" "$(sys_kernel)"
+  ui_kv "架构" "$(sys_arch)"
+  ui_kv "CPU 型号" "$(sys_cpu_model)"
+  ui_kv "CPU 核数" "$(sys_cpu_cores)"
+  ui_kv "系统负载" "$(sys_loadavg)"
+  ui_kv "运行时长" "$(sys_uptime)"
+
+  printf '\n%s[资源占用]%s\n' "${C_D}" "${C_0}"
+  ui_kv "物理内存" "$(sys_mem_summary)"
+  ui_kv "Swap" "$(sys_swap_mem_summary)"
+  printf '  挂载点使用率：\n'
+  _print_indented_block "$(sys_disk_usage)"
+
+  printf '\n%s[网络与监听端口]%s\n' "${C_D}" "${C_0}"
+  printf '  网卡地址（ip -br addr）：\n'
+  _print_indented_block "$(sys_net_addrs)"
+  printf '  网卡累计流量（/proc/net/dev）：\n'
+  _print_indented_block "$(sys_net_traffic)"
+  printf '  当前监听端口（ss -tulnp）：\n'
+  _print_indented_block "$(sys_listen_ports)"
+  return 0
+}
+
 verify_menu() {
   while :; do
     fw_refresh
@@ -148,15 +185,17 @@ verify_menu() {
     ui_sep
     ui_item 1 "运行终检并生成报告（只读检查）"
     ui_item 2 "查看当前报告"
+    ui_item 3 "本机硬件、流量与监听端口概览（只读）"
     ui_quit
     ui_sep
-    ask_menu "选择操作" 2
+    ask_menu "选择操作" 3
     case "${UI_REPLY}" in
       0) return 0 ;;
       1) act run_verify || true ;;
       2)
         if [[ -f "${REPORT}" ]]; then cat "${REPORT}"; else warn "报告尚未生成"; fi
         ;;
+      3) act run_sysinfo || true ;;
     esac
     page_wait "按回车返回终检菜单…"
   done

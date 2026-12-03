@@ -2,16 +2,18 @@
 
 ## 环境与命令
 
-无构建、无测试框架、无 CI。本地验证手段只有三条：
+修改 `00-tui.sh` 或 `comfyui-tui.sh` 时，先编辑 `src/` 下对应模块并运行 `bash tools/build.sh` 生成根目录单文件入口；本地验证与 CI 门禁命令：
 
 ```bash
-bash -n 00-tui.sh && shellcheck -S warning 00-tui.sh   # 基础脚本
-bash -n comfyui-tui.sh && shellcheck -S warning comfyui-tui.sh
-bash tools/sync_check.sh                               # 必须输出「一致性 OK」
+bash tools/build.sh && bash tools/build.sh --check    # 重新拼装并校验构建一致性
+bash -n 00-tui.sh comfyui-tui.sh tunnel-tui.sh        # 语法检查
+shellcheck -S warning 00-tui.sh comfyui-tui.sh tunnel-tui.sh  # 静态检查
+bash tools/sync_check.sh                              # 必须输出「一致性 OK」
+bash tests/run.sh                                     # 隔离打桩与 CLI 元信息回归测试
 # 真机验收：Snapshot 保护的 VPS 上走全流程（改标准初始化或 UFW/SSH 行为时必须）
 ```
 
-`sync_check` 输出 `=== 一致性 OK ===` 才算过。它检查不到语法与行为，所以 `bash -n` + `shellcheck` 是它前面的闸。
+`.github/workflows/ci.yml` 在每次提交/PR 自动跑通上述检查、macOS Bash 3.2 回归与 Debian 12 容器包名冒烟；推送 `v*.*.*` Tag 时由 `.github/workflows/release.yml` 校验版本并发布附带 `SHA256SUMS` 的 Release。
 
 ## 改动类型与必须动作
 
@@ -41,7 +43,7 @@ bash tools/sync_check.sh                               # 必须输出「一致�
 
 ## 工作区规范
 
-- 根目录放入口脚本 `00-tui.sh`、`comfyui-tui.sh`、`README.md`、`AGENTS.md`、仓库配置（`.gitignore`/`.gitattributes`）；其余进 `docs/`、`comfyui-docs/`、`tools/`、`.omp/`。
+- 根目录放入口脚本 `00-tui.sh`、`comfyui-tui.sh`、`tunnel-tui.sh`、`README.md`、`AGENTS.md`、`LICENSE`、仓库配置（`.gitignore`/`.gitattributes`）；其余进 `src/`、`tests/`、`docs/`、`comfyui-docs/`、`tools/`、`.github/`、`.omp/`。
 - 脚手架（测试脚本、打桩环境、调试输出、提交草稿、中间产物）放 `.scratch/`（已 gitignore），交付前清空。
 - 不往工作区外写文件；不删用户已有文件；不擅自提交、推送（推送前必须征得用户确认）。
 - 交付时 `git status -sb` 应与 `origin/main` 同步，无未跟踪文件。
@@ -80,6 +82,8 @@ bash tools/sync_check.sh                               # 必须输出「一致�
 | 2026-11-15 | y/n 提示统一为 `[y/n]（回车=是/否）`（删掉 `swap_confirm`，输入大小写都认）；提示后缀统一为四种口径；首次启用 ufw 改问 80/443 + 额外端口；标准初始化第 7 步改自动创建 swap；BBR 段改只读并移除内置参数集 | 交互显示与输入行为收敛到 `ask_yesno`；脚本不再写 `/etc/sysctl.d/99-bbr.conf` |
 | 2026-11-16 | 七个步骤脚本合并为单入口 `00-tui.sh`；删除私有 conf，状态改读原生来源；新增主菜单 `0` 标准初始化；`sync_check` 收缩为入口/关键行/包清单/私有状态四项 | ADR-0001、ADR-0002 被 ADR-0003 取代；失去历史旧端口自动推断 |
 | 2026-11-27 | 新增 ComfyUI 第二入口 `comfyui-tui.sh`、`comfyui-docs/` 双文档树与 ADR-0004；`sync_check` 扩展为双入口 | 基础脚本的单入口与 Debian 一等约束限定 `00-tui.sh`；仓库新增第二入口 |
+| 2026-11-28 | 源码拆分为 `src/` + `tools/build.sh` 单文件构建，新增 `tests/` 打桩测试与 GitHub Actions CI（ADR-0005）；新增本地 SSH 隧道入口 `tunnel-tui.sh`（ADR-0006） | 消除双端原语手工同步；根目录入口增至三个 |
+| 2026-12-01 | 新增 MIT `LICENSE`；三入口引入统一 `APP_VERSION` 与免 root/TTY 的 `--version`/`--help`；CI 增设 macOS Bash 3.2 与 Debian 12 容器门禁，新增 Tag Release + `SHA256SUMS` 流水线 | 完成开源合规、可信版本分发与跨平台 CI 闭环 |
 
 
 ## 文档职责

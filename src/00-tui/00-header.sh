@@ -22,6 +22,8 @@ SSHD_D="/etc/ssh/sshd_config.d"
 HARD="${SSHD_D}/01-hardening.conf"
 JAIL="/etc/fail2ban/jail.local"
 BBR_CONF="/etc/sysctl.d/99-bbr.conf"
+GAI_CONF="/etc/gai.conf"
+APT_CACHE_DIR="/var/cache/apt/archives"
 
 BASE="sudo ca-certificates curl wget gnupg ufw fail2ban unattended-upgrades vim nano unzip htop needrestart ncdu mtr-tiny bind9-dnsutils"
 TOOLS_EXTRA_DEFAULT="jq tmux lsof rsync zip"

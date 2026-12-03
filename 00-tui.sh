@@ -22,6 +22,8 @@ SSHD_D="/etc/ssh/sshd_config.d"
 HARD="${SSHD_D}/01-hardening.conf"
 JAIL="/etc/fail2ban/jail.local"
 BBR_CONF="/etc/sysctl.d/99-bbr.conf"
+GAI_CONF="/etc/gai.conf"
+APT_CACHE_DIR="/var/cache/apt/archives"
 
 BASE="sudo ca-certificates curl wget gnupg ufw fail2ban unattended-upgrades vim nano unzip htop needrestart ncdu mtr-tiny bind9-dnsutils"
 TOOLS_EXTRA_DEFAULT="jq tmux lsof rsync zip"
@@ -34,6 +36,8 @@ AK_TMP=""
 declare -a AK_LINES=()
 
 trap 'if [[ -n "${AK_TMP}" ]]; then rm -f -- "${AK_TMP}"; fi' EXIT
+APP_VERSION="0.1.0"
+
 if [[ -t 1 ]]; then
   C_G=$'\e[32m'; C_Y=$'\e[33m'; C_R=$'\e[31m'; C_B=$'\e[1m'; C_D=$'\e[90m'; C_0=$'\e[0m'
 else
@@ -572,6 +576,33 @@ bbr_qdisc() {
   v="$(sysctl -n net.core.default_qdisc 2>/dev/null | tr -d '\r')" || true
   printf '%s' "${v:-未知}"
 }
+gai_ipv4_preferred() {
+  [[ -f "${GAI_CONF}" ]] || return 1
+  awk '
+    {
+      line = $0
+      sub(/#.*/, "", line)
+      n = split(line, f, /[[:space:]]+/)
+      idx = 1
+      while (idx <= n && f[idx] == "") idx++
+      if (n - idx + 1 >= 3 && f[idx] == "precedence" && f[idx+1] == "::ffff:0:0/96" && f[idx+2] == "100") {
+        found = 1
+      }
+    }
+    END { exit !found }
+  ' "${GAI_CONF}" 2>/dev/null
+}
+gai_state() {
+  if gai_ipv4_preferred; then
+    printf 'IPv4 优先'
+  else
+    printf 'IPv6 优先（系统默认）'
+  fi
+}
+systemd_present() {
+  [[ -d /run/systemd/system ]] && return 0
+  [[ "$(ps -p 1 -o comm= 2>/dev/null || true)" == "systemd" ]]
+}
 ua_enabled() {
   [[ -f "${UA_FILE}" ]] || return 1
   grep -q 'APT::Periodic::Update-Package-Lists "[1-9]' "${UA_FILE}" || return 1
@@ -612,6 +643,181 @@ apt_pending_count() {
   out="$(DEBIAN_FRONTEND=noninteractive apt-get -s full-upgrade 2>/dev/null)" || true
   n="$(grep -cE '^(Inst|Remv) ' <<<"${out}" || true)"
   printf '%s' "${n:-0}"
+}
+
+# ============ 状态探测：本机只读概览 ============
+OS_RELEASE_FILE="${OS_RELEASE_FILE:-/etc/os-release}"
+PROC_CPUINFO="${PROC_CPUINFO:-/proc/cpuinfo}"
+PROC_LOADAVG="${PROC_LOADAVG:-/proc/loadavg}"
+PROC_UPTIME="${PROC_UPTIME:-/proc/uptime}"
+PROC_NET_DEV="${PROC_NET_DEV:-/proc/net/dev}"
+
+sys_hostname() {
+  local h=""
+  if command -v hostname >/dev/null 2>&1; then
+    h="$(hostname 2>/dev/null | tr -d '\r')" || true
+  elif [[ -r /proc/sys/kernel/hostname ]]; then
+    read -r h < /proc/sys/kernel/hostname 2>/dev/null || true
+    h="${h%$'\r'}"
+  fi
+  printf '%s' "${h:-不可用}"
+}
+
+sys_os_pretty() {
+  local v=""
+  if [[ -r "${OS_RELEASE_FILE}" ]]; then
+    v="$(awk '/^PRETTY_NAME=/{sub(/^PRETTY_NAME=/,""); gsub(/^"|"$/,""); v=$0} END{print v}' "${OS_RELEASE_FILE}" 2>/dev/null | tr -d '\r')" || true
+  fi
+  printf '%s' "${v:-不可用}"
+}
+
+sys_kernel() {
+  local v=""
+  if command -v uname >/dev/null 2>&1; then
+    v="$(uname -r 2>/dev/null | tr -d '\r')" || true
+  fi
+  printf '%s' "${v:-不可用}"
+}
+
+sys_arch() {
+  local v=""
+  if command -v uname >/dev/null 2>&1; then
+    v="$(uname -m 2>/dev/null | tr -d '\r')" || true
+  fi
+  printf '%s' "${v:-不可用}"
+}
+
+sys_cpu_model() {
+  local m=""
+  if [[ -r "${PROC_CPUINFO}" ]]; then
+    m="$(awk -F':[[:space:]]*' '/^(model name|Model|Processor)[[:space:]]*:/{if(!m) m=$2} END{print m}' "${PROC_CPUINFO}" 2>/dev/null | tr -d '\r')" || true
+  fi
+  printf '%s' "${m:-不可用}"
+}
+
+sys_cpu_cores() {
+  local c=""
+  if command -v nproc >/dev/null 2>&1; then
+    c="$(nproc 2>/dev/null | tr -d '\r')" || true
+  fi
+  if [[ -z "${c}" && -r "${PROC_CPUINFO}" ]]; then
+    c="$(grep -cE '^processor[[:space:]]*:' "${PROC_CPUINFO}" 2>/dev/null || true)"
+    [[ "${c}" == "0" ]] && c=""
+  fi
+  printf '%s' "${c:-不可用}"
+}
+
+sys_loadavg() {
+  local l=""
+  if [[ -r "${PROC_LOADAVG}" ]]; then
+    l="$(awk 'NF>=3 && !done {printf "%s, %s, %s (1/5/15m)", $1, $2, $3; done=1}' "${PROC_LOADAVG}" 2>/dev/null | tr -d '\r')" || true
+  fi
+  printf '%s' "${l:-不可用}"
+}
+
+sys_uptime() {
+  local raw="" sec d h m
+  [[ -r "${PROC_UPTIME}" ]] || { printf '不可用'; return 0; }
+  read -r raw _ < "${PROC_UPTIME}" 2>/dev/null || true
+  raw="${raw%$'\r'}"
+  sec="${raw%%.*}"
+  [[ "${sec}" =~ ^[0-9]+$ ]] || { printf '不可用'; return 0; }
+  d=$(( sec / 86400 ))
+  h=$(( (sec % 86400) / 3600 ))
+  m=$(( (sec % 3600) / 60 ))
+  if (( d > 0 )); then
+    printf '%d 天 %d 小时 %d 分钟' "${d}" "${h}" "${m}"
+  elif (( h > 0 )); then
+    printf '%d 小时 %d 分钟' "${h}" "${m}"
+  else
+    printf '%d 分钟' "${m}"
+  fi
+}
+
+sys_mem_summary() {
+  local out line=""
+  command -v free >/dev/null 2>&1 || { printf '不可用'; return 0; }
+  out="$(LC_ALL=C free -m 2>/dev/null)" || true
+  line="$(awk '/^Mem:/{
+    if (NF >= 7) printf "总计 %s MiB / 已用 %s MiB / 可用 %s MiB", $2, $3, $7;
+    else if (NF >= 4) printf "总计 %s MiB / 已用 %s MiB / 空闲 %s MiB", $2, $3, $4;
+  }' <<<"${out}" | tr -d '\r')" || true
+  printf '%s' "${line:-不可用}"
+}
+
+sys_swap_mem_summary() {
+  local out line=""
+  command -v free >/dev/null 2>&1 || { printf '不可用'; return 0; }
+  out="$(LC_ALL=C free -m 2>/dev/null)" || true
+  line="$(awk '/^Swap:/{
+    if ($2+0 == 0) printf "未启用 (0 MiB)";
+    else printf "总计 %s MiB / 已用 %s MiB / 空闲 %s MiB", $2, $3, $4;
+  }' <<<"${out}" | tr -d '\r')" || true
+  printf '%s' "${line:-不可用}"
+}
+
+sys_disk_usage() {
+  local out lines=""
+  command -v df >/dev/null 2>&1 || { printf '不可用'; return 0; }
+  out="$(LC_ALL=C df -h 2>/dev/null)" || true
+  lines="$(awk '
+    NR == 1 { next }
+    NF == 1 { prev = $1; next }
+    {
+      if (prev != "") {
+        fs = prev; sz = $1; used = $2; pct = $4; mnt = $5; prev = ""
+      } else {
+        fs = $1; sz = $2; used = $3; pct = $5; mnt = $6
+      }
+      if (mnt == "/" || (fs !~ /^(tmpfs|devtmpfs|udev|efivarfs|squashfs|cgmfs|cgroup)/ && mnt !~ /^\/(dev|proc|sys|run)(\/|$)/)) {
+        if (sz != "" && pct != "" && mnt != "") {
+          printf "%-20s %s / %s (%s) -> %s\n", fs, used, sz, pct, mnt
+        }
+      }
+    }
+  ' <<<"${out}" | tr -d '\r')" || true
+  printf '%s' "${lines:-不可用}"
+}
+
+sys_net_addrs() {
+  local out lines=""
+  command -v ip >/dev/null 2>&1 || { printf '不可用'; return 0; }
+  out="$(LC_ALL=C ip -br addr 2>/dev/null)" || true
+  lines="$(awk '$1 != "lo" && NF >= 2 {print}' <<<"${out}" | tr -d '\r')" || true
+  if [[ -n "${lines}" ]]; then
+    printf '%s' "${lines}"
+  elif [[ -n "${out}" ]]; then
+    printf '%s' "${out}"
+  else
+    printf '不可用'
+  fi
+}
+
+sys_net_traffic() {
+  local lines=""
+  [[ -r "${PROC_NET_DEV}" ]] || { printf '不可用'; return 0; }
+  lines="$(awk '
+    function human(b,   u, i) {
+      split("B KiB MiB GiB TiB", u, " ")
+      i = 1
+      while (b >= 1024 && i < 5) { b /= 1024; i++ }
+      if (i == 1) return sprintf("%d %s", b, u[i])
+      return sprintf("%.2f %s", b, u[i])
+    }
+    NR > 2 {
+      sub(/:/, " ", $0)
+      if ($1 == "" || $1 == "lo" || NF < 10) next
+      printf "%-12s 收 %s / 发 %s\n", $1, human($2+0), human($10+0)
+    }
+  ' "${PROC_NET_DEV}" 2>/dev/null | tr -d '\r')" || true
+  printf '%s' "${lines:-不可用}"
+}
+
+sys_listen_ports() {
+  local out=""
+  command -v ss >/dev/null 2>&1 || { printf '不可用'; return 0; }
+  out="$(LC_ALL=C ss -tulnp 2>/dev/null | tr -d '\r')" || true
+  printf '%s' "${out:-不可用}"
 }
 
 # ============ 交互原语（显示层） ============
@@ -896,6 +1102,67 @@ base_do_extra() {
   return 0
 }
 
+base_do_clean() {
+  local sim_out remv_pkgs cache_size j_usage rc=0
+
+  # 1. 孤立包清理：先模拟预览
+  sim_out="$(LC_ALL=C DEBIAN_FRONTEND=noninteractive apt-get -s autoremove 2>&1)" || rc=$?
+  if (( rc != 0 )); then
+    warn "apt-get -s autoremove 预览失败，跳过孤立包清理"
+    [[ -n "${sim_out}" ]] && printf '%s\n' "${sim_out}" >&2
+  else
+    remv_pkgs="$(awk '/^Remv /{print $2}' <<<"${sim_out}" | tr '\n' ' ' | sed 's/ *$//')" || true
+    if [[ -z "${remv_pkgs}" ]]; then
+      log "无孤立包，无需 autoremove 清理"
+    else
+      printf '待移除孤立包：%s\n' "${remv_pkgs}"
+      if ask_yesno "确认移除以上孤立包（apt-get autoremove -y）？" n; then
+        if ! DEBIAN_FRONTEND=noninteractive apt-get autoremove -y; then
+          die_action "apt-get autoremove 失败"
+          return 1
+        fi
+        log "已完成孤立包清理"
+      else
+        log "已跳过孤立包清理"
+      fi
+    fi
+  fi
+
+  # 2. 软件包缓存清理
+  cache_size=""
+  if [[ -d "${APT_CACHE_DIR}" ]]; then
+    cache_size="$(du -sh "${APT_CACHE_DIR}" 2>/dev/null | awk '{print $1}')" || true
+  fi
+  printf '软件包缓存目录（%s）占用：%s\n' "${APT_CACHE_DIR}" "${cache_size:-未知}"
+  if ask_yesno "确认清理 apt 软件包缓存（apt-get clean）？" y; then
+    if ! DEBIAN_FRONTEND=noninteractive apt-get clean; then
+      die_action "apt-get clean 失败"
+      return 1
+    fi
+    log "已清理 apt 软件包缓存"
+  else
+    log "已跳过 apt 缓存清理"
+  fi
+
+  # 3. 可选 systemd 日志瘦身
+  if command -v journalctl >/dev/null 2>&1 && systemd_present; then
+    j_usage="$(journalctl --disk-usage 2>/dev/null || true)"
+    [[ -n "${j_usage}" ]] && printf '%s\n' "${j_usage}"
+    if ask_yesno "是否裁剪 systemd 日志（保留 7 天内且上限 100M）？" n; then
+      if ! journalctl --vacuum-time=7d --vacuum-size=100M; then
+        die_action "journalctl 日志裁剪失败"
+        return 1
+      fi
+      log "已完成 systemd 日志裁剪"
+    else
+      log "已跳过 systemd 日志裁剪"
+    fi
+  else
+    log "未检测到运行中的 systemd 或 journalctl，跳过日志裁剪"
+  fi
+  return 0
+}
+
 base_menu() {
   local n miss extra_state
   while :; do
@@ -920,15 +1187,17 @@ base_menu() {
     ui_item 2 "补齐必要包"
     ui_item 3 "选择并安装可选工具"
     ui_item 4 "启用自动安全更新"
+    ui_item 5 "系统安全清理"
     ui_quit
     ui_sep
-    ask_menu "选择操作" 4
+    ask_menu "选择操作" 5
     case "${UI_REPLY}" in
       0) return 0 ;;
       1) act base_do_update ;;
       2) act install_missing_base ;;
       3) act base_do_extra ;;
       4) act ua_enable ;;
+      5) act base_do_clean ;;
     esac
     page_wait "按回车返回系统更新菜单…"
   done
@@ -2734,8 +3003,9 @@ run_swap_auto() {   # run_swap_auto <大小MB>：与 run_swap_menu 同一子 she
   )
 }
 
-# ============ 模块 8：BBR ============
-# 只读模块：不内置、不写入任何 TCP 调优参数集，只显示当前状态与外部来源指引。
+# ============ 模块 8：网络与 BBR ============
+# BBR 部分只读：不内置、不写入任何 TCP 调优参数集，只显示当前状态与外部来源指引。
+# 出站优先级切换仅维护 /etc/gai.conf 的 precedence ::ffff:0:0/96 100，不通过 sysctl 禁用 IPv6。
 BBR_SITE="https://omnitt.com"
 
 bbr_external_notes() {
@@ -2757,6 +3027,92 @@ bbr_do_show() {
   return 0
 }
 
+gai_write_pref() {   # gai_write_pref <1=IPv4优先 | 0=恢复默认>
+  local enable="$1" dir tmp existed=0
+  dir="$(dirname "${GAI_CONF}")"
+  if [[ ! -d "${dir}" ]]; then
+    mkdir -p "${dir}" || { die_action "无法创建目录 ${dir}"; return 1; }
+  fi
+  if [[ -f "${GAI_CONF}" ]]; then
+    existed=1
+    backup_file "${GAI_CONF}" >/dev/null || {
+      die_action "备份 ${GAI_CONF} 失败，未修改配置"
+      return 1
+    }
+  fi
+  tmp="$(mktemp "${GAI_CONF}.tmp.XXXXXX")" || {
+    die_action "创建临时文件失败"
+    return 1
+  }
+  if (( existed )); then
+    if ! awk '
+      {
+        line = $0
+        sub(/#.*/, "", line)
+        n = split(line, f, /[[:space:]]+/)
+        idx = 1
+        while (idx <= n && f[idx] == "") idx++
+        if (n - idx + 1 >= 3 && f[idx] == "precedence" && f[idx+1] == "::ffff:0:0/96" && f[idx+2] == "100") next
+        print $0
+      }
+    ' "${GAI_CONF}" > "${tmp}"; then
+      rm -f -- "${tmp}"
+      die_action "生成 ${GAI_CONF} 临时内容失败"
+      return 1
+    fi
+    chmod --reference="${GAI_CONF}" "${tmp}" 2>/dev/null || chmod 644 "${tmp}" || true
+  else
+    chmod 644 "${tmp}" || {
+      rm -f -- "${tmp}"
+      die_action "设置临时文件权限失败"
+      return 1
+    }
+  fi
+  if [[ "${enable}" == "1" ]]; then
+    if ! printf 'precedence ::ffff:0:0/96 100\n' >> "${tmp}"; then
+      rm -f -- "${tmp}"
+      die_action "写入临时文件失败"
+      return 1
+    fi
+  fi
+  if ! mv -f -- "${tmp}" "${GAI_CONF}"; then
+    rm -f -- "${tmp}"
+    die_action "替换 ${GAI_CONF} 失败"
+    return 1
+  fi
+  if [[ "${enable}" == "1" ]]; then
+    if ! gai_ipv4_preferred; then
+      die_action "写入 ${GAI_CONF} 后复查未生效"
+      return 1
+    fi
+    log "已切换为 IPv4 优先（${GAI_CONF} 复查通过）"
+  else
+    if gai_ipv4_preferred; then
+      die_action "移除 ${GAI_CONF} 规则后复查仍为 IPv4 优先"
+      return 1
+    fi
+    log "已切回系统默认（IPv6 优先，${GAI_CONF} 复查通过）"
+  fi
+  return 0
+}
+
+net_do_toggle_gai() {
+  printf '当前出站优先级：%s（配置文件：%s；仅调整 glibc 解析顺序，不禁用 IPv6）\n' "$(gai_state)" "${GAI_CONF}"
+  if gai_ipv4_preferred; then
+    if ! ask_yesno "当前为 IPv4 优先，是否切回系统默认（移除 precedence ::ffff:0:0/96 100）？" n; then
+      log "保持 IPv4 优先，未修改 ${GAI_CONF}"
+      return 0
+    fi
+    gai_write_pref 0
+  else
+    if ! ask_yesno "当前为系统默认（IPv6 优先），是否切换为 IPv4 优先（写入 precedence ::ffff:0:0/96 100）？" n; then
+      log "保持系统默认，未修改 ${GAI_CONF}"
+      return 0
+    fi
+    gai_write_pref 1
+  fi
+}
+
 bbr_menu() {
   local cc qc cfg_state
   while :; do
@@ -2765,23 +3121,26 @@ bbr_menu() {
     if [[ -f "${BBR_CONF}" ]]; then cfg_state="已存在（非本程序写入）"; else cfg_state="$(ui_no '不存在')"; fi
     scr_clear
     ui_rule
-    printf '%s BBR%s\n' "${C_B}" "${C_0}"
+    printf '%s 网络与 BBR%s\n' "${C_B}" "${C_0}"
     ui_sep
     ui_kv "拥塞控制" "$( [[ "${cc}" == "bbr" ]] && printf '%s' "$(ui_yes 'bbr ✓')" || printf '%s' "$(ui_no "${cc}")" )"
     ui_kv "队列规则" "${qc}"
     ui_kv "配置文件" "${cfg_state}"
+    ui_kv "出站优先" "$(gai_state)"
     ui_sep
     ui_item 1 "查看外部来源与风险说明"
     ui_item 2 "查看当前 sysctl 值与配置文件"
+    ui_item 3 "切换 IPv4 / IPv6 优先级（/etc/gai.conf）"
     ui_quit
     ui_sep
-    ask_menu "选择操作" 2
+    ask_menu "选择操作" 3
     case "${UI_REPLY}" in
       0) return 0 ;;
       1) printf '\n'; bbr_external_notes ;;
       2) bbr_do_show ;;
+      3) act net_do_toggle_gai ;;
     esac
-    page_wait "按回车返回 BBR 菜单…"
+    page_wait "按回车返回网络与 BBR 菜单…"
   done
 }
 
@@ -2880,6 +3239,7 @@ run_verify() {
   os_name="$(grep PRETTY_NAME /etc/os-release 2>/dev/null | cut -d'"' -f2)" || true
   {
     printf '# 1804 VPS Setup 终检报告\n\n'
+    printf -- '- 脚本版本： v%s\n' "${APP_VERSION}"
     printf -- '- 主机： %s\n' "${hostn}"
     printf -- '- 时间： %s\n' "${date_str}"
     printf -- '- 发行版： %s\n' "${os_name:-未知}"
@@ -2921,6 +3281,42 @@ run_verify() {
   return 0
 }
 
+_print_indented_block() {
+  local line
+  [[ -n "$1" ]] || return 0
+  while IFS= read -r line; do
+    [[ -n "${line}" ]] && printf '  %s\n' "${line}"
+  done <<< "$1"
+}
+
+run_sysinfo() {
+  printf '%s── 本机硬件、流量与监听端口概览（只读） ──%s\n' "${C_B}" "${C_0}"
+  printf '\n%s[系统与硬件]%s\n' "${C_D}" "${C_0}"
+  ui_kv "主机名" "$(sys_hostname)"
+  ui_kv "发行版" "$(sys_os_pretty)"
+  ui_kv "内核" "$(sys_kernel)"
+  ui_kv "架构" "$(sys_arch)"
+  ui_kv "CPU 型号" "$(sys_cpu_model)"
+  ui_kv "CPU 核数" "$(sys_cpu_cores)"
+  ui_kv "系统负载" "$(sys_loadavg)"
+  ui_kv "运行时长" "$(sys_uptime)"
+
+  printf '\n%s[资源占用]%s\n' "${C_D}" "${C_0}"
+  ui_kv "物理内存" "$(sys_mem_summary)"
+  ui_kv "Swap" "$(sys_swap_mem_summary)"
+  printf '  挂载点使用率：\n'
+  _print_indented_block "$(sys_disk_usage)"
+
+  printf '\n%s[网络与监听端口]%s\n' "${C_D}" "${C_0}"
+  printf '  网卡地址（ip -br addr）：\n'
+  _print_indented_block "$(sys_net_addrs)"
+  printf '  网卡累计流量（/proc/net/dev）：\n'
+  _print_indented_block "$(sys_net_traffic)"
+  printf '  当前监听端口（ss -tulnp）：\n'
+  _print_indented_block "$(sys_listen_ports)"
+  return 0
+}
+
 verify_menu() {
   while :; do
     fw_refresh
@@ -2935,15 +3331,17 @@ verify_menu() {
     ui_sep
     ui_item 1 "运行终检并生成报告（只读检查）"
     ui_item 2 "查看当前报告"
+    ui_item 3 "本机硬件、流量与监听端口概览（只读）"
     ui_quit
     ui_sep
-    ask_menu "选择操作" 2
+    ask_menu "选择操作" 3
     case "${UI_REPLY}" in
       0) return 0 ;;
       1) act run_verify || true ;;
       2)
         if [[ -f "${REPORT}" ]]; then cat "${REPORT}"; else warn "报告尚未生成"; fi
         ;;
+      3) act run_sysinfo || true ;;
     esac
     page_wait "按回车返回终检菜单…"
   done
@@ -3349,7 +3747,7 @@ draw_main_menu() {
   fw_refresh
   scr_clear
   ui_rule
-  printf '%s 1804 VPS Setup TUI%s %s（原生状态，无项目私有配置文件）%s\n' "${C_B}" "${C_0}" "${C_D}" "${C_0}"
+  printf '%s 1804 VPS Setup TUI v%s%s %s（原生状态，无项目私有配置文件）%s\n' "${C_B}" "${APP_VERSION}" "${C_0}" "${C_D}" "${C_0}"
   ui_sep
   if [[ -n "${sshp}" ]]; then ui_kv "SSH 端口" "${sshp}"; else ui_kv "SSH 端口" "$(ui_no '未知（sshd -T 失败）')"; fi
   case "$(fw_state)" in
@@ -3382,7 +3780,7 @@ draw_main_menu() {
   ui_item 5 "UFW 与 SSH"
   ui_item 6 "fail2ban"
   ui_item 7 "Swap"
-  ui_item 8 "BBR"
+  ui_item 8 "网络与 BBR"
   ui_item 9 "终检与报告"
   printf '  %sq%s) 退出\n' "${C_R}" "${C_0}"
   ui_sep
@@ -3400,7 +3798,31 @@ ask_main() {
   done
 }
 
+print_usage() {
+  cat <<EOF
+${SCRIPT_NAME} v${APP_VERSION} — Debian/Ubuntu 个人 VPS 基础安全初始化与运维 TUI
+
+用法：
+  sudo -i
+  bash ${SCRIPT_NAME}              进入交互式主菜单（要求 root + 交互终端，不自动改系统）
+  bash ${SCRIPT_NAME} --version    输出版本号并退出（无需 root / TTY）
+  bash ${SCRIPT_NAME} --help       输出本帮助并退出（无需 root / TTY）
+
+文档：https://github.com/Pathto1804/1804-vps-setup
+EOF
+}
+
 main() {
+  if (( $# > 0 )); then
+    case "$1" in
+      -v|--version) printf '%s v%s\n' "${SCRIPT_NAME}" "${APP_VERSION}"; return 0 ;;
+      -h|--help)    print_usage; return 0 ;;
+      *)
+        printf '%s: 未知参数：%s（使用 --help 查看用法；本工具不支持无人值守参数）\n' "${SCRIPT_NAME}" "$1" >&2
+        exit 2
+        ;;
+    esac
+  fi
   require_root
   require_tty
   require_distro

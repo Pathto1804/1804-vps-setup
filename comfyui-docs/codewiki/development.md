@@ -35,7 +35,7 @@ bash tests/run.sh                 # 隔离打桩回归测试
 
 ## 工作区
 
-- 根目录允许：`00-tui.sh`、`comfyui-tui.sh`、`README.md`、仓库配置。
+- 根目录允许：`00-tui.sh`、`comfyui-tui.sh`、`tunnel-tui.sh`、`README.md`、`AGENTS.md`、`LICENSE`、仓库配置。
 - 文档分两套：`docs/`（基础脚本）与 `comfyui-docs/`（ComfyUI）。
 - 脚手架只放 `.scratch/`（gitignore），交付前清空；不往工作区外写文件。
 

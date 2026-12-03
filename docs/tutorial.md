@@ -87,6 +87,16 @@ apt install -y sudo ca-certificates curl wget gnupg ufw fail2ban \
 
 一条装齐（必要项 + 常用实用工具）。脚本菜单 `2` 和标准初始化第 2 步发现必要包缺失时，会先显示缺失列表并确认；回答否不安装，标准初始化会停止后续步骤。其中 `needrestart` 补上“自动更新后重启受影响服务”这一环（缺它则 libc/openssl 补丁装了不生效）——装完之后在有终端的 apt 里（含第 11 步的 docker 一键脚本）会多问一句要重启哪些服务，答 `i` 立即重启、`l` 只看清单；`ncdu`/`mtr-tiny`/`bind9-dnsutils` 是磁盘、链路、DNS 三件套。tcpdump/strace/sysstat 等有提权面或需额外启用的诊断类仍不预装，用到再装。需要 Debian 12 / 13（验收基线 Debian 12；Debian 11 与 Ubuntu 20.04+ 理论可用但未验证——更老的系统没有 `bind9-dnsutils`）。
 
+### 系统安全清理（可选，对应菜单 `2` 项 `5`）
+
+```bash
+apt-get -s autoremove                          # 先预览待移除的孤立包，确认无误再清理
+apt-get autoremove -y
+du -sh /var/cache/apt/archives && apt-get clean
+journalctl --disk-usage                        # systemd 环境可选瘦身
+journalctl --vacuum-time=7d --vacuum-size=100M
+```
+
 ## 3. 系统基础配置
 
 ```bash
@@ -251,7 +261,13 @@ sysctl -p /etc/sysctl.d/99-bbr.conf
 sysctl net.ipv4.tcp_congestion_control       # 检查点：输出 bbr
 ```
 
-想进一步调网络参数，自己去找匹配线路与内存的参数集（本项目指向 <https://omnitt.com>），审阅后自行应用。`00-tui.sh` 的菜单 `8` **只读**：显示当前拥塞控制与队列规则、外部来源与风险说明，不提供也不写入任何参数集。
+想进一步调网络参数，自己去找匹配线路与内存的参数集（本项目指向 <https://omnitt.com>），审阅后自行应用。`00-tui.sh` 的菜单 `8`（「网络与 BBR」）中，BBR 部分仍**只读**：显示当前拥塞控制与队列规则、外部来源与风险说明，不提供也不写入任何 sysctl 参数集；项 `3` 另提供基于 `/etc/gai.conf` 的 IPv4 / IPv6 出站优先级切换（不通过 sysctl 禁用 IPv6）：
+
+```bash
+# 如需让 glibc 优先选择 IPv4 出站（切回默认则先备份后移除该行）
+cp -a /etc/gai.conf /root/gai.conf.bak 2>/dev/null || true
+echo 'precedence ::ffff:0:0/96 100' >> /etc/gai.conf
+```
 
 ## 10. 自动安全更新
 
@@ -317,6 +333,14 @@ df -h /
 ```
 
 **云安全组要去云平台网页上看**：旧端口关了没、新端口开了没——这是机器上的命令查不到的，只能自己上控制台看。同理，脚本**不保存旧端口**，终检只把 `ufw status numbered` 的规则全列出来，哪条是历史旧端口由你自己核对。
+
+如需只读查看本机硬件、网卡累计流量与监听端口概览（对应脚本菜单 `9` 项 `3`），可直接运行纯本地命令（不外连公网 API）：
+
+```bash
+hostname; grep PRETTY_NAME /etc/os-release; uname -rm; nproc
+cat /proc/loadavg; cat /proc/uptime; free -m; df -h
+ip -br addr; cat /proc/net/dev; ss -tulnp
+```
 
 ## 13. 归档
 

@@ -19,8 +19,8 @@
 | 用户 | root-only，安装到 `/root` |
 | 默认访问 | `--listen 0.0.0.0:8188`；菜单 7 可切 SSH 隧道 |
 | 镜像 | 阿里 PyPI；清华 conda/Miniforge；PyTorch 官方 CPU 索引；NVIDIA 官方源 |
-| 决策记录 | [`docs/adr/0004-comfyui-entry.md`](../../docs/adr/0004-comfyui-entry.md) |
-| 自动检查 | `tools/sync_check.sh`；无 CI、无测试框架 |
+| 决策记录 | [`docs/adr/0004-comfyui-entry.md`](../../docs/adr/0004-comfyui-entry.md)、[`docs/adr/0005-modular-source-build.md`](../../docs/adr/0005-modular-source-build.md) |
+| 自动检查 | `tools/build.sh --check`、`tools/sync_check.sh`、`tests/run.sh`、`.github/workflows/ci.yml` |
 
 ## 维护规则
 

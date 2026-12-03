@@ -54,15 +54,15 @@ bash <(curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/Pathto18
 | `5` | UFW 与 SSH |
 | `6` | fail2ban |
 | `7` | Swap |
-| `8` | BBR，只读检查 |
-| `9` | 终检与报告 |
+| `8` | 网络与 BBR（BBR 只读检查、`/etc/gai.conf` IPv4/IPv6 优先级切换） |
+| `9` | 终检与报告（含只读本机硬件、流量与端口概览） |
 | `q` | 退出 |
 
 进入编号只打开状态页或子菜单，不自动写入；主菜单空回车重问，子菜单 `0` 或空回车返回主菜单。
 
 ### 菜单 `2` 包清单
 
-必要项：`sudo ca-certificates curl wget gnupg ufw fail2ban unattended-upgrades vim nano unzip htop needrestart ncdu mtr-tiny bind9-dnsutils`；可选工具默认 `jq tmux lsof rsync zip`。缺包时先列出清单并确认后再安装。
+必要项：`sudo ca-certificates curl wget gnupg ufw fail2ban unattended-upgrades vim nano unzip htop needrestart ncdu mtr-tiny bind9-dnsutils`；可选工具默认 `jq tmux lsof rsync zip`。缺包时先列出清单并确认后再安装；菜单 `2` 项 `5` 另提供系统安全清理（`autoremove` 预览确认、`apt-get clean` 及可选 `journalctl` 日志裁剪）。
 
 ### 三条铁律
 
@@ -121,9 +121,19 @@ ComfyUI 基础包：`git curl wget vim build-essential tmux htop ca-certificates
 
 ---
 
-## 本地克隆与更多文档
+## 本地克隆、固定版本与完整性校验
 
-需要固定版本或代理拉取失败时，可克隆到本地运行：
+三个脚本均支持 `--version` 与 `--help`（无需 `root` 或交互终端即可查看版本号与用法）。
+
+生产或高安全要求场景（尤其是通过第三方加速站中转下载时），建议将链接中的 `main` 替换为具体 Release Tag（如 `v0.1.0`），或先下载脚本与对应 Release 的 `SHA256SUMS` 校验无误后再执行：
+
+```bash
+curl -fsSLO https://github.com/Pathto1804/1804-vps-setup/releases/download/v0.1.0/00-tui.sh
+curl -fsSLO https://github.com/Pathto1804/1804-vps-setup/releases/download/v0.1.0/SHA256SUMS
+sha256sum --ignore-missing -c SHA256SUMS && bash 00-tui.sh
+```
+
+也可以直接克隆仓库运行：
 
 ```bash
 apt update && apt install -y git
@@ -134,5 +144,6 @@ bash 00-tui.sh      # 或 bash comfyui-tui.sh
 
 - 维护者知识库：[基础脚本 CodeWiki](docs/codewiki/README.md) · [ComfyUI CodeWiki](comfyui-docs/codewiki/README.md)
 - 架构决策：[ADR-0003 单入口与原生状态](docs/adr/0003-single-tui-native-state.md) · [ADR-0004 ComfyUI 第二入口](docs/adr/0004-comfyui-entry.md) · [ADR-0005 源码模块化构建](docs/adr/0005-modular-source-build.md) · [ADR-0006 本地隧道入口](docs/adr/0006-local-tunnel-entry.md)
+- 开源协议：[MIT License](LICENSE)
 
-> 个人 VPS 工具集，不保证适用于所有环境。涉及防火墙、SSH、用户权限或公网暴露 `8188` 端口前，请务必阅读对应指南并保留云平台 Snapshot。
+> 个人 VPS 工具集，按“原样（AS IS）”提供，不保证适用于所有环境。涉及防火墙、SSH、用户权限或公网暴露 `8188` 端口前，请务必阅读对应指南并保留云平台 Snapshot。
