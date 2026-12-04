@@ -108,6 +108,321 @@ page_wait() {   # page_wait [提示]：确认看完输出 -> 清屏 -> 回上层
   return 0
 }
 
+# ============ 现代 TUI 渲染层（00-tui 专属，不落盘） ============
+# 能力探测在启动时执行 1 次并缓存在进程内变量：
+#   - 非 TTY、非空 NO_COLOR、或 TERM 为 dumb/unknown 时剥离全部颜色
+#   - 仅使用标准 16 色（新增青色 C_C）；不依赖 256 色/真彩色
+#   - 依据 LC_ALL/LC_CTYPE/LANG 选择 UTF-8 或纯 ASCII 降级字符集
+# shellcheck disable=SC2034  # 启动单次探测缓存，供测试与诊断检查
+UI_COLOR=0
+UI_UTF8=0
+UI_W=80
+C_C=""
+UI_TL="+-"
+UI_ML="|-"
+UI_VL="|"
+UI_BR="|"
+UI_BL="+"
+UI_HR="-"
+UI_RHR="="
+UI_BAR_F="#"
+UI_BAR_H="#"
+UI_BAR_E="-"
+UI_ST_OK="[OK]"
+UI_ST_WARN="[!]"
+UI_ST_NONE="[-]"
+UI_ST_ERR="[X]"
+
+ui_init_caps() {
+  local tty_ok=0 loc=""
+  if [[ -t 1 || "${UI_TEST_TTY:-0}" == "1" ]]; then
+    tty_ok=1
+  fi
+  if (( tty_ok )) && [[ -z "${NO_COLOR:-}" ]]; then
+    case "${TERM:-}" in
+      dumb|unknown) tty_ok=0 ;;
+    esac
+  else
+    tty_ok=0
+  fi
+
+  if (( tty_ok )); then
+    # shellcheck disable=SC2034
+    UI_COLOR=1
+    C_G=$'\e[32m'
+    C_Y=$'\e[33m'
+    C_R=$'\e[31m'
+    C_B=$'\e[1m'
+    C_D=$'\e[90m'
+    C_C=$'\e[36m'
+    C_0=$'\e[0m'
+  else
+    # shellcheck disable=SC2034
+    UI_COLOR=0
+    C_G=''; C_Y=''; C_R=''; C_B=''; C_D=''; C_C=''; C_0=''
+  fi
+
+  loc="${LC_ALL:-${LC_CTYPE:-${LANG:-}}}"
+  case "${loc}" in
+    *UTF-8*|*utf8*|*utf-8*) UI_UTF8=1 ;;
+    *) UI_UTF8=0 ;;
+  esac
+
+  if (( UI_UTF8 )); then
+    UI_TL="╭─"; UI_ML="├─"; UI_VL="│"; UI_BR="├"; UI_BL="╰"; UI_HR="─"; UI_RHR="━"
+    UI_BAR_F="━"; UI_BAR_H="╸"; UI_BAR_E="─"
+    UI_ST_OK="●"; UI_ST_WARN="▲"; UI_ST_NONE="○"; UI_ST_ERR="✕"
+  else
+    UI_TL="+--"; UI_ML="|--"; UI_VL="|"; UI_BR="|"; UI_BL="+"; UI_HR="-"; UI_RHR="="
+    UI_BAR_F="#"; UI_BAR_H="#"; UI_BAR_E="-"
+    UI_ST_OK="[OK]"; UI_ST_WARN="[!]"; UI_ST_NONE="[-]"; UI_ST_ERR="[X]"
+  fi
+  return 0
+}
+
+# 宽度探测：优先读取 Bash 内置 $COLUMNS（零 fork），仅未设置/为 0 时尝试 stty 兜底；钳位 [56, 88]
+ui_refresh_width() {
+  local cols="${COLUMNS:-0}" sz=""
+  if [[ ! "${cols}" =~ ^[0-9]+$ ]] || (( cols <= 0 )); then
+    if [[ -c /dev/tty ]]; then
+      sz="$( { stty size </dev/tty; } 2>/dev/null )" || true
+      cols="${sz##* }"
+    fi
+  fi
+  if [[ ! "${cols}" =~ ^[0-9]+$ ]] || (( cols <= 0 )); then
+    cols=80
+  fi
+  (( cols < 56 )) && cols=56
+  (( cols > 88 )) && cols=88
+  UI_W="${cols}"
+  return 0
+}
+
+_ui_strip_ansi() {
+  local s="$1" esc=$'\e' re
+  re="${esc}\[[0-9;]*m"
+  while [[ "${s}" =~ ${re} ]]; do
+    s="${s//"${BASH_REMATCH[0]}"/}"
+  done
+  _UI_PLAIN="${s}"
+}
+
+_ui_vis_w() {
+  _ui_strip_ansi "$1"
+  _disp_w "${_UI_PLAIN}"
+}
+
+_ui_rep() {
+  local ch="$1" n="$2" out=""
+  if (( n <= 0 )); then
+    _UI_REP=""
+    return 0
+  fi
+  printf -v out '%*s' "${n}" ''
+  _UI_REP="${out// /${ch}}"
+}
+
+# 统一前置状态徽章：ok / warn / none / err
+ui_badge() {
+  local level="$1" text="${2:-}"
+  case "${level}" in
+    ok)
+      if [[ -n "${text}" ]]; then printf '%s%s%s %s' "${C_G}" "${UI_ST_OK}" "${C_0}" "${text}"
+      else printf '%s%s%s' "${C_G}" "${UI_ST_OK}" "${C_0}"; fi
+      ;;
+    warn)
+      if [[ -n "${text}" ]]; then printf '%s%s%s %s' "${C_Y}" "${UI_ST_WARN}" "${C_0}" "${text}"
+      else printf '%s%s%s' "${C_Y}" "${UI_ST_WARN}" "${C_0}"; fi
+      ;;
+    err)
+      if [[ -n "${text}" ]]; then printf '%s%s%s %s' "${C_R}" "${UI_ST_ERR}" "${C_0}" "${text}"
+      else printf '%s%s%s' "${C_R}" "${UI_ST_ERR}" "${C_0}"; fi
+      ;;
+    *)
+      if [[ -n "${text}" ]]; then printf '%s%s %s%s' "${C_D}" "${UI_ST_NONE}" "${text}" "${C_0}"
+      else printf '%s%s%s' "${C_D}" "${UI_ST_NONE}" "${C_0}"; fi
+      ;;
+  esac
+}
+
+# 开放式区块（无右边框，避免中英混排与终端字体宽度差异导致错位）
+ui_box_top() {
+  local title="$1" subtitle="${2:-}" prefix_w rem
+  ui_refresh_width
+  _disp_w "${UI_TL}"
+  prefix_w=$(( DW + 1 ))
+  _ui_vis_w "${title}"
+  rem=$(( UI_W - prefix_w - DW - 1 ))
+  (( rem < 3 )) && rem=3
+  _ui_rep "${UI_HR}" "${rem}"
+  printf '%s%s %s%s%s %s%s\n' "${C_C}" "${UI_TL}" "${C_B}" "${title}" "${C_0}${C_C}" "${_UI_REP}" "${C_0}"
+  if [[ -n "${subtitle}" ]]; then
+    printf '%s%s%s  %s%s%s\n' "${C_C}" "${UI_VL}" "${C_0}" "${C_D}" "${subtitle}" "${C_0}"
+  fi
+}
+
+ui_box_sec() {
+  local label="${1:-}" prefix_w rem
+  if [[ -n "${label}" ]]; then
+    _disp_w "${UI_ML}"
+    prefix_w=$(( DW + 1 ))
+    _ui_vis_w "${label}"
+    rem=$(( UI_W - prefix_w - DW - 1 ))
+    (( rem < 3 )) && rem=3
+    _ui_rep "${UI_HR}" "${rem}"
+    printf '%s%s %s%s%s %s%s\n' "${C_C}" "${UI_ML}" "${C_B}" "${label}" "${C_0}${C_C}" "${_UI_REP}" "${C_0}"
+  else
+    _ui_rep "${UI_HR}" "$(( UI_W - 1 ))"
+    printf '%s%s%s%s%s\n' "${C_C}" "${UI_BR}" "${C_D}" "${_UI_REP}" "${C_0}"
+  fi
+}
+
+ui_box_line() {
+  if [[ -z "${1:-}" ]]; then
+    printf '%s%s%s\n' "${C_C}" "${UI_VL}" "${C_0}"
+  else
+    printf '%s%s%s  %s\n' "${C_C}" "${UI_VL}" "${C_0}" "$1"
+  fi
+}
+
+ui_box_kv() {
+  local label="$1" val="$2" lw="${3:-10}" pad
+  _ui_vis_w "${label}"
+  pad=$(( lw - DW ))
+  (( pad < 1 )) && pad=1
+  printf '%s%s%s  %s%s%s%*s%s\n' "${C_C}" "${UI_VL}" "${C_0}" "${C_D}" "${label}" "${C_0}" "${pad}" '' "${val}"
+}
+
+ui_box_kv2_grid() {
+  local lw="$1"
+  shift
+  local -a lk_arr=() lv_arr=() rk_arr=() rv_arr=() lcells=() rcells=() lw_arr=() rw_arr=()
+  local lk lv rk rv lpad rpad lcell rcell
+  local two_col=1 left_col_w gap i
+
+  while (( $# >= 4 )); do
+    lk="$1"; lv="$2"; rk="$3"; rv="$4"
+    shift 4
+    lk_arr+=("${lk}"); lv_arr+=("${lv}")
+    rk_arr+=("${rk}"); rv_arr+=("${rv}")
+
+    _ui_vis_w "${lk}"; lpad=$(( lw - DW )); (( lpad < 1 )) && lpad=1
+    printf -v lcell '%s%s%s%*s%s' "${C_D}" "${lk}" "${C_0}" "${lpad}" '' "${lv}"
+    _ui_vis_w "${lcell}"
+    lw_arr+=("${DW}")
+    lcells+=("${lcell}")
+
+    _ui_vis_w "${rk}"; rpad=$(( lw - DW )); (( rpad < 1 )) && rpad=1
+    printf -v rcell '%s%s%s%*s%s' "${C_D}" "${rk}" "${C_0}" "${rpad}" '' "${rv}"
+    _ui_vis_w "${rcell}"
+    rw_arr+=("${DW}")
+    rcells+=("${rcell}")
+  done
+
+  left_col_w=$(( (UI_W - 5) / 2 ))
+  if (( UI_W < 78 )); then
+    two_col=0
+  else
+    for i in "${!lcells[@]}"; do
+      if (( lw_arr[i] > left_col_w )) || (( 3 + left_col_w + 2 + rw_arr[i] > UI_W )); then
+        two_col=0
+        break
+      fi
+    done
+  fi
+
+  if (( two_col )); then
+    for i in "${!lcells[@]}"; do
+      gap=$(( left_col_w - lw_arr[i] + 2 ))
+      printf '%s%s%s  %s%*s%s\n' "${C_C}" "${UI_VL}" "${C_0}" "${lcells[i]}" "${gap}" '' "${rcells[i]}"
+    done
+  else
+    for i in "${!lk_arr[@]}"; do
+      ui_box_kv "${lk_arr[i]}" "${lv_arr[i]}" "${lw}"
+      ui_box_kv "${rk_arr[i]}" "${rv_arr[i]}" "${lw}"
+    done
+  fi
+}
+
+ui_box_group() {
+  local rule="${UI_HR}${UI_HR}"
+  printf '%s%s%s  %s%s %s%s\n' "${C_C}" "${UI_VL}" "${C_0}" "${C_D}" "${rule}" "$1" "${C_0}"
+}
+
+ui_box_item() {
+  printf '%s%s%s  %s[%s]%s %s\n' "${C_C}" "${UI_VL}" "${C_0}" "${C_G}" "$1" "${C_0}" "$2"
+}
+
+ui_box_item_primary() {
+  printf '%s%s%s  %s[%s]%s %s%s%s\n' "${C_C}" "${UI_VL}" "${C_0}" "${C_C}${C_B}" "$1" "${C_0}" "${C_B}" "$2" "${C_0}"
+}
+
+ui_box_quit() {
+  printf '%s%s%s  %s[0]%s %s\n' "${C_C}" "${UI_VL}" "${C_0}" "${C_R}" "${C_0}" "${1:-返回主菜单}"
+}
+
+ui_box_quit_q() {
+  printf '%s%s%s  %sq%s) 退出\n' "${C_C}" "${UI_VL}" "${C_0}" "${C_R}" "${C_0}"
+}
+
+ui_box_end() {
+  _ui_rep "${UI_HR}" "$(( UI_W - 1 ))"
+  printf '%s%s%s%s%s\n' "${C_C}" "${UI_BL}" "${C_D}" "${_UI_REP}" "${C_0}"
+}
+
+# 标准初始化步骤进度条：╭─ [3/9] ━━━╸──────  时区与 NTP / +-- [3/9] ###-------  时区与 NTP
+ui_step_bar() {
+  local step="$1" total="$2" title="$3"
+  local bar_w=10 fill_cnt empty_cnt fill_s="" head_s="" empty_s=""
+  if (( step < 0 )); then step=0; fi
+  if (( total < 1 )); then total=1; fi
+  if (( step >= total )); then
+    _ui_rep "${UI_BAR_F}" "${bar_w}"
+    fill_s="${_UI_REP}"
+  elif (( UI_UTF8 )); then
+    fill_cnt="${step}"
+    (( fill_cnt >= bar_w )) && fill_cnt=$(( bar_w - 1 ))
+    empty_cnt=$(( bar_w - fill_cnt - 1 ))
+    _ui_rep "${UI_BAR_F}" "${fill_cnt}"; fill_s="${_UI_REP}"
+    head_s="${UI_BAR_H}"
+    _ui_rep "${UI_BAR_E}" "${empty_cnt}"; empty_s="${_UI_REP}"
+  else
+    fill_cnt="${step}"
+    (( fill_cnt > bar_w )) && fill_cnt="${bar_w}"
+    empty_cnt=$(( bar_w - fill_cnt ))
+    _ui_rep "${UI_BAR_F}" "${fill_cnt}"; fill_s="${_UI_REP}"
+    _ui_rep "${UI_BAR_E}" "${empty_cnt}"; empty_s="${_UI_REP}"
+  fi
+  printf '\n%s%s%s %s[%s/%s]%s %s%s%s%s%s%s  %s%s%s\n' \
+    "${C_C}" "${UI_TL}" "${C_0}" \
+    "${C_B}" "${step}" "${total}" "${C_0}" \
+    "${C_G}" "${fill_s}${head_s}" "${C_0}" \
+    "${C_D}" "${empty_s}" "${C_0}" \
+    "${C_B}" "${title}" "${C_0}"
+}
+
+# 兼容原语（供 60-swap.sh 与局部内联选项复用，自适应宽度与字符集）
+ui_sep() {
+  _ui_rep "${UI_HR}" "${UI_W}"
+  printf '%s%s%s\n' "${C_D}" "${_UI_REP}" "${C_0}"
+}
+ui_rule() {
+  ui_refresh_width
+  _ui_rep "${UI_RHR}" "${UI_W}"
+  printf '%s%s%s\n' "${C_C}" "${_UI_REP}" "${C_0}"
+}
+ui_kv() {
+  local label="$1" val="$2" pad
+  _disp_w "${label}"; pad=$(( 12 - DW ))
+  (( pad < 1 )) && pad=1
+  printf '  %s%*s%s\n' "${label}" "${pad}" '' "${val}"
+}
+ui_item() { printf '  %s%s%s) %s\n' "${C_G}" "$1" "${C_0}" "$2"; }
+ui_quit() { printf '  %s0%s) 返回主菜单\n' "${C_R}" "${C_0}"; }
+ui_yes()  { printf '%s%s%s' "${C_G}" "$1" "${C_0}"; }
+ui_no()   { printf '%s%s%s' "${C_Y}" "$1" "${C_0}"; }
+
+ui_init_caps
 # ============ 环境前置检查 ============
 require_root()   { [[ "${EUID}" -eq 0 ]] || die "需要 root 运行，请用：sudo bash ${SCRIPT_NAME}"; }
 require_tty()    { [[ -t 0 ]] || die "需要交互终端运行，不支持无人值守（防锁死设计）"; }
@@ -1129,18 +1444,6 @@ _disp_w() {
   done
   DW="${w}"
 }
-ui_sep()  { printf '%s\n' "${C_D}───────────────────────────────────${C_0}"; }
-ui_rule() { printf '%s\n' "${C_D}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${C_0}"; }
-ui_kv() {   # ui_kv <标签> <值>：标签列按显示宽度对齐到 12 列
-  local label="$1" val="$2" pad
-  _disp_w "${label}"; pad=$(( 12 - DW ))
-  (( pad < 1 )) && pad=1
-  printf '  %s%*s%s\n' "${label}" "${pad}" '' "${val}"
-}
-ui_item() { printf '  %s%s%s) %s\n' "${C_G}" "$1" "${C_0}" "$2"; }
-ui_quit() { printf '  %s0%s) 返回主菜单\n' "${C_R}" "${C_0}"; }
-ui_yes()  { printf '%s%s%s' "${C_G}" "$1" "${C_0}"; }
-ui_no()   { printf '%s%s%s' "${C_Y}" "$1" "${C_0}"; }
 
 # ============ 交互原语 ============
 # 提示后缀口径（四种，全脚本只允许这四种；中文圆括号，方括号只放输入类别/编号区间）：
@@ -1448,32 +1751,41 @@ base_do_clean() {
 }
 
 base_menu() {
-  local n miss extra_state
+  local n miss extra_state ok_m no_m st_pend st_miss st_ua st_reb
   while :; do
     n="$(apt_pending_count)"
     miss="$(missing_pkgs ${BASE})"
     extra_state=""
+    if (( UI_UTF8 )); then ok_m="✓"; no_m="✗"; else ok_m="+"; no_m="-"; fi
     local p
     for p in ${TOOLS_EXTRA_DEFAULT}; do
-      if pkg_installed "${p}"; then extra_state+="${p}✓ "; else extra_state+="${p}✗ "; fi
+      if pkg_installed "${p}"; then extra_state+="${p}${ok_m} "; else extra_state+="${p}${no_m} "; fi
     done
+    if [[ "${n}" -eq 0 ]]; then st_pend="$(ui_badge ok "无（已是最新）")"
+    else st_pend="$(ui_badge warn "${n} 项待升级/移除")"; fi
+    if [[ -z "${miss}" ]]; then st_miss="$(ui_badge ok "齐全")"
+    else st_miss="$(ui_badge warn "缺：${miss}")"; fi
+    if ua_enabled; then st_ua="$(ui_badge ok "已启用")"
+    else st_ua="$(ui_badge none "未启用")"; fi
+    if [[ -f /var/run/reboot-required ]]; then st_reb="$(ui_badge warn "需要重启")"
+    else st_reb="$(ui_badge ok "无")"; fi
+
     scr_clear
-    ui_rule
-    printf '%s 系统更新与基础工具%s\n' "${C_B}" "${C_0}"
-    ui_sep
-    ui_kv "待处理" "$( [[ "${n}" -eq 0 ]] && printf '无（已是最新）' || printf '%s 项待升级/移除' "${n}" )"
-    ui_kv "必要包" "$( [[ -z "${miss}" ]] && printf '齐全 ✓' || printf '缺：%s' "${miss}" )"
-    ui_kv "可选工具" "${extra_state:-无}"
-    ui_kv "自动更新" "$(ua_state)"
-    ui_kv "重启标记" "$( [[ -f /var/run/reboot-required ]] && printf '需要重启 ⚠' || printf '无' )"
-    ui_sep
-    ui_item 1 "刷新索引并升级系统"
-    ui_item 2 "补齐必要包"
-    ui_item 3 "选择并安装可选工具"
-    ui_item 4 "启用自动安全更新"
-    ui_item 5 "系统安全清理"
-    ui_quit
-    ui_sep
+    ui_box_top "系统更新与基础工具"
+    ui_box_sec "当前状态"
+    ui_box_kv "待处理"   "${st_pend}"
+    ui_box_kv "必要包"   "${st_miss}"
+    ui_box_kv "可选工具" "${extra_state:-$(ui_badge none "无")}"
+    ui_box_kv "自动更新" "${st_ua}"
+    ui_box_kv "重启标记" "${st_reb}"
+    ui_box_sec "操作"
+    ui_box_item 1 "刷新索引并升级系统"
+    ui_box_item 2 "补齐必要包"
+    ui_box_item 3 "选择并安装可选工具"
+    ui_box_item 4 "启用自动安全更新"
+    ui_box_item 5 "系统安全清理"
+    ui_box_quit
+    ui_box_end
     ask_menu "选择操作" 5
     case "${UI_REPLY}" in
       0) return 0 ;;
@@ -1600,15 +1912,18 @@ user_do_password() {   # 标准初始化第 4 步直接调用：为 ADMIN_USER �
 }
 
 user_do_password_menu() {   # 菜单 4 项 2：支持当前管理用户 / root，及设密 / 锁 / 解锁
-  local target="" op
-  printf '%s提示：Linux 仅在 /etc/shadow 保存密码单向哈希，无法反查明文密码。%s\n' "${C_D}" "${C_0}"
+  local target="" op pw_t
+  ui_box_top "密码与锁定管理"
+  ui_box_line "${C_D}提示：Linux 仅在 /etc/shadow 保存密码单向哈希，无法反查明文密码。${C_0}"
+  ui_box_sec "选择操作对象"
   if [[ -n "${ADMIN_USER}" ]] && user_exists "${ADMIN_USER}" && user_is_nonroot "${ADMIN_USER}"; then
-    ui_item 1 "当前管理用户：${ADMIN_USER}（passwd -S = $(pw_state "${ADMIN_USER}")）"
+    ui_box_item 1 "当前管理用户：${ADMIN_USER}（passwd -S = $(pw_state "${ADMIN_USER}")）"
   else
-    ui_item 1 "先选择 / 新建普通用户"
+    ui_box_item 1 "先选择 / 新建普通用户"
   fi
-  ui_item 2 "root（passwd -S = $(pw_state root)）"
-  ui_quit
+  ui_box_item 2 "root（passwd -S = $(pw_state root)）"
+  ui_box_quit "取消"
+  ui_box_end
   ask_menu "选择操作对象" 2
   case "${UI_REPLY}" in
     0) return 0 ;;
@@ -1627,12 +1942,16 @@ user_do_password_menu() {   # 菜单 4 项 2：支持当前管理用户 / root�
     2) target="root" ;;
   esac
   user_exists "${target}" || { die_action "用户 ${target} 不存在"; return 1; }
-  printf '当前目标：%s（passwd -S = %s）\n' "${target}" "$(pw_state "${target}")"
-  ui_item 1 "手动输入设置 / 修改密码（转发 passwd）"
-  ui_item 2 "生成 22 位随机密码（仅显示一次）"
-  ui_item 3 "锁定密码（passwd -l）"
-  ui_item 4 "解锁密码（passwd -u）"
-  ui_quit
+  pw_t="$(pw_state "${target}")"
+  ui_box_top "密码操作 · ${target}"
+  ui_box_kv "密码状态" "passwd -S = ${pw_t}"
+  ui_box_sec "操作"
+  ui_box_item 1 "手动输入设置 / 修改密码（转发 passwd）"
+  ui_box_item 2 "生成 22 位随机密码（仅显示一次）"
+  ui_box_item 3 "锁定密码（passwd -l）"
+  ui_box_item 4 "解锁密码（passwd -u）"
+  ui_box_quit "取消"
+  ui_box_end
   ask_menu "选择密码操作" 4
   op="${UI_REPLY}"
   case "${op}" in
@@ -1761,15 +2080,28 @@ user_do_sudo_group() {
 }
 
 user_do_sudo_menu() {   # 菜单 4 项 3：sudo 组与 NOPASSWD 免密管理
-  local u grp_txt nopw_st
+  local u grp_badge nopw_st nopw_badge
   need_admin || return 1
   u="${ADMIN_USER}"
-  if user_in_sudo_group "${u}"; then grp_txt="在 sudo 组"; else grp_txt="不在 sudo 组"; fi
+  if user_in_sudo_group "${u}"; then
+    grp_badge="$(ui_badge ok "在 sudo 组")"
+  else
+    grp_badge="$(ui_badge none "不在 sudo 组")"
+  fi
   nopw_st="$(sudo_state "${u}")"
-  printf '当前管理用户：%s（sudo 组：%s，NOPASSWD：%s）\n' "${u}" "${grp_txt}" "${nopw_st}"
-  ui_item 1 "加入 / 移出 sudo 组"
-  ui_item 2 "sudo 免密（NOPASSWD）开 / 关"
-  ui_quit
+  case "${nopw_st}" in
+    yes) nopw_badge="$(ui_badge ok "开（NOPASSWD 生效）")" ;;
+    no)  nopw_badge="$(ui_badge none "关（需密码）")" ;;
+    *)   nopw_badge="$(ui_badge warn "未知")" ;;
+  esac
+  ui_box_top "sudo 权限与免密管理 · ${u}"
+  ui_box_kv "sudo 组"  "${grp_badge}"
+  ui_box_kv "NOPASSWD" "${nopw_badge}"
+  ui_box_sec "操作"
+  ui_box_item 1 "加入 / 移出 sudo 组"
+  ui_box_item 2 "sudo 免密（NOPASSWD）开 / 关"
+  ui_box_quit "取消"
+  ui_box_end
   ask_menu "选择 sudo 操作" 2
   case "${UI_REPLY}" in
     0) return 0 ;;
@@ -2188,7 +2520,8 @@ user_run_with_admin() {
 }
 
 user_menu() {
-  local pw sudo_st keys eff matched
+  local pw sudo_st keys eff matched title_tag
+  local st_pw st_grp st_sudo st_key st_au
   auto_detect_admin
   while :; do
     if [[ -n "${ADMIN_USER}" ]] && user_exists "${ADMIN_USER}"; then
@@ -2196,66 +2529,76 @@ user_menu() {
       sudo_st="$(sudo_state "${ADMIN_USER}")"
       keys="$(ak_count)"
       eff="$(ssh_eff)"
+      title_tag="${C_G}${ADMIN_USER}${C_0}"
+    elif [[ -n "${ADMIN_USER}" ]]; then
+      pw=""; sudo_st=""; keys=""; eff=""
+      title_tag="${C_Y}${ADMIN_USER}（不存在）${C_0}"
     else
       pw=""; sudo_st=""; keys=""; eff=""
+      title_tag="${C_Y}未指定${C_0}"
     fi
+
     scr_clear
-    ui_rule
-    if [[ -n "${ADMIN_USER}" ]] && user_exists "${ADMIN_USER}"; then
-      printf '%s 用户、密码、sudo 与密钥 · %s%s%s\n' "${C_B}" "${C_G}" "${ADMIN_USER}" "${C_0}"
-    elif [[ -n "${ADMIN_USER}" ]]; then
-      printf '%s 用户、密码、sudo 与密钥 · %s%s（不存在）%s\n' "${C_B}" "${C_Y}" "${ADMIN_USER}" "${C_0}"
-    else
-      printf '%s 用户、密码、sudo 与密钥 · %s未指定%s\n' "${C_B}" "${C_Y}" "${C_0}"
-    fi
-    ui_sep
+    ui_box_top "用户、密码、sudo 与密钥 · ${title_tag}"
+    ui_box_sec "当前目标状态"
     if [[ -z "${ADMIN_USER}" ]] || ! user_exists "${ADMIN_USER}"; then
-      ui_kv "登录密码" "$(ui_no '—（先选 1 指定或执行操作时选择）')"
-      ui_kv "sudo 组" "$(ui_no '—（先选 1 指定或执行操作时选择）')"
-      ui_kv "sudo 免密" "$(ui_no '—（先选 1 指定或执行操作时选择）')"
-      ui_kv "公钥" "$(ui_no '—（先选 1 指定或执行操作时选择）')"
-      ui_kv "AllowUsers" "$(ui_no '—（先选 1 指定或执行操作时选择）')"
+      st_pw="$(ui_badge none "—（先选 1 指定或执行操作时选择）")"
+      ui_box_kv "登录密码"   "${st_pw}"
+      ui_box_kv "sudo 组"    "${st_pw}"
+      ui_box_kv "sudo 免密"  "${st_pw}"
+      ui_box_kv "公钥"       "${st_pw}"
+      ui_box_kv "AllowUsers" "${st_pw}"
     else
-      if [[ "${pw}" == "P" ]]; then ui_kv "登录密码" "$(ui_yes '已设置 ✓')"
-      elif [[ "${pw}" == "L" ]]; then ui_kv "登录密码" "$(ui_no '已锁定（L）')"
-      elif [[ "${pw}" == "NP" ]]; then ui_kv "登录密码" "$(ui_no '未设置（NP）⚠')"
-      else ui_kv "登录密码" "${pw}"; fi
+      case "${pw}" in
+        P)  st_pw="$(ui_badge ok "已设置")" ;;
+        L)  st_pw="$(ui_badge warn "已锁定（L）")" ;;
+        NP) st_pw="$(ui_badge warn "未设置（NP）")" ;;
+        *)  st_pw="$(ui_badge none "${pw}")" ;;
+      esac
       if user_in_sudo_group "${ADMIN_USER}"; then
-        ui_kv "sudo 组" "$(ui_yes '在 sudo 组 ✓')"
+        st_grp="$(ui_badge ok "在 sudo 组")"
       else
-        ui_kv "sudo 组" "$(ui_no '不在 sudo 组')"
+        st_grp="$(ui_badge none "不在 sudo 组")"
       fi
       case "${sudo_st}" in
-        yes)     ui_kv "sudo 免密" "$(ui_yes '开（NOPASSWD 生效）')" ;;
-        no)      ui_kv "sudo 免密" "关（需密码）" ;;
-        *)       ui_kv "sudo 免密" "$(ui_no '未知（sudo -l 查询失败）')" ;;
+        yes) st_sudo="$(ui_badge ok "开（NOPASSWD 生效）")" ;;
+        no)  st_sudo="$(ui_badge none "关（需密码）")" ;;
+        *)   st_sudo="$(ui_badge warn "未知（sudo -l 查询失败）")" ;;
       esac
-      if [[ "${keys}" -gt 0 ]]; then ui_kv "公钥" "${keys} 把"
-      else ui_kv "公钥" "$(ui_no '0 把 ⚠')"; fi
+      if [[ "${keys}" -gt 0 ]]; then
+        st_key="$(ui_badge ok "${keys} 把")"
+      else
+        st_key="$(ui_badge warn "0 把")"
+      fi
       if [[ -z "${eff}" ]]; then
-        ui_kv "AllowUsers" "$(ui_no '未知（sshd -T 失败）')"
+        st_au="$(ui_badge warn "未知（sshd -T 失败）")"
       elif ! ssh_allowusers_has_directive "${eff}"; then
-        ui_kv "AllowUsers" "未限制（未配置 AllowUsers）"
+        st_au="$(ui_badge none "未限制（未配置 AllowUsers）")"
       else
         matched="$(user_allowusers_matched_tokens "${ADMIN_USER}" "${eff}")"
         if [[ -n "${matched}" ]]; then
-          ui_kv "AllowUsers" "$(ui_yes "命中 ✓（${matched}）")"
+          st_au="$(ui_badge ok "命中（${matched}）")"
         else
-          ui_kv "AllowUsers" "$(ui_no '未命中 ⚠（不在白名单）')"
+          st_au="$(ui_badge warn "未命中（不在白名单）")"
         fi
       fi
+      ui_box_kv "登录密码"   "${st_pw}"
+      ui_box_kv "sudo 组"    "${st_grp}"
+      ui_box_kv "sudo 免密"  "${st_sudo}"
+      ui_box_kv "公钥"       "${st_key}"
+      ui_box_kv "AllowUsers" "${st_au}"
     fi
-    ui_sep
-    ui_item 1 "切换 / 新建用户"
-    ui_item 2 "设置或修改密码（含 root / 锁定）"
-    ui_item 3 "sudo 权限与免密管理"
-    ui_item 4 "追加公钥"
-    ui_item 5 "删除公钥（按行）"
-    ui_item 6 "查看 authorized_keys"
-    ui_item 7 "查看系统用户总览（只读）"
-    ui_item 8 "删除普通用户（高危）"
-    ui_quit
-    ui_sep
+    ui_box_sec "操作"
+    ui_box_item 1 "切换 / 新建用户"
+    ui_box_item 2 "设置或修改密码（含 root / 锁定）"
+    ui_box_item 3 "sudo 权限与免密管理"
+    ui_box_item 4 "追加公钥"
+    ui_box_item 5 "删除公钥（按行）"
+    ui_box_item 6 "查看 authorized_keys"
+    ui_box_item 7 "查看系统用户总览（只读）"
+    ui_box_item 8 "删除普通用户（高危）"
+    ui_box_quit
+    ui_box_end
     ask_menu "选择操作" 8
     case "${UI_REPLY}" in
       0) return 0 ;;
@@ -2855,10 +3198,12 @@ fw_do_restore() {
 }
 
 fw_menu() {
-  local eff e_root e_pwd e_users e_tries hard_users sshp
+  local eff e_root e_pwd e_users e_tries hard_users sshp fw_s
+  local st_fw st_port st_root st_pwd st_hard
   auto_detect_admin
   while :; do
     fw_refresh
+    fw_s="$(fw_state)"
     sshp="$(sshd_port)"
     eff="$(ssh_eff)"
     e_root="$(eff_val "${eff}" permitrootlogin)"
@@ -2870,48 +3215,63 @@ fw_menu() {
     if [[ -n "${hard_users}" && -n "${ADMIN_USER:-}" && "${hard_users}" != "${ADMIN_USER}" ]]; then
       e_users="${e_users} ${C_Y}（本进程管理员为 ${ADMIN_USER}，改用单用户加固后将覆盖）${C_0}"
     fi
-    scr_clear
-    ui_rule
-    printf '%s UFW 与 SSH · %s%s%s\n' "${C_B}" "${C_G}" "${ADMIN_USER:-未指定}" "${C_0}"
-    ui_sep
-    case "$(fw_state)" in
-      active) ui_kv "防火墙" "$(ui_yes 'active ✓')" ;;
-      未安装) ui_kv "防火墙" "$(ui_no '未安装 ufw ⚠')" ;;
-      *)      ui_kv "防火墙" "$(ui_no "$(fw_state) ⚠")" ;;
+
+    case "${fw_s}" in
+      active) st_fw="$(ui_badge ok "active")" ;;
+      未安装) st_fw="$(ui_badge none "未安装 ufw")" ;;
+      *)      st_fw="$(ui_badge warn "${fw_s}")" ;;
     esac
-    ui_kv "默认策略" "入站 $(fw_default_in) / 出站 $(fw_default_out)"
-    ui_kv "规则数" "$(fw_rule_count)"
+
     if [[ -n "${sshp}" ]]; then
-      if [[ "$(fw_state)" == "active" ]]; then
+      if [[ "${fw_s}" == "active" ]]; then
         if fw_has_rule "${sshp}/tcp"; then
-          ui_kv "SSH 端口" "${sshp}（ufw 已放行 ✓）"
+          st_port="$(ui_badge ok "${sshp}（ufw 已放行）")"
         else
-          ui_kv "SSH 端口" "${sshp}（$(ui_no 'ufw 未放行 ⚠')）"
+          st_port="$(ui_badge err "${sshp}（ufw 未放行）")"
         fi
       else
-        ui_kv "SSH 端口" "${sshp}（ufw $(fw_state)，依赖外部防火墙）"
+        st_port="$(ui_badge warn "${sshp}（ufw ${fw_s}，依赖外部防火墙）")"
       fi
     else
-      ui_kv "SSH 端口" "$(ui_no '未知（sshd -T 失败）⚠')"
+      st_port="$(ui_badge err "未知（sshd -T 失败）")"
     fi
-    ui_sep
-    ui_kv "root 登录" "${e_root}"
-    ui_kv "密码登录" "${e_pwd}"
-    ui_kv "AllowUsers" "${e_users}"
-    ui_kv "MaxAuthTries" "${e_tries}"
-    ui_kv "加固文件" "$( [[ -f "${HARD}" ]] && printf '已写入 ✓' || printf '%s' "$(ui_no '未写入 ⚠')" )"
-    ui_sep
-    ui_item 1 "查看 UFW 状态与规则"
-    ui_item 2 "添加放行规则"
-    ui_item 3 "删除规则（按编号）"
-    ui_item 4 "启用 / 禁用防火墙"
-    ui_item 5 "修改默认策略（入站 / 出站）"
-    ui_item 6 "应用 SSH 加固（沿用当前生效端口，双闸门）"
-    ui_item 7 "修改 SSH 端口并加固（双闸门）"
-    ui_item 8 "查看 sshd 生效值与加固文件"
-    ui_item 9 "从备份恢复 01-hardening.conf"
-    ui_quit
-    ui_sep
+
+    if [[ "${e_root}" == "no" ]]; then st_root="$(ui_badge ok "no")"
+    elif [[ "${e_root}" == "未知" ]]; then st_root="$(ui_badge none "未知")"
+    else st_root="$(ui_badge warn "${e_root}")"; fi
+
+    if [[ "${e_pwd}" == "no" ]]; then st_pwd="$(ui_badge ok "no")"
+    elif [[ "${e_pwd}" == "未知" ]]; then st_pwd="$(ui_badge none "未知")"
+    else st_pwd="$(ui_badge warn "${e_pwd}")"; fi
+
+    if [[ -f "${HARD}" ]]; then st_hard="$(ui_badge ok "已写入")"
+    else st_hard="$(ui_badge none "未写入")"; fi
+
+    scr_clear
+    ui_box_top "UFW 与 SSH · ${C_G}${ADMIN_USER:-未指定}${C_0}"
+    ui_box_sec "防火墙状态"
+    ui_box_kv "防火墙"   "${st_fw}"
+    ui_box_kv "默认策略" "入站 $(fw_default_in) / 出站 $(fw_default_out)"
+    ui_box_kv "规则数"   "$(fw_rule_count)"
+    ui_box_kv "SSH 端口" "${st_port}"
+    ui_box_sec "SSH 加固策略"
+    ui_box_kv "root 登录"    "${st_root}"
+    ui_box_kv "密码登录"     "${st_pwd}"
+    ui_box_kv "AllowUsers"   "${e_users}"
+    ui_box_kv "MaxAuthTries" "${e_tries}"
+    ui_box_kv "加固文件"     "${st_hard}"
+    ui_box_sec "操作"
+    ui_box_item 1 "查看 UFW 状态与规则"
+    ui_box_item 2 "添加放行规则"
+    ui_box_item 3 "删除规则（按编号）"
+    ui_box_item 4 "启用 / 禁用防火墙"
+    ui_box_item 5 "修改默认策略（入站 / 出站）"
+    ui_box_item 6 "应用 SSH 加固（沿用当前生效端口，双闸门）"
+    ui_box_item 7 "修改 SSH 端口并加固（双闸门）"
+    ui_box_item 8 "查看 sshd 生效值与加固文件"
+    ui_box_item 9 "从备份恢复 01-hardening.conf"
+    ui_box_quit
+    ui_box_end
     ask_menu "选择操作" 9
     case "${UI_REPLY}" in
       0) return 0 ;;
@@ -3086,53 +3446,54 @@ f2b_do_ban() {
 }
 
 f2b_menu() {
-  local f2b_desc jail_desc p_desc port_desc a_port j_port st raw jb jf jm
+  local f2b_desc jail_desc p_desc port_desc a_port j_port st raw jb jf jm banned
   while :; do
     if ! f2b_installed; then
-      f2b_desc="$(ui_no '未安装 ⚠')"
-      jail_desc="$(ui_no '不可用（未安装 fail2ban）')"
+      f2b_desc="$(ui_badge none "未安装")"
+      jail_desc="$(ui_badge none "不可用（未安装 fail2ban）")"
     else
       st="$(systemctl is-active fail2ban 2>/dev/null)" || true
-      if [[ "${st}" == "active" ]]; then f2b_desc="$(ui_yes 'active ✓')"; else f2b_desc="$(ui_no "${st:-未知} ⚠")"; fi
+      if [[ "${st}" == "active" ]]; then f2b_desc="$(ui_badge ok "active")"
+      else f2b_desc="$(ui_badge warn "${st:-未知}")"; fi
       raw="$(f2b_status_raw)"
       if [[ -n "${raw}" ]]; then
-        jail_desc="$(ui_yes '运行中 ✓')（封禁 $(printf '%s\n' "${raw}" | awk '/Currently banned:/{c=$NF} END{print c+0}') 个）"
+        banned="$(printf '%s\n' "${raw}" | awk '/Currently banned:/{c=$NF} END{print c+0}')"
+        jail_desc="$(ui_badge ok "运行中（封禁 ${banned} 个）")"
       else
-        jail_desc="$(ui_no '未启用 ⚠')"
+        jail_desc="$(ui_badge warn "未启用")"
       fi
     fi
     jb="$(jail_val bantime)"; jf="$(jail_val findtime)"; jm="$(jail_val maxretry)"
     if [[ -z "${jb}" && -z "${jf}" && -z "${jm}" ]]; then
-      p_desc="$(ui_no '未写入 jail.local ⚠')"
+      p_desc="$(ui_badge none "未写入 jail.local")"
     else
       p_desc="bantime ${jb:-?} / findtime ${jf:-?} / maxretry ${jm:-?}"
     fi
     a_port="$(sshd_port)"
     j_port="$(jail_val port)"
     if [[ -z "${a_port}" ]]; then
-      port_desc="$(ui_no 'sshd 实际端口未知 ⚠')（jail ${j_port:-未写入}）"
+      port_desc="$(ui_badge err "sshd 实际端口未知（jail ${j_port:-未写入}）")"
     elif [[ -z "${j_port}" ]]; then
-      port_desc="$(ui_no 'jail 端口未写入 ⚠')（sshd 实际 ${a_port}）"
+      port_desc="$(ui_badge warn "jail 端口未写入（sshd 实际 ${a_port}）")"
     elif [[ "${j_port}" == "${a_port}" ]]; then
-      port_desc="${j_port} = sshd 实际 ✓"
+      port_desc="$(ui_badge ok "${j_port} = sshd 实际")"
     else
-      port_desc="$(ui_no "jail ${j_port} != sshd 实际 ${a_port} ⚠")"
+      port_desc="$(ui_badge err "jail ${j_port} != sshd 实际 ${a_port}")"
     fi
     scr_clear
-    ui_rule
-    printf '%s fail2ban · sshd jail%s\n' "${C_B}" "${C_0}"
-    ui_sep
-    ui_kv "服务" "${f2b_desc}"
-    ui_kv "jail 状态" "${jail_desc}"
-    ui_kv "参数" "${p_desc}"
-    ui_kv "端口" "${port_desc}"
-    ui_sep
-    ui_item 1 "应用 / 重新应用配置（安装 + 写 jail.local + 重启 + 验证）"
-    ui_item 2 "查看状态详情（jail.local / 封禁列表 / 服务日志）"
-    ui_item 3 "修改参数（封禁时长 / 统计窗口 / 重试次数）"
-    ui_item 4 "封禁 / 解封 IP"
-    ui_quit
-    ui_sep
+    ui_box_top "fail2ban · sshd jail"
+    ui_box_sec "运行状态"
+    ui_box_kv "服务"      "${f2b_desc}"
+    ui_box_kv "jail 状态" "${jail_desc}"
+    ui_box_kv "参数"      "${p_desc}"
+    ui_box_kv "端口"      "${port_desc}"
+    ui_box_sec "操作"
+    ui_box_item 1 "应用 / 重新应用配置（安装 + 写 jail.local + 重启 + 验证）"
+    ui_box_item 2 "查看状态详情（jail.local / 封禁列表 / 服务日志）"
+    ui_box_item 3 "修改参数（封禁时长 / 统计窗口 / 重试次数）"
+    ui_box_item 4 "封禁 / 解封 IP"
+    ui_box_quit
+    ui_box_end
     ask_menu "选择操作" 4
     case "${UI_REPLY}" in
       0) return 0 ;;
@@ -3868,25 +4229,31 @@ net_do_toggle_gai() {
 }
 
 bbr_menu() {
-  local cc qc cfg_state
+  local cc qc st_cc cfg_state st_gai
   while :; do
     cc="$(bbr_cc)"
     qc="$(bbr_qdisc)"
-    if [[ -f "${BBR_CONF}" ]]; then cfg_state="已存在（非本程序写入）"; else cfg_state="$(ui_no '不存在')"; fi
+    if [[ "${cc}" == "bbr" ]]; then st_cc="$(ui_badge ok "bbr")"
+    elif [[ "${cc}" == "未知" ]]; then st_cc="$(ui_badge none "未知")"
+    else st_cc="$(ui_badge warn "${cc}")"; fi
+    if [[ -f "${BBR_CONF}" ]]; then cfg_state="$(ui_badge ok "已存在（非本程序写入）")"
+    else cfg_state="$(ui_badge none "不存在")"; fi
+    if gai_ipv4_preferred; then st_gai="$(ui_badge ok "IPv4 优先")"
+    else st_gai="$(ui_badge none "IPv6 优先（系统默认）")"; fi
+
     scr_clear
-    ui_rule
-    printf '%s 网络与 BBR%s\n' "${C_B}" "${C_0}"
-    ui_sep
-    ui_kv "拥塞控制" "$( [[ "${cc}" == "bbr" ]] && printf '%s' "$(ui_yes 'bbr ✓')" || printf '%s' "$(ui_no "${cc}")" )"
-    ui_kv "队列规则" "${qc}"
-    ui_kv "配置文件" "${cfg_state}"
-    ui_kv "出站优先" "$(gai_state)"
-    ui_sep
-    ui_item 1 "查看外部来源与风险说明"
-    ui_item 2 "查看当前 sysctl 值与配置文件"
-    ui_item 3 "切换 IPv4 / IPv6 优先级（/etc/gai.conf）"
-    ui_quit
-    ui_sep
+    ui_box_top "网络与 BBR"
+    ui_box_sec "当前状态"
+    ui_box_kv "拥塞控制" "${st_cc}"
+    ui_box_kv "队列规则" "${qc}"
+    ui_box_kv "配置文件" "${cfg_state}"
+    ui_box_kv "出站优先" "${st_gai}"
+    ui_box_sec "操作"
+    ui_box_item 1 "查看外部来源与风险说明"
+    ui_box_item 2 "查看当前 sysctl 值与配置文件"
+    ui_box_item 3 "切换 IPv4 / IPv6 优先级（/etc/gai.conf）"
+    ui_box_quit
+    ui_box_end
     ask_menu "选择操作" 3
     case "${UI_REPLY}" in
       0) return 0 ;;
@@ -4168,26 +4535,41 @@ run_cron_audit() {
 }
 
 verify_menu() {
+  local r_state sshp fw_s st_ssh st_fw
   while :; do
     fw_refresh
+    fw_s="$(fw_state)"
+    sshp="$(sshd_port)"
+    if [[ -f "${REPORT}" ]]; then
+      r_state="$(ui_badge ok "已存在（$(date -r "${REPORT}" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || printf '时间未知')）")"
+    else
+      r_state="$(ui_badge none "尚未生成")"
+    fi
+    if [[ -n "${sshp}" ]]; then st_ssh="$(ui_badge ok "${sshp}")"
+    else st_ssh="$(ui_badge err "未知")"; fi
+    case "${fw_s}" in
+      active) st_fw="$(ui_badge ok "active")" ;;
+      未安装) st_fw="$(ui_badge none "未安装")" ;;
+      *)      st_fw="$(ui_badge warn "${fw_s}")" ;;
+    esac
+
     scr_clear
-    ui_rule
-    printf '%s 终检与报告 / 排障%s\n' "${C_B}" "${C_0}"
-    ui_sep
-    ui_kv "报告路径" "${REPORT}"
-    ui_kv "报告状态" "$( [[ -f "${REPORT}" ]] && printf '已存在（%s）' "$(date -r "${REPORT}" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || printf '时间未知')" || printf '尚未生成' )"
-    ui_kv "SSH 端口" "$(sshd_port)"
-    ui_kv "ufw" "$(fw_state)"
-    ui_sep
-    ui_item 1 "运行终检并生成报告（只读检查）"
-    ui_item 2 "查看当前报告"
-    ui_item 3 "本机硬件、流量与监听端口概览（只读）"
-    ui_item 4 "服务异常与登录审计排障（只读）"
-    ui_item 5 "按服务名查看近期日志（journalctl，只读）"
-    ui_item 6 "磁盘大目录定位（ncdu / du，只读）"
-    ui_item 7 "定时任务总览（timers / cron，只读）"
-    ui_quit
-    ui_sep
+    ui_box_top "终检与报告 / 排障"
+    ui_box_sec "当前状态"
+    ui_box_kv "报告路径" "${REPORT}"
+    ui_box_kv "报告状态" "${r_state}"
+    ui_box_kv "SSH 端口" "${st_ssh}"
+    ui_box_kv "UFW"      "${st_fw}"
+    ui_box_sec "操作"
+    ui_box_item 1 "运行终检并生成报告（只读检查）"
+    ui_box_item 2 "查看当前报告"
+    ui_box_item 3 "本机硬件、流量与监听端口概览（只读）"
+    ui_box_item 4 "服务异常与登录审计排障（只读）"
+    ui_box_item 5 "按服务名查看近期日志（journalctl，只读）"
+    ui_box_item 6 "磁盘大目录定位（ncdu / du，只读）"
+    ui_box_item 7 "定时任务总览（timers / cron，只读）"
+    ui_box_quit
+    ui_box_end
     ask_menu "选择操作" 7
     case "${UI_REPLY}" in
       0) return 0 ;;
@@ -4245,12 +4627,14 @@ mirror_execute_linuxmirrors() {
 }
 
 mirror_info_menu() {
+  local line
   scr_clear
-  ui_rule
-  printf '%s 系统换源（LinuxMirrors 第三方脚本）%s\n' "${C_B}" "${C_0}"
-  ui_sep
-  mirror_instructions
-  ui_sep
+  ui_box_top "系统换源（LinuxMirrors 第三方脚本）"
+  ui_box_sec "来源与免责声明"
+  while IFS= read -r line; do
+    ui_box_line "${line#  }"
+  done < <(mirror_instructions)
+  ui_box_end
   if ask_yesno "已阅读以上免责声明并自愿承担风险，是否立即执行换源命令？" n; then
     mirror_execute_linuxmirrors || true
   else
@@ -4319,19 +4703,28 @@ timezone_do_set() {
 
 
 timezone_menu() {
-  local current
+  local current st_tz st_ntp
   while :; do
     current="$(cur_tz)"
+    if [[ "${current}" == "未知" || -z "${current}" ]]; then
+      st_tz="$(ui_badge warn "${current:-未知}")"
+    else
+      st_tz="$(ui_badge ok "${current}")"
+    fi
+    if ntp_active; then
+      st_ntp="$(ui_badge ok "active")"
+    else
+      st_ntp="$(ui_badge warn "未 active")"
+    fi
     scr_clear
-    ui_rule
-    printf '%s 时区%s\n' "${C_B}" "${C_0}"
-    ui_sep
-    ui_kv "当前时区" "${current}"
-    ui_kv "NTP" "$(ntp_active && printf 'active' || printf '未 active')"
-    ui_sep
-    ui_item 1 "修改时区（从常用时区中选择）"
-    ui_quit
-    ui_sep
+    ui_box_top "时区"
+    ui_box_sec "当前状态"
+    ui_box_kv "当前时区" "${st_tz}"
+    ui_box_kv "NTP"      "${st_ntp}"
+    ui_box_sec "操作"
+    ui_box_item 1 "修改时区（从常用时区中选择）"
+    ui_box_quit
+    ui_box_end
     ask_menu "选择操作" 1
     case "${UI_REPLY}" in
       0) return 0 ;;
@@ -4342,7 +4735,7 @@ timezone_menu() {
 }
 
 # ============ 标准初始化（主菜单 0） ============
-step_banner() { printf '\n%s== 步骤 %s · %s ==%s\n' "${C_B}" "$1" "$2" "${C_0}"; }
+step_banner() { ui_step_bar "$1" 9 "$2"; }
 
 flow_abort() {   # 中止剩余步骤（不跳过闸门、不做后续写入）
   warn "标准初始化已中止：$*"
@@ -4353,12 +4746,9 @@ flow_abort() {   # 中止剩余步骤（不跳过闸门、不做后续写入）
 do_standard_init() {
   local cur target tz change_sources=0 size_mb
   scr_clear
-  ui_rule
-  printf '%s 标准初始化%s\n' "${C_B}" "${C_0}"
-  ui_sep
-  printf '  按步骤引导：系统更新 → 时区/NTP → 用户/密钥 → UFW/SSH → fail2ban → Swap → BBR → 终检\n'
-  printf '  %s每一步只修改未达标项；任何安全检查失败都会中止剩余步骤。%s\n' "${C_D}" "${C_0}"
-  ui_sep
+  ui_box_top "标准初始化" "按步骤引导：系统更新 → 时区/NTP → 用户/密钥 → UFW/SSH → fail2ban → Swap → BBR → 终检"
+  ui_box_line "${C_D}每一步只修改未达标项；任何安全检查失败都会中止剩余步骤。${C_0}"
+  ui_box_end
   if ask_yesno "标准初始化开始前是否换源（将在 Snapshot 确认后展示命令并询问执行）？" n; then
     change_sources=1
   fi
@@ -4599,49 +4989,99 @@ do_standard_init() {
 # ============ 主菜单 ============
 draw_main_menu() {
   local sshp keys admin_ok=0
+  local st_ssh st_ufw st_adm st_key st_f2b st_swap st_bbr st_ua
+  local fw_s swap_s cc
   auto_detect_admin
   sshp="$(sshd_port)"
   keys="$(ak_count)"
   fw_refresh
-  scr_clear
-  ui_rule
-  printf '%s 1804 VPS Setup TUI v%s%s %s（原生状态，无项目私有配置文件）%s\n' "${C_B}" "${APP_VERSION}" "${C_0}" "${C_D}" "${C_0}"
-  ui_sep
-  if [[ -n "${sshp}" ]]; then ui_kv "SSH 端口" "${sshp}"; else ui_kv "SSH 端口" "$(ui_no '未知（sshd -T 失败）')"; fi
-  case "$(fw_state)" in
-    active) ui_kv "UFW" "$(ui_yes 'active ✓')" ;;
-    未安装) ui_kv "UFW" "$(ui_no '未安装')" ;;
-    *)      ui_kv "UFW" "$(ui_no "$(fw_state) ⚠")" ;;
-  esac
-  if [[ -n "${ADMIN_USER}" ]] && user_exists "${ADMIN_USER}"; then admin_ok=1; fi
-  if (( admin_ok )); then ui_kv "管理员" "${ADMIN_USER}"
-  elif [[ -n "${ADMIN_USER}" ]]; then ui_kv "管理员" "$(ui_no "${ADMIN_USER}（不存在）⚠")"
-  else ui_kv "管理员" "${C_D}未确定（按需选择）${C_0}"; fi
-  if (( admin_ok )) && [[ "${keys}" -gt 0 ]]; then ui_kv "公钥" "${keys} 把"
-  elif (( admin_ok )); then ui_kv "公钥" "$(ui_no '0 把 ⚠')"
-  else ui_kv "公钥" "${C_D}—${C_0}"; fi
-  if f2b_installed; then
-    if fail2ban-client status sshd >/dev/null 2>&1; then ui_kv "fail2ban" "$(ui_yes 'sshd jail 运行中 ✓')"
-    else ui_kv "fail2ban" "$(ui_no '已安装，jail 未就绪 ⚠')"; fi
+  fw_s="$(fw_state)"
+  swap_s="$(swap_summary)"
+  cc="$(bbr_cc)"
+
+  if [[ -n "${sshp}" ]]; then
+    st_ssh="$(ui_badge ok "${sshp}")"
   else
-    ui_kv "fail2ban" "$(ui_no '未安装')"
+    st_ssh="$(ui_badge err "未知（sshd -T 失败）")"
   fi
-  ui_kv "Swap" "$(swap_summary)"
-  ui_kv "BBR" "$(bbr_cc)"
-  ui_kv "自动更新" "$(ua_state)"
-  ui_sep
-  ui_item 0 "标准初始化（按顺序引导全流程）"
-  ui_item 1 "系统换源（LinuxMirrors 第三方脚本）"
-  ui_item 2 "系统更新与基础工具"
-  ui_item 3 "时区"
-  ui_item 4 "用户、密码、sudo 和密钥"
-  ui_item 5 "UFW 与 SSH"
-  ui_item 6 "fail2ban"
-  ui_item 7 "Swap"
-  ui_item 8 "网络与 BBR"
-  ui_item 9 "终检与报告 / 排障"
-  printf '  %sq%s) 退出\n' "${C_R}" "${C_0}"
-  ui_sep
+
+  case "${fw_s}" in
+    active) st_ufw="$(ui_badge ok "active")" ;;
+    未安装) st_ufw="$(ui_badge none "未安装")" ;;
+    *)      st_ufw="$(ui_badge warn "${fw_s}")" ;;
+  esac
+
+  if [[ -n "${ADMIN_USER}" ]] && user_exists "${ADMIN_USER}"; then admin_ok=1; fi
+  if (( admin_ok )); then
+    st_adm="$(ui_badge ok "${ADMIN_USER}")"
+  elif [[ -n "${ADMIN_USER}" ]]; then
+    st_adm="$(ui_badge err "${ADMIN_USER}（不存在）")"
+  else
+    st_adm="$(ui_badge none "未确定（按需选择）")"
+  fi
+
+  if (( admin_ok )) && [[ "${keys}" -gt 0 ]]; then
+    st_key="$(ui_badge ok "${keys} 把")"
+  elif (( admin_ok )); then
+    st_key="$(ui_badge warn "0 把")"
+  else
+    st_key="$(ui_badge none "—")"
+  fi
+
+  if f2b_installed; then
+    if fail2ban-client status sshd >/dev/null 2>&1; then
+      st_f2b="$(ui_badge ok "sshd jail 运行中")"
+    else
+      st_f2b="$(ui_badge warn "已安装，jail 未就绪")"
+    fi
+  else
+    st_f2b="$(ui_badge none "未安装")"
+  fi
+
+  if [[ "${swap_s}" != "未启用" ]]; then
+    st_swap="$(ui_badge ok "${swap_s}")"
+  else
+    st_swap="$(ui_badge none "未启用")"
+  fi
+
+  if [[ "${cc}" == "bbr" ]]; then
+    st_bbr="$(ui_badge ok "bbr")"
+  elif [[ "${cc}" == "未知" ]]; then
+    st_bbr="$(ui_badge none "未知")"
+  else
+    st_bbr="$(ui_badge warn "${cc}")"
+  fi
+
+  if ua_enabled; then
+    st_ua="$(ui_badge ok "已启用")"
+  else
+    st_ua="$(ui_badge none "未启用")"
+  fi
+
+  scr_clear
+  ui_box_top "1804 VPS Setup TUI v${APP_VERSION}" "原生状态 · 无私有配置 · Debian/Ubuntu 运维工具箱"
+  ui_box_sec "系统状态"
+  ui_box_kv2_grid 10 \
+    "SSH 端口" "${st_ssh}"  "UFW"      "${st_ufw}" \
+    "管理员"   "${st_adm}"  "公钥"     "${st_key}" \
+    "fail2ban" "${st_f2b}"  "Swap"     "${st_swap}" \
+    "BBR"      "${st_bbr}"  "自动更新" "${st_ua}"
+  ui_box_sec "操作菜单"
+  ui_box_item_primary 0 "标准初始化（按顺序引导全流程）"
+  ui_box_group "系统准备"
+  ui_box_item 1 "系统换源（LinuxMirrors 第三方脚本）"
+  ui_box_item 2 "系统更新与基础工具"
+  ui_box_item 3 "时区"
+  ui_box_group "安全与访问"
+  ui_box_item 4 "用户、密码、sudo 和密钥"
+  ui_box_item 5 "UFW 与 SSH"
+  ui_box_item 6 "fail2ban"
+  ui_box_group "调优与排障"
+  ui_box_item 7 "Swap"
+  ui_box_item 8 "网络与 BBR"
+  ui_box_item 9 "终检与报告 / 排障"
+  ui_box_quit_q
+  ui_box_end
 }
 
 ask_main() {

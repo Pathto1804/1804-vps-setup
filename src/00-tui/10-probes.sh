@@ -1019,16 +1019,4 @@ _disp_w() {
   done
   DW="${w}"
 }
-ui_sep()  { printf '%s\n' "${C_D}───────────────────────────────────${C_0}"; }
-ui_rule() { printf '%s\n' "${C_D}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${C_0}"; }
-ui_kv() {   # ui_kv <标签> <值>：标签列按显示宽度对齐到 12 列
-  local label="$1" val="$2" pad
-  _disp_w "${label}"; pad=$(( 12 - DW ))
-  (( pad < 1 )) && pad=1
-  printf '  %s%*s%s\n' "${label}" "${pad}" '' "${val}"
-}
-ui_item() { printf '  %s%s%s) %s\n' "${C_G}" "$1" "${C_0}" "$2"; }
-ui_quit() { printf '  %s0%s) 返回主菜单\n' "${C_R}" "${C_0}"; }
-ui_yes()  { printf '%s%s%s' "${C_G}" "$1" "${C_0}"; }
-ui_no()   { printf '%s%s%s' "${C_Y}" "$1" "${C_0}"; }
 

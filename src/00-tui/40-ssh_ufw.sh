@@ -581,10 +581,12 @@ fw_do_restore() {
 }
 
 fw_menu() {
-  local eff e_root e_pwd e_users e_tries hard_users sshp
+  local eff e_root e_pwd e_users e_tries hard_users sshp fw_s
+  local st_fw st_port st_root st_pwd st_hard
   auto_detect_admin
   while :; do
     fw_refresh
+    fw_s="$(fw_state)"
     sshp="$(sshd_port)"
     eff="$(ssh_eff)"
     e_root="$(eff_val "${eff}" permitrootlogin)"
@@ -596,48 +598,63 @@ fw_menu() {
     if [[ -n "${hard_users}" && -n "${ADMIN_USER:-}" && "${hard_users}" != "${ADMIN_USER}" ]]; then
       e_users="${e_users} ${C_Y}（本进程管理员为 ${ADMIN_USER}，改用单用户加固后将覆盖）${C_0}"
     fi
-    scr_clear
-    ui_rule
-    printf '%s UFW 与 SSH · %s%s%s\n' "${C_B}" "${C_G}" "${ADMIN_USER:-未指定}" "${C_0}"
-    ui_sep
-    case "$(fw_state)" in
-      active) ui_kv "防火墙" "$(ui_yes 'active ✓')" ;;
-      未安装) ui_kv "防火墙" "$(ui_no '未安装 ufw ⚠')" ;;
-      *)      ui_kv "防火墙" "$(ui_no "$(fw_state) ⚠")" ;;
+
+    case "${fw_s}" in
+      active) st_fw="$(ui_badge ok "active")" ;;
+      未安装) st_fw="$(ui_badge none "未安装 ufw")" ;;
+      *)      st_fw="$(ui_badge warn "${fw_s}")" ;;
     esac
-    ui_kv "默认策略" "入站 $(fw_default_in) / 出站 $(fw_default_out)"
-    ui_kv "规则数" "$(fw_rule_count)"
+
     if [[ -n "${sshp}" ]]; then
-      if [[ "$(fw_state)" == "active" ]]; then
+      if [[ "${fw_s}" == "active" ]]; then
         if fw_has_rule "${sshp}/tcp"; then
-          ui_kv "SSH 端口" "${sshp}（ufw 已放行 ✓）"
+          st_port="$(ui_badge ok "${sshp}（ufw 已放行）")"
         else
-          ui_kv "SSH 端口" "${sshp}（$(ui_no 'ufw 未放行 ⚠')）"
+          st_port="$(ui_badge err "${sshp}（ufw 未放行）")"
         fi
       else
-        ui_kv "SSH 端口" "${sshp}（ufw $(fw_state)，依赖外部防火墙）"
+        st_port="$(ui_badge warn "${sshp}（ufw ${fw_s}，依赖外部防火墙）")"
       fi
     else
-      ui_kv "SSH 端口" "$(ui_no '未知（sshd -T 失败）⚠')"
+      st_port="$(ui_badge err "未知（sshd -T 失败）")"
     fi
-    ui_sep
-    ui_kv "root 登录" "${e_root}"
-    ui_kv "密码登录" "${e_pwd}"
-    ui_kv "AllowUsers" "${e_users}"
-    ui_kv "MaxAuthTries" "${e_tries}"
-    ui_kv "加固文件" "$( [[ -f "${HARD}" ]] && printf '已写入 ✓' || printf '%s' "$(ui_no '未写入 ⚠')" )"
-    ui_sep
-    ui_item 1 "查看 UFW 状态与规则"
-    ui_item 2 "添加放行规则"
-    ui_item 3 "删除规则（按编号）"
-    ui_item 4 "启用 / 禁用防火墙"
-    ui_item 5 "修改默认策略（入站 / 出站）"
-    ui_item 6 "应用 SSH 加固（沿用当前生效端口，双闸门）"
-    ui_item 7 "修改 SSH 端口并加固（双闸门）"
-    ui_item 8 "查看 sshd 生效值与加固文件"
-    ui_item 9 "从备份恢复 01-hardening.conf"
-    ui_quit
-    ui_sep
+
+    if [[ "${e_root}" == "no" ]]; then st_root="$(ui_badge ok "no")"
+    elif [[ "${e_root}" == "未知" ]]; then st_root="$(ui_badge none "未知")"
+    else st_root="$(ui_badge warn "${e_root}")"; fi
+
+    if [[ "${e_pwd}" == "no" ]]; then st_pwd="$(ui_badge ok "no")"
+    elif [[ "${e_pwd}" == "未知" ]]; then st_pwd="$(ui_badge none "未知")"
+    else st_pwd="$(ui_badge warn "${e_pwd}")"; fi
+
+    if [[ -f "${HARD}" ]]; then st_hard="$(ui_badge ok "已写入")"
+    else st_hard="$(ui_badge none "未写入")"; fi
+
+    scr_clear
+    ui_box_top "UFW 与 SSH · ${C_G}${ADMIN_USER:-未指定}${C_0}"
+    ui_box_sec "防火墙状态"
+    ui_box_kv "防火墙"   "${st_fw}"
+    ui_box_kv "默认策略" "入站 $(fw_default_in) / 出站 $(fw_default_out)"
+    ui_box_kv "规则数"   "$(fw_rule_count)"
+    ui_box_kv "SSH 端口" "${st_port}"
+    ui_box_sec "SSH 加固策略"
+    ui_box_kv "root 登录"    "${st_root}"
+    ui_box_kv "密码登录"     "${st_pwd}"
+    ui_box_kv "AllowUsers"   "${e_users}"
+    ui_box_kv "MaxAuthTries" "${e_tries}"
+    ui_box_kv "加固文件"     "${st_hard}"
+    ui_box_sec "操作"
+    ui_box_item 1 "查看 UFW 状态与规则"
+    ui_box_item 2 "添加放行规则"
+    ui_box_item 3 "删除规则（按编号）"
+    ui_box_item 4 "启用 / 禁用防火墙"
+    ui_box_item 5 "修改默认策略（入站 / 出站）"
+    ui_box_item 6 "应用 SSH 加固（沿用当前生效端口，双闸门）"
+    ui_box_item 7 "修改 SSH 端口并加固（双闸门）"
+    ui_box_item 8 "查看 sshd 生效值与加固文件"
+    ui_box_item 9 "从备份恢复 01-hardening.conf"
+    ui_box_quit
+    ui_box_end
     ask_menu "选择操作" 9
     case "${UI_REPLY}" in
       0) return 0 ;;

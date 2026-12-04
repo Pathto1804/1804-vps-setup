@@ -39,6 +39,7 @@ assemble_target() {
 declare -a BASE_PARTS=(
   "src/00-tui/00-header.sh"
   "src/lib/ui_screen.sh"
+  "src/00-tui/05-ui.sh"
   "src/00-tui/10-probes.sh"
   "src/lib/prompts.sh"
   "src/lib/backup.sh"

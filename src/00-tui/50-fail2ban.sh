@@ -148,53 +148,54 @@ f2b_do_ban() {
 }
 
 f2b_menu() {
-  local f2b_desc jail_desc p_desc port_desc a_port j_port st raw jb jf jm
+  local f2b_desc jail_desc p_desc port_desc a_port j_port st raw jb jf jm banned
   while :; do
     if ! f2b_installed; then
-      f2b_desc="$(ui_no '未安装 ⚠')"
-      jail_desc="$(ui_no '不可用（未安装 fail2ban）')"
+      f2b_desc="$(ui_badge none "未安装")"
+      jail_desc="$(ui_badge none "不可用（未安装 fail2ban）")"
     else
       st="$(systemctl is-active fail2ban 2>/dev/null)" || true
-      if [[ "${st}" == "active" ]]; then f2b_desc="$(ui_yes 'active ✓')"; else f2b_desc="$(ui_no "${st:-未知} ⚠")"; fi
+      if [[ "${st}" == "active" ]]; then f2b_desc="$(ui_badge ok "active")"
+      else f2b_desc="$(ui_badge warn "${st:-未知}")"; fi
       raw="$(f2b_status_raw)"
       if [[ -n "${raw}" ]]; then
-        jail_desc="$(ui_yes '运行中 ✓')（封禁 $(printf '%s\n' "${raw}" | awk '/Currently banned:/{c=$NF} END{print c+0}') 个）"
+        banned="$(printf '%s\n' "${raw}" | awk '/Currently banned:/{c=$NF} END{print c+0}')"
+        jail_desc="$(ui_badge ok "运行中（封禁 ${banned} 个）")"
       else
-        jail_desc="$(ui_no '未启用 ⚠')"
+        jail_desc="$(ui_badge warn "未启用")"
       fi
     fi
     jb="$(jail_val bantime)"; jf="$(jail_val findtime)"; jm="$(jail_val maxretry)"
     if [[ -z "${jb}" && -z "${jf}" && -z "${jm}" ]]; then
-      p_desc="$(ui_no '未写入 jail.local ⚠')"
+      p_desc="$(ui_badge none "未写入 jail.local")"
     else
       p_desc="bantime ${jb:-?} / findtime ${jf:-?} / maxretry ${jm:-?}"
     fi
     a_port="$(sshd_port)"
     j_port="$(jail_val port)"
     if [[ -z "${a_port}" ]]; then
-      port_desc="$(ui_no 'sshd 实际端口未知 ⚠')（jail ${j_port:-未写入}）"
+      port_desc="$(ui_badge err "sshd 实际端口未知（jail ${j_port:-未写入}）")"
     elif [[ -z "${j_port}" ]]; then
-      port_desc="$(ui_no 'jail 端口未写入 ⚠')（sshd 实际 ${a_port}）"
+      port_desc="$(ui_badge warn "jail 端口未写入（sshd 实际 ${a_port}）")"
     elif [[ "${j_port}" == "${a_port}" ]]; then
-      port_desc="${j_port} = sshd 实际 ✓"
+      port_desc="$(ui_badge ok "${j_port} = sshd 实际")"
     else
-      port_desc="$(ui_no "jail ${j_port} != sshd 实际 ${a_port} ⚠")"
+      port_desc="$(ui_badge err "jail ${j_port} != sshd 实际 ${a_port}")"
     fi
     scr_clear
-    ui_rule
-    printf '%s fail2ban · sshd jail%s\n' "${C_B}" "${C_0}"
-    ui_sep
-    ui_kv "服务" "${f2b_desc}"
-    ui_kv "jail 状态" "${jail_desc}"
-    ui_kv "参数" "${p_desc}"
-    ui_kv "端口" "${port_desc}"
-    ui_sep
-    ui_item 1 "应用 / 重新应用配置（安装 + 写 jail.local + 重启 + 验证）"
-    ui_item 2 "查看状态详情（jail.local / 封禁列表 / 服务日志）"
-    ui_item 3 "修改参数（封禁时长 / 统计窗口 / 重试次数）"
-    ui_item 4 "封禁 / 解封 IP"
-    ui_quit
-    ui_sep
+    ui_box_top "fail2ban · sshd jail"
+    ui_box_sec "运行状态"
+    ui_box_kv "服务"      "${f2b_desc}"
+    ui_box_kv "jail 状态" "${jail_desc}"
+    ui_box_kv "参数"      "${p_desc}"
+    ui_box_kv "端口"      "${port_desc}"
+    ui_box_sec "操作"
+    ui_box_item 1 "应用 / 重新应用配置（安装 + 写 jail.local + 重启 + 验证）"
+    ui_box_item 2 "查看状态详情（jail.local / 封禁列表 / 服务日志）"
+    ui_box_item 3 "修改参数（封禁时长 / 统计窗口 / 重试次数）"
+    ui_box_item 4 "封禁 / 解封 IP"
+    ui_box_quit
+    ui_box_end
     ask_menu "选择操作" 4
     case "${UI_REPLY}" in
       0) return 0 ;;

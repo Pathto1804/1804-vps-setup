@@ -1,49 +1,99 @@
 # ============ 主菜单 ============
 draw_main_menu() {
   local sshp keys admin_ok=0
+  local st_ssh st_ufw st_adm st_key st_f2b st_swap st_bbr st_ua
+  local fw_s swap_s cc
   auto_detect_admin
   sshp="$(sshd_port)"
   keys="$(ak_count)"
   fw_refresh
-  scr_clear
-  ui_rule
-  printf '%s 1804 VPS Setup TUI v%s%s %s（原生状态，无项目私有配置文件）%s\n' "${C_B}" "${APP_VERSION}" "${C_0}" "${C_D}" "${C_0}"
-  ui_sep
-  if [[ -n "${sshp}" ]]; then ui_kv "SSH 端口" "${sshp}"; else ui_kv "SSH 端口" "$(ui_no '未知（sshd -T 失败）')"; fi
-  case "$(fw_state)" in
-    active) ui_kv "UFW" "$(ui_yes 'active ✓')" ;;
-    未安装) ui_kv "UFW" "$(ui_no '未安装')" ;;
-    *)      ui_kv "UFW" "$(ui_no "$(fw_state) ⚠")" ;;
-  esac
-  if [[ -n "${ADMIN_USER}" ]] && user_exists "${ADMIN_USER}"; then admin_ok=1; fi
-  if (( admin_ok )); then ui_kv "管理员" "${ADMIN_USER}"
-  elif [[ -n "${ADMIN_USER}" ]]; then ui_kv "管理员" "$(ui_no "${ADMIN_USER}（不存在）⚠")"
-  else ui_kv "管理员" "${C_D}未确定（按需选择）${C_0}"; fi
-  if (( admin_ok )) && [[ "${keys}" -gt 0 ]]; then ui_kv "公钥" "${keys} 把"
-  elif (( admin_ok )); then ui_kv "公钥" "$(ui_no '0 把 ⚠')"
-  else ui_kv "公钥" "${C_D}—${C_0}"; fi
-  if f2b_installed; then
-    if fail2ban-client status sshd >/dev/null 2>&1; then ui_kv "fail2ban" "$(ui_yes 'sshd jail 运行中 ✓')"
-    else ui_kv "fail2ban" "$(ui_no '已安装，jail 未就绪 ⚠')"; fi
+  fw_s="$(fw_state)"
+  swap_s="$(swap_summary)"
+  cc="$(bbr_cc)"
+
+  if [[ -n "${sshp}" ]]; then
+    st_ssh="$(ui_badge ok "${sshp}")"
   else
-    ui_kv "fail2ban" "$(ui_no '未安装')"
+    st_ssh="$(ui_badge err "未知（sshd -T 失败）")"
   fi
-  ui_kv "Swap" "$(swap_summary)"
-  ui_kv "BBR" "$(bbr_cc)"
-  ui_kv "自动更新" "$(ua_state)"
-  ui_sep
-  ui_item 0 "标准初始化（按顺序引导全流程）"
-  ui_item 1 "系统换源（LinuxMirrors 第三方脚本）"
-  ui_item 2 "系统更新与基础工具"
-  ui_item 3 "时区"
-  ui_item 4 "用户、密码、sudo 和密钥"
-  ui_item 5 "UFW 与 SSH"
-  ui_item 6 "fail2ban"
-  ui_item 7 "Swap"
-  ui_item 8 "网络与 BBR"
-  ui_item 9 "终检与报告 / 排障"
-  printf '  %sq%s) 退出\n' "${C_R}" "${C_0}"
-  ui_sep
+
+  case "${fw_s}" in
+    active) st_ufw="$(ui_badge ok "active")" ;;
+    未安装) st_ufw="$(ui_badge none "未安装")" ;;
+    *)      st_ufw="$(ui_badge warn "${fw_s}")" ;;
+  esac
+
+  if [[ -n "${ADMIN_USER}" ]] && user_exists "${ADMIN_USER}"; then admin_ok=1; fi
+  if (( admin_ok )); then
+    st_adm="$(ui_badge ok "${ADMIN_USER}")"
+  elif [[ -n "${ADMIN_USER}" ]]; then
+    st_adm="$(ui_badge err "${ADMIN_USER}（不存在）")"
+  else
+    st_adm="$(ui_badge none "未确定（按需选择）")"
+  fi
+
+  if (( admin_ok )) && [[ "${keys}" -gt 0 ]]; then
+    st_key="$(ui_badge ok "${keys} 把")"
+  elif (( admin_ok )); then
+    st_key="$(ui_badge warn "0 把")"
+  else
+    st_key="$(ui_badge none "—")"
+  fi
+
+  if f2b_installed; then
+    if fail2ban-client status sshd >/dev/null 2>&1; then
+      st_f2b="$(ui_badge ok "sshd jail 运行中")"
+    else
+      st_f2b="$(ui_badge warn "已安装，jail 未就绪")"
+    fi
+  else
+    st_f2b="$(ui_badge none "未安装")"
+  fi
+
+  if [[ "${swap_s}" != "未启用" ]]; then
+    st_swap="$(ui_badge ok "${swap_s}")"
+  else
+    st_swap="$(ui_badge none "未启用")"
+  fi
+
+  if [[ "${cc}" == "bbr" ]]; then
+    st_bbr="$(ui_badge ok "bbr")"
+  elif [[ "${cc}" == "未知" ]]; then
+    st_bbr="$(ui_badge none "未知")"
+  else
+    st_bbr="$(ui_badge warn "${cc}")"
+  fi
+
+  if ua_enabled; then
+    st_ua="$(ui_badge ok "已启用")"
+  else
+    st_ua="$(ui_badge none "未启用")"
+  fi
+
+  scr_clear
+  ui_box_top "1804 VPS Setup TUI v${APP_VERSION}" "原生状态 · 无私有配置 · Debian/Ubuntu 运维工具箱"
+  ui_box_sec "系统状态"
+  ui_box_kv2_grid 10 \
+    "SSH 端口" "${st_ssh}"  "UFW"      "${st_ufw}" \
+    "管理员"   "${st_adm}"  "公钥"     "${st_key}" \
+    "fail2ban" "${st_f2b}"  "Swap"     "${st_swap}" \
+    "BBR"      "${st_bbr}"  "自动更新" "${st_ua}"
+  ui_box_sec "操作菜单"
+  ui_box_item_primary 0 "标准初始化（按顺序引导全流程）"
+  ui_box_group "系统准备"
+  ui_box_item 1 "系统换源（LinuxMirrors 第三方脚本）"
+  ui_box_item 2 "系统更新与基础工具"
+  ui_box_item 3 "时区"
+  ui_box_group "安全与访问"
+  ui_box_item 4 "用户、密码、sudo 和密钥"
+  ui_box_item 5 "UFW 与 SSH"
+  ui_box_item 6 "fail2ban"
+  ui_box_group "调优与排障"
+  ui_box_item 7 "Swap"
+  ui_box_item 8 "网络与 BBR"
+  ui_box_item 9 "终检与报告 / 排障"
+  ui_box_quit_q
+  ui_box_end
 }
 
 ask_main() {

@@ -109,25 +109,31 @@ net_do_toggle_gai() {
 }
 
 bbr_menu() {
-  local cc qc cfg_state
+  local cc qc st_cc cfg_state st_gai
   while :; do
     cc="$(bbr_cc)"
     qc="$(bbr_qdisc)"
-    if [[ -f "${BBR_CONF}" ]]; then cfg_state="已存在（非本程序写入）"; else cfg_state="$(ui_no '不存在')"; fi
+    if [[ "${cc}" == "bbr" ]]; then st_cc="$(ui_badge ok "bbr")"
+    elif [[ "${cc}" == "未知" ]]; then st_cc="$(ui_badge none "未知")"
+    else st_cc="$(ui_badge warn "${cc}")"; fi
+    if [[ -f "${BBR_CONF}" ]]; then cfg_state="$(ui_badge ok "已存在（非本程序写入）")"
+    else cfg_state="$(ui_badge none "不存在")"; fi
+    if gai_ipv4_preferred; then st_gai="$(ui_badge ok "IPv4 优先")"
+    else st_gai="$(ui_badge none "IPv6 优先（系统默认）")"; fi
+
     scr_clear
-    ui_rule
-    printf '%s 网络与 BBR%s\n' "${C_B}" "${C_0}"
-    ui_sep
-    ui_kv "拥塞控制" "$( [[ "${cc}" == "bbr" ]] && printf '%s' "$(ui_yes 'bbr ✓')" || printf '%s' "$(ui_no "${cc}")" )"
-    ui_kv "队列规则" "${qc}"
-    ui_kv "配置文件" "${cfg_state}"
-    ui_kv "出站优先" "$(gai_state)"
-    ui_sep
-    ui_item 1 "查看外部来源与风险说明"
-    ui_item 2 "查看当前 sysctl 值与配置文件"
-    ui_item 3 "切换 IPv4 / IPv6 优先级（/etc/gai.conf）"
-    ui_quit
-    ui_sep
+    ui_box_top "网络与 BBR"
+    ui_box_sec "当前状态"
+    ui_box_kv "拥塞控制" "${st_cc}"
+    ui_box_kv "队列规则" "${qc}"
+    ui_box_kv "配置文件" "${cfg_state}"
+    ui_box_kv "出站优先" "${st_gai}"
+    ui_box_sec "操作"
+    ui_box_item 1 "查看外部来源与风险说明"
+    ui_box_item 2 "查看当前 sysctl 值与配置文件"
+    ui_box_item 3 "切换 IPv4 / IPv6 优先级（/etc/gai.conf）"
+    ui_box_quit
+    ui_box_end
     ask_menu "选择操作" 3
     case "${UI_REPLY}" in
       0) return 0 ;;

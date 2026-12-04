@@ -194,32 +194,41 @@ base_do_clean() {
 }
 
 base_menu() {
-  local n miss extra_state
+  local n miss extra_state ok_m no_m st_pend st_miss st_ua st_reb
   while :; do
     n="$(apt_pending_count)"
     miss="$(missing_pkgs ${BASE})"
     extra_state=""
+    if (( UI_UTF8 )); then ok_m="✓"; no_m="✗"; else ok_m="+"; no_m="-"; fi
     local p
     for p in ${TOOLS_EXTRA_DEFAULT}; do
-      if pkg_installed "${p}"; then extra_state+="${p}✓ "; else extra_state+="${p}✗ "; fi
+      if pkg_installed "${p}"; then extra_state+="${p}${ok_m} "; else extra_state+="${p}${no_m} "; fi
     done
+    if [[ "${n}" -eq 0 ]]; then st_pend="$(ui_badge ok "无（已是最新）")"
+    else st_pend="$(ui_badge warn "${n} 项待升级/移除")"; fi
+    if [[ -z "${miss}" ]]; then st_miss="$(ui_badge ok "齐全")"
+    else st_miss="$(ui_badge warn "缺：${miss}")"; fi
+    if ua_enabled; then st_ua="$(ui_badge ok "已启用")"
+    else st_ua="$(ui_badge none "未启用")"; fi
+    if [[ -f /var/run/reboot-required ]]; then st_reb="$(ui_badge warn "需要重启")"
+    else st_reb="$(ui_badge ok "无")"; fi
+
     scr_clear
-    ui_rule
-    printf '%s 系统更新与基础工具%s\n' "${C_B}" "${C_0}"
-    ui_sep
-    ui_kv "待处理" "$( [[ "${n}" -eq 0 ]] && printf '无（已是最新）' || printf '%s 项待升级/移除' "${n}" )"
-    ui_kv "必要包" "$( [[ -z "${miss}" ]] && printf '齐全 ✓' || printf '缺：%s' "${miss}" )"
-    ui_kv "可选工具" "${extra_state:-无}"
-    ui_kv "自动更新" "$(ua_state)"
-    ui_kv "重启标记" "$( [[ -f /var/run/reboot-required ]] && printf '需要重启 ⚠' || printf '无' )"
-    ui_sep
-    ui_item 1 "刷新索引并升级系统"
-    ui_item 2 "补齐必要包"
-    ui_item 3 "选择并安装可选工具"
-    ui_item 4 "启用自动安全更新"
-    ui_item 5 "系统安全清理"
-    ui_quit
-    ui_sep
+    ui_box_top "系统更新与基础工具"
+    ui_box_sec "当前状态"
+    ui_box_kv "待处理"   "${st_pend}"
+    ui_box_kv "必要包"   "${st_miss}"
+    ui_box_kv "可选工具" "${extra_state:-$(ui_badge none "无")}"
+    ui_box_kv "自动更新" "${st_ua}"
+    ui_box_kv "重启标记" "${st_reb}"
+    ui_box_sec "操作"
+    ui_box_item 1 "刷新索引并升级系统"
+    ui_box_item 2 "补齐必要包"
+    ui_box_item 3 "选择并安装可选工具"
+    ui_box_item 4 "启用自动安全更新"
+    ui_box_item 5 "系统安全清理"
+    ui_box_quit
+    ui_box_end
     ask_menu "选择操作" 5
     case "${UI_REPLY}" in
       0) return 0 ;;

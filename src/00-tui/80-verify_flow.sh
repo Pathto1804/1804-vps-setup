@@ -268,26 +268,41 @@ run_cron_audit() {
 }
 
 verify_menu() {
+  local r_state sshp fw_s st_ssh st_fw
   while :; do
     fw_refresh
+    fw_s="$(fw_state)"
+    sshp="$(sshd_port)"
+    if [[ -f "${REPORT}" ]]; then
+      r_state="$(ui_badge ok "已存在（$(date -r "${REPORT}" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || printf '时间未知')）")"
+    else
+      r_state="$(ui_badge none "尚未生成")"
+    fi
+    if [[ -n "${sshp}" ]]; then st_ssh="$(ui_badge ok "${sshp}")"
+    else st_ssh="$(ui_badge err "未知")"; fi
+    case "${fw_s}" in
+      active) st_fw="$(ui_badge ok "active")" ;;
+      未安装) st_fw="$(ui_badge none "未安装")" ;;
+      *)      st_fw="$(ui_badge warn "${fw_s}")" ;;
+    esac
+
     scr_clear
-    ui_rule
-    printf '%s 终检与报告 / 排障%s\n' "${C_B}" "${C_0}"
-    ui_sep
-    ui_kv "报告路径" "${REPORT}"
-    ui_kv "报告状态" "$( [[ -f "${REPORT}" ]] && printf '已存在（%s）' "$(date -r "${REPORT}" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || printf '时间未知')" || printf '尚未生成' )"
-    ui_kv "SSH 端口" "$(sshd_port)"
-    ui_kv "ufw" "$(fw_state)"
-    ui_sep
-    ui_item 1 "运行终检并生成报告（只读检查）"
-    ui_item 2 "查看当前报告"
-    ui_item 3 "本机硬件、流量与监听端口概览（只读）"
-    ui_item 4 "服务异常与登录审计排障（只读）"
-    ui_item 5 "按服务名查看近期日志（journalctl，只读）"
-    ui_item 6 "磁盘大目录定位（ncdu / du，只读）"
-    ui_item 7 "定时任务总览（timers / cron，只读）"
-    ui_quit
-    ui_sep
+    ui_box_top "终检与报告 / 排障"
+    ui_box_sec "当前状态"
+    ui_box_kv "报告路径" "${REPORT}"
+    ui_box_kv "报告状态" "${r_state}"
+    ui_box_kv "SSH 端口" "${st_ssh}"
+    ui_box_kv "UFW"      "${st_fw}"
+    ui_box_sec "操作"
+    ui_box_item 1 "运行终检并生成报告（只读检查）"
+    ui_box_item 2 "查看当前报告"
+    ui_box_item 3 "本机硬件、流量与监听端口概览（只读）"
+    ui_box_item 4 "服务异常与登录审计排障（只读）"
+    ui_box_item 5 "按服务名查看近期日志（journalctl，只读）"
+    ui_box_item 6 "磁盘大目录定位（ncdu / du，只读）"
+    ui_box_item 7 "定时任务总览（timers / cron，只读）"
+    ui_box_quit
+    ui_box_end
     ask_menu "选择操作" 7
     case "${UI_REPLY}" in
       0) return 0 ;;
@@ -345,12 +360,14 @@ mirror_execute_linuxmirrors() {
 }
 
 mirror_info_menu() {
+  local line
   scr_clear
-  ui_rule
-  printf '%s 系统换源（LinuxMirrors 第三方脚本）%s\n' "${C_B}" "${C_0}"
-  ui_sep
-  mirror_instructions
-  ui_sep
+  ui_box_top "系统换源（LinuxMirrors 第三方脚本）"
+  ui_box_sec "来源与免责声明"
+  while IFS= read -r line; do
+    ui_box_line "${line#  }"
+  done < <(mirror_instructions)
+  ui_box_end
   if ask_yesno "已阅读以上免责声明并自愿承担风险，是否立即执行换源命令？" n; then
     mirror_execute_linuxmirrors || true
   else
@@ -419,19 +436,28 @@ timezone_do_set() {
 
 
 timezone_menu() {
-  local current
+  local current st_tz st_ntp
   while :; do
     current="$(cur_tz)"
+    if [[ "${current}" == "未知" || -z "${current}" ]]; then
+      st_tz="$(ui_badge warn "${current:-未知}")"
+    else
+      st_tz="$(ui_badge ok "${current}")"
+    fi
+    if ntp_active; then
+      st_ntp="$(ui_badge ok "active")"
+    else
+      st_ntp="$(ui_badge warn "未 active")"
+    fi
     scr_clear
-    ui_rule
-    printf '%s 时区%s\n' "${C_B}" "${C_0}"
-    ui_sep
-    ui_kv "当前时区" "${current}"
-    ui_kv "NTP" "$(ntp_active && printf 'active' || printf '未 active')"
-    ui_sep
-    ui_item 1 "修改时区（从常用时区中选择）"
-    ui_quit
-    ui_sep
+    ui_box_top "时区"
+    ui_box_sec "当前状态"
+    ui_box_kv "当前时区" "${st_tz}"
+    ui_box_kv "NTP"      "${st_ntp}"
+    ui_box_sec "操作"
+    ui_box_item 1 "修改时区（从常用时区中选择）"
+    ui_box_quit
+    ui_box_end
     ask_menu "选择操作" 1
     case "${UI_REPLY}" in
       0) return 0 ;;
@@ -442,7 +468,7 @@ timezone_menu() {
 }
 
 # ============ 标准初始化（主菜单 0） ============
-step_banner() { printf '\n%s== 步骤 %s · %s ==%s\n' "${C_B}" "$1" "$2" "${C_0}"; }
+step_banner() { ui_step_bar "$1" 9 "$2"; }
 
 flow_abort() {   # 中止剩余步骤（不跳过闸门、不做后续写入）
   warn "标准初始化已中止：$*"
@@ -453,12 +479,9 @@ flow_abort() {   # 中止剩余步骤（不跳过闸门、不做后续写入）
 do_standard_init() {
   local cur target tz change_sources=0 size_mb
   scr_clear
-  ui_rule
-  printf '%s 标准初始化%s\n' "${C_B}" "${C_0}"
-  ui_sep
-  printf '  按步骤引导：系统更新 → 时区/NTP → 用户/密钥 → UFW/SSH → fail2ban → Swap → BBR → 终检\n'
-  printf '  %s每一步只修改未达标项；任何安全检查失败都会中止剩余步骤。%s\n' "${C_D}" "${C_0}"
-  ui_sep
+  ui_box_top "标准初始化" "按步骤引导：系统更新 → 时区/NTP → 用户/密钥 → UFW/SSH → fail2ban → Swap → BBR → 终检"
+  ui_box_line "${C_D}每一步只修改未达标项；任何安全检查失败都会中止剩余步骤。${C_0}"
+  ui_box_end
   if ask_yesno "标准初始化开始前是否换源（将在 Snapshot 确认后展示命令并询问执行）？" n; then
     change_sources=1
   fi

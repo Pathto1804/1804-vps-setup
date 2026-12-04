@@ -111,15 +111,18 @@ user_do_password() {   # 标准初始化第 4 步直接调用：为 ADMIN_USER �
 }
 
 user_do_password_menu() {   # 菜单 4 项 2：支持当前管理用户 / root，及设密 / 锁 / 解锁
-  local target="" op
-  printf '%s提示：Linux 仅在 /etc/shadow 保存密码单向哈希，无法反查明文密码。%s\n' "${C_D}" "${C_0}"
+  local target="" op pw_t
+  ui_box_top "密码与锁定管理"
+  ui_box_line "${C_D}提示：Linux 仅在 /etc/shadow 保存密码单向哈希，无法反查明文密码。${C_0}"
+  ui_box_sec "选择操作对象"
   if [[ -n "${ADMIN_USER}" ]] && user_exists "${ADMIN_USER}" && user_is_nonroot "${ADMIN_USER}"; then
-    ui_item 1 "当前管理用户：${ADMIN_USER}（passwd -S = $(pw_state "${ADMIN_USER}")）"
+    ui_box_item 1 "当前管理用户：${ADMIN_USER}（passwd -S = $(pw_state "${ADMIN_USER}")）"
   else
-    ui_item 1 "先选择 / 新建普通用户"
+    ui_box_item 1 "先选择 / 新建普通用户"
   fi
-  ui_item 2 "root（passwd -S = $(pw_state root)）"
-  ui_quit
+  ui_box_item 2 "root（passwd -S = $(pw_state root)）"
+  ui_box_quit "取消"
+  ui_box_end
   ask_menu "选择操作对象" 2
   case "${UI_REPLY}" in
     0) return 0 ;;
@@ -138,12 +141,16 @@ user_do_password_menu() {   # 菜单 4 项 2：支持当前管理用户 / root�
     2) target="root" ;;
   esac
   user_exists "${target}" || { die_action "用户 ${target} 不存在"; return 1; }
-  printf '当前目标：%s（passwd -S = %s）\n' "${target}" "$(pw_state "${target}")"
-  ui_item 1 "手动输入设置 / 修改密码（转发 passwd）"
-  ui_item 2 "生成 22 位随机密码（仅显示一次）"
-  ui_item 3 "锁定密码（passwd -l）"
-  ui_item 4 "解锁密码（passwd -u）"
-  ui_quit
+  pw_t="$(pw_state "${target}")"
+  ui_box_top "密码操作 · ${target}"
+  ui_box_kv "密码状态" "passwd -S = ${pw_t}"
+  ui_box_sec "操作"
+  ui_box_item 1 "手动输入设置 / 修改密码（转发 passwd）"
+  ui_box_item 2 "生成 22 位随机密码（仅显示一次）"
+  ui_box_item 3 "锁定密码（passwd -l）"
+  ui_box_item 4 "解锁密码（passwd -u）"
+  ui_box_quit "取消"
+  ui_box_end
   ask_menu "选择密码操作" 4
   op="${UI_REPLY}"
   case "${op}" in
@@ -272,15 +279,28 @@ user_do_sudo_group() {
 }
 
 user_do_sudo_menu() {   # 菜单 4 项 3：sudo 组与 NOPASSWD 免密管理
-  local u grp_txt nopw_st
+  local u grp_badge nopw_st nopw_badge
   need_admin || return 1
   u="${ADMIN_USER}"
-  if user_in_sudo_group "${u}"; then grp_txt="在 sudo 组"; else grp_txt="不在 sudo 组"; fi
+  if user_in_sudo_group "${u}"; then
+    grp_badge="$(ui_badge ok "在 sudo 组")"
+  else
+    grp_badge="$(ui_badge none "不在 sudo 组")"
+  fi
   nopw_st="$(sudo_state "${u}")"
-  printf '当前管理用户：%s（sudo 组：%s，NOPASSWD：%s）\n' "${u}" "${grp_txt}" "${nopw_st}"
-  ui_item 1 "加入 / 移出 sudo 组"
-  ui_item 2 "sudo 免密（NOPASSWD）开 / 关"
-  ui_quit
+  case "${nopw_st}" in
+    yes) nopw_badge="$(ui_badge ok "开（NOPASSWD 生效）")" ;;
+    no)  nopw_badge="$(ui_badge none "关（需密码）")" ;;
+    *)   nopw_badge="$(ui_badge warn "未知")" ;;
+  esac
+  ui_box_top "sudo 权限与免密管理 · ${u}"
+  ui_box_kv "sudo 组"  "${grp_badge}"
+  ui_box_kv "NOPASSWD" "${nopw_badge}"
+  ui_box_sec "操作"
+  ui_box_item 1 "加入 / 移出 sudo 组"
+  ui_box_item 2 "sudo 免密（NOPASSWD）开 / 关"
+  ui_box_quit "取消"
+  ui_box_end
   ask_menu "选择 sudo 操作" 2
   case "${UI_REPLY}" in
     0) return 0 ;;
@@ -699,7 +719,8 @@ user_run_with_admin() {
 }
 
 user_menu() {
-  local pw sudo_st keys eff matched
+  local pw sudo_st keys eff matched title_tag
+  local st_pw st_grp st_sudo st_key st_au
   auto_detect_admin
   while :; do
     if [[ -n "${ADMIN_USER}" ]] && user_exists "${ADMIN_USER}"; then
@@ -707,66 +728,76 @@ user_menu() {
       sudo_st="$(sudo_state "${ADMIN_USER}")"
       keys="$(ak_count)"
       eff="$(ssh_eff)"
+      title_tag="${C_G}${ADMIN_USER}${C_0}"
+    elif [[ -n "${ADMIN_USER}" ]]; then
+      pw=""; sudo_st=""; keys=""; eff=""
+      title_tag="${C_Y}${ADMIN_USER}（不存在）${C_0}"
     else
       pw=""; sudo_st=""; keys=""; eff=""
+      title_tag="${C_Y}未指定${C_0}"
     fi
+
     scr_clear
-    ui_rule
-    if [[ -n "${ADMIN_USER}" ]] && user_exists "${ADMIN_USER}"; then
-      printf '%s 用户、密码、sudo 与密钥 · %s%s%s\n' "${C_B}" "${C_G}" "${ADMIN_USER}" "${C_0}"
-    elif [[ -n "${ADMIN_USER}" ]]; then
-      printf '%s 用户、密码、sudo 与密钥 · %s%s（不存在）%s\n' "${C_B}" "${C_Y}" "${ADMIN_USER}" "${C_0}"
-    else
-      printf '%s 用户、密码、sudo 与密钥 · %s未指定%s\n' "${C_B}" "${C_Y}" "${C_0}"
-    fi
-    ui_sep
+    ui_box_top "用户、密码、sudo 与密钥 · ${title_tag}"
+    ui_box_sec "当前目标状态"
     if [[ -z "${ADMIN_USER}" ]] || ! user_exists "${ADMIN_USER}"; then
-      ui_kv "登录密码" "$(ui_no '—（先选 1 指定或执行操作时选择）')"
-      ui_kv "sudo 组" "$(ui_no '—（先选 1 指定或执行操作时选择）')"
-      ui_kv "sudo 免密" "$(ui_no '—（先选 1 指定或执行操作时选择）')"
-      ui_kv "公钥" "$(ui_no '—（先选 1 指定或执行操作时选择）')"
-      ui_kv "AllowUsers" "$(ui_no '—（先选 1 指定或执行操作时选择）')"
+      st_pw="$(ui_badge none "—（先选 1 指定或执行操作时选择）")"
+      ui_box_kv "登录密码"   "${st_pw}"
+      ui_box_kv "sudo 组"    "${st_pw}"
+      ui_box_kv "sudo 免密"  "${st_pw}"
+      ui_box_kv "公钥"       "${st_pw}"
+      ui_box_kv "AllowUsers" "${st_pw}"
     else
-      if [[ "${pw}" == "P" ]]; then ui_kv "登录密码" "$(ui_yes '已设置 ✓')"
-      elif [[ "${pw}" == "L" ]]; then ui_kv "登录密码" "$(ui_no '已锁定（L）')"
-      elif [[ "${pw}" == "NP" ]]; then ui_kv "登录密码" "$(ui_no '未设置（NP）⚠')"
-      else ui_kv "登录密码" "${pw}"; fi
+      case "${pw}" in
+        P)  st_pw="$(ui_badge ok "已设置")" ;;
+        L)  st_pw="$(ui_badge warn "已锁定（L）")" ;;
+        NP) st_pw="$(ui_badge warn "未设置（NP）")" ;;
+        *)  st_pw="$(ui_badge none "${pw}")" ;;
+      esac
       if user_in_sudo_group "${ADMIN_USER}"; then
-        ui_kv "sudo 组" "$(ui_yes '在 sudo 组 ✓')"
+        st_grp="$(ui_badge ok "在 sudo 组")"
       else
-        ui_kv "sudo 组" "$(ui_no '不在 sudo 组')"
+        st_grp="$(ui_badge none "不在 sudo 组")"
       fi
       case "${sudo_st}" in
-        yes)     ui_kv "sudo 免密" "$(ui_yes '开（NOPASSWD 生效）')" ;;
-        no)      ui_kv "sudo 免密" "关（需密码）" ;;
-        *)       ui_kv "sudo 免密" "$(ui_no '未知（sudo -l 查询失败）')" ;;
+        yes) st_sudo="$(ui_badge ok "开（NOPASSWD 生效）")" ;;
+        no)  st_sudo="$(ui_badge none "关（需密码）")" ;;
+        *)   st_sudo="$(ui_badge warn "未知（sudo -l 查询失败）")" ;;
       esac
-      if [[ "${keys}" -gt 0 ]]; then ui_kv "公钥" "${keys} 把"
-      else ui_kv "公钥" "$(ui_no '0 把 ⚠')"; fi
+      if [[ "${keys}" -gt 0 ]]; then
+        st_key="$(ui_badge ok "${keys} 把")"
+      else
+        st_key="$(ui_badge warn "0 把")"
+      fi
       if [[ -z "${eff}" ]]; then
-        ui_kv "AllowUsers" "$(ui_no '未知（sshd -T 失败）')"
+        st_au="$(ui_badge warn "未知（sshd -T 失败）")"
       elif ! ssh_allowusers_has_directive "${eff}"; then
-        ui_kv "AllowUsers" "未限制（未配置 AllowUsers）"
+        st_au="$(ui_badge none "未限制（未配置 AllowUsers）")"
       else
         matched="$(user_allowusers_matched_tokens "${ADMIN_USER}" "${eff}")"
         if [[ -n "${matched}" ]]; then
-          ui_kv "AllowUsers" "$(ui_yes "命中 ✓（${matched}）")"
+          st_au="$(ui_badge ok "命中（${matched}）")"
         else
-          ui_kv "AllowUsers" "$(ui_no '未命中 ⚠（不在白名单）')"
+          st_au="$(ui_badge warn "未命中（不在白名单）")"
         fi
       fi
+      ui_box_kv "登录密码"   "${st_pw}"
+      ui_box_kv "sudo 组"    "${st_grp}"
+      ui_box_kv "sudo 免密"  "${st_sudo}"
+      ui_box_kv "公钥"       "${st_key}"
+      ui_box_kv "AllowUsers" "${st_au}"
     fi
-    ui_sep
-    ui_item 1 "切换 / 新建用户"
-    ui_item 2 "设置或修改密码（含 root / 锁定）"
-    ui_item 3 "sudo 权限与免密管理"
-    ui_item 4 "追加公钥"
-    ui_item 5 "删除公钥（按行）"
-    ui_item 6 "查看 authorized_keys"
-    ui_item 7 "查看系统用户总览（只读）"
-    ui_item 8 "删除普通用户（高危）"
-    ui_quit
-    ui_sep
+    ui_box_sec "操作"
+    ui_box_item 1 "切换 / 新建用户"
+    ui_box_item 2 "设置或修改密码（含 root / 锁定）"
+    ui_box_item 3 "sudo 权限与免密管理"
+    ui_box_item 4 "追加公钥"
+    ui_box_item 5 "删除公钥（按行）"
+    ui_box_item 6 "查看 authorized_keys"
+    ui_box_item 7 "查看系统用户总览（只读）"
+    ui_box_item 8 "删除普通用户（高危）"
+    ui_box_quit
+    ui_box_end
     ask_menu "选择操作" 8
     case "${UI_REPLY}" in
       0) return 0 ;;
