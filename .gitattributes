@@ -2,4 +2,5 @@
 *.sh text eol=lf
 *.md text eol=lf
 *.yml text eol=lf
+tools/hooks/* text eol=lf
 LICENSE text eol=lf

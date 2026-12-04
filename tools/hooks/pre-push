@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Git pre-push hook for 1804-vps-setup:
+# 1. Intercept accidental direct pushes to main (prefer PR workflow).
+# 2. Run local build/syntax/sync/stub-test gates before uploading changes.
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "${ROOT_DIR}"
+
+ZERO_SHA="0000000000000000000000000000000000000000"
+has_non_delete_push=0
+
+while read -r local_ref local_sha remote_ref _remote_sha; do
+  [[ -z "${local_ref:-}" ]] && continue
+  if [[ "${local_sha}" == "${ZERO_SHA}" ]]; then
+    continue
+  fi
+  has_non_delete_push=1
+
+  if [[ "${remote_ref}" == "refs/heads/main" && "${ALLOW_MAIN_PUSH:-0}" != "1" ]]; then
+    echo "[pre-push] 已拦截直接推送到 main（当前仓库采用 GitHub Flow）。" >&2
+    echo "  建议流程：git switch -c feat/xxx && git push -u origin feat/xxx" >&2
+    echo "  紧急绕过：ALLOW_MAIN_PUSH=1 git push origin main" >&2
+    exit 1
+  fi
+done
+
+if [[ "${has_non_delete_push}" -eq 0 ]]; then
+  exit 0
+fi
+
+echo "[pre-push] 运行本地校验门禁..."
+bash tools/build.sh --check
+bash -n 00-tui.sh comfyui-tui.sh tunnel-tui.sh tools/build.sh tools/sync_check.sh tools/install_hooks.sh tools/hooks/pre-push
+
+if command -v shellcheck >/dev/null 2>&1; then
+  shellcheck -S warning 00-tui.sh comfyui-tui.sh tunnel-tui.sh tools/build.sh tools/sync_check.sh tools/install_hooks.sh tools/hooks/pre-push
+else
+  echo "[pre-push] 提示：PATH 中未找到 shellcheck，已跳过本地静态检查（CI 会复核）。" >&2
+fi
+
+bash tools/sync_check.sh
+bash tests/run.sh
+echo "[pre-push] 全部本地校验通过。"
