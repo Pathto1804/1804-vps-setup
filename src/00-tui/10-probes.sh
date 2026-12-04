@@ -46,6 +46,20 @@ v_pubkey() {
   done <<< "$1"
   return 0
 }
+v_unit_name() {
+  [[ -z "$1" ]] && return 0
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9_.@:-]{0,127}$ ]] || {
+    printf '服务单元名不合法（仅允许字母、数字、._@:-，且须以字母或数字开头）\n' >&2
+    return 1
+  }
+  return 0
+}
+v_scan_path() {
+  local p="$1"
+  [[ -n "${p}" && "${p}" == /* ]] || { printf '请输入以 / 开头的绝对目录路径\n' >&2; return 1; }
+  [[ -d "${p}" ]] || { printf '目录不存在：%s\n' "${p}" >&2; return 1; }
+  return 0
+}
 
 # ============ 状态探测：sshd ============
 ssh_eff() {   # sshd -T 全量输出；失败输出空串
@@ -170,11 +184,12 @@ user_is_nonroot() {   # user_is_nonroot <用户>：管理员账号不得是 UID 
 human_users() {   # 可登录普通用户（UID 1000..59999 且 shell 可用）
   local u uid shell
   while IFS=: read -r u _ uid _ _ _ shell; do
+    shell="${shell%$'\r'}"
     [[ "${uid}" =~ ^[0-9]+$ ]] || continue
     (( uid >= 1000 && uid < 60000 )) || continue
     [[ "${shell}" == */nologin || "${shell}" == */false ]] && continue
     printf '%s\n' "${u}"
-  done < <(getent passwd)
+  done < <(getent passwd 2>/dev/null || true)
 }
 
 admin_from_allowusers() {   # 有效 AllowUsers 中「唯一且存在的非 root 用户」；否则输出空
@@ -351,6 +366,95 @@ need_admin() {   # 写操作前置：管理员账号必须已确定且存在
   return 0
 }
 
+SUDOERS_D_DIR="${SUDOERS_D_DIR:-/etc/sudoers.d}"
+
+user_in_sudo_group() {   # user_in_sudo_group <用户>：是否在 sudo 组中
+  local g groups_str
+  local -a groups=()
+  groups_str="$(id -nG "$1" 2>/dev/null | tr -d '\r')" || return 1
+  read -ra groups <<< "${groups_str}"
+  for g in "${groups[@]}"; do
+    [[ "${g}" == "sudo" ]] && return 0
+  done
+  return 1
+}
+
+ssh_allowusers_entries() {   # 从 ssh_eff 输出提取 allowusers 条目（每行一个，含 @host）
+  local eff="${1-}"
+  [[ -n "${eff}" ]] || eff="$(ssh_eff)"
+  [[ -n "${eff}" ]] || return 0
+  awk 'tolower($1)=="allowusers"{for(i=2;i<=NF;i++) print $i}' <<<"${eff}" | tr -d '\r'
+}
+
+ssh_allowusers_has_directive() {   # ssh_eff 中是否配置了 allowusers 指令
+  local eff="${1-}"
+  [[ -n "${eff}" ]] || return 1
+  awk 'tolower($1)=="allowusers"{found=1} END{exit !found}' <<<"${eff}"
+}
+
+user_allowusers_matched_tokens() {   # user_allowusers_matched_tokens <用户> [ssh_eff输出]
+  local target="$1" eff="${2-}" entries tok u
+  local -a matched_tokens=()
+  [[ -n "${eff}" ]] || eff="$(ssh_eff)"
+  [[ -n "${eff}" ]] || return 0
+  entries="$(ssh_allowusers_entries "${eff}")"
+  [[ -n "${entries}" ]] || return 0
+  while IFS= read -r tok; do
+    [[ -n "${tok}" ]] || continue
+    u="${tok%%@*}"
+    [[ "${u}" == "${target}" ]] && matched_tokens+=("${tok}")
+  done <<< "${entries}"
+  (( ${#matched_tokens[@]} > 0 )) && printf '%s' "${matched_tokens[*]}"
+  return 0
+}
+
+user_in_allowusers() {   # user_in_allowusers <用户> [ssh_eff输出]
+  local m
+  m="$(user_allowusers_matched_tokens "$1" "${2-}")"
+  [[ -n "${m}" ]]
+}
+
+is_sole_allowusers_nonroot() {   # 目标用户是否为 sshd AllowUsers 中唯一存在的非 root 用户
+  local target="$1" eff="${2-}" entries tok u seen=""
+  local -a uniq=()
+  [[ -n "${eff}" ]] || eff="$(ssh_eff)"
+  [[ -n "${eff}" ]] || return 1
+  entries="$(ssh_allowusers_entries "${eff}")"
+  [[ -n "${entries}" ]] || return 1
+  while IFS= read -r tok; do
+    [[ -n "${tok}" ]] || continue
+    u="${tok%%@*}"
+    [[ -n "${u}" && "${u}" != "root" ]] || continue
+    user_is_nonroot "${u}" || continue
+    if [[ " ${seen} " != *" ${u} "* ]]; then
+      seen+=" ${u}"
+      uniq+=("${u}")
+    fi
+  done <<< "${entries}"
+  (( ${#uniq[@]} == 1 )) && [[ "${uniq[0]}" == "${target}" ]]
+}
+
+is_current_operator_user() {   # 综合检查 SUDO_USER / logname / who 判断是否为当前登录操作用户
+  local target="$1" ln="" wm="" who_all=""
+  [[ -n "${target}" ]] || return 1
+  if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" == "${target}" ]]; then
+    return 0
+  fi
+  ln="$(logname 2>/dev/null | tr -d '\r')" || true
+  if [[ -n "${ln}" && "${ln}" == "${target}" ]]; then
+    return 0
+  fi
+  wm="$(who -m 2>/dev/null | awk 'NR==1{print $1}' | tr -d '\r')" || true
+  if [[ -n "${wm}" && "${wm}" == "${target}" ]]; then
+    return 0
+  fi
+  who_all="$(who 2>/dev/null | awk '{print $1}' | tr -d '\r')" || true
+  if [[ -n "${who_all}" ]] && grep -Fxq -- "${target}" <<<"${who_all}"; then
+    return 0
+  fi
+  return 1
+}
+
 pw_state() {   # P / L / NP / 未知
   local s
   s="$(passwd -S "$1" 2>/dev/null | awk '{print $2}')" || true
@@ -372,22 +476,25 @@ sudo_state() {   # yes / no / unknown —— 用有效权限查询，不用文�
   fi
 }
 
-ak_path() {   # 管理员用户的 authorized_keys 路径；账号不存在或无主目录时输出空
-  local h
-  [[ -n "${ADMIN_USER}" ]] || { printf ''; return 0; }
-  user_exists "${ADMIN_USER}" || { printf ''; return 0; }
-  h="$(user_home "${ADMIN_USER}")" || true
+user_ak_path() {   # user_ak_path <用户>：authorized_keys 路径；账号不存在或无主目录时输出空
+  local u="$1" h
+  [[ -n "${u}" ]] || { printf ''; return 0; }
+  user_exists "${u}" || { printf ''; return 0; }
+  h="$(user_home "${u}")" || true
   [[ -n "${h}" && -d "${h}" ]] || { printf ''; return 0; }
   printf '%s/.ssh/authorized_keys' "${h}"
 }
 
-ak_count() {   # authorized_keys 中的有效公钥行数
+user_ak_count() {   # user_ak_count <用户>：authorized_keys 中的有效公钥行数
   local ak n
-  ak="$(ak_path)"
+  ak="$(user_ak_path "$1")"
   [[ -n "${ak}" && -f "${ak}" ]] || { printf '0'; return 0; }
   n="$(grep -cE '^(ssh|ecdsa)-' "${ak}" || true)"
   printf '%s' "${n:-0}"
 }
+
+ak_path()  { user_ak_path "${ADMIN_USER}"; }
+ak_count() { user_ak_count "${ADMIN_USER}"; }
 
 ak_write_lines() {   # 用 AK_LINES 原子替换 authorized_keys（保留属主与 700/600 权限）
   local u="${ADMIN_USER}" h gid ak tmp
@@ -708,6 +815,183 @@ sys_listen_ports() {
   command -v ss >/dev/null 2>&1 || { printf '不可用'; return 0; }
   out="$(LC_ALL=C ss -tulnp 2>/dev/null | tr -d '\r')" || true
   printf '%s' "${out:-不可用}"
+}
+
+# ============ 状态探测：只读排障（菜单 9） ============
+CRON_D_DIR="${CRON_D_DIR:-/etc/cron.d}"
+
+diag_failed_units() {
+  local out="" rc=0
+  if ! command -v systemctl >/dev/null 2>&1 || ! systemd_present; then
+    printf '不可用（未检测到运行中的 systemd）'
+    return 0
+  fi
+  out="$(LC_ALL=C systemctl --failed --no-pager 2>/dev/null)" || rc=$?
+  out="${out//$'\r'/}"
+  if (( rc != 0 )) && [[ -z "${out}" ]]; then
+    printf '不可用（systemctl --failed 查询失败）'
+    return 0
+  fi
+  if [[ -z "${out}" || "${out}" == *"0 loaded units listed"* ]]; then
+    printf '无失败单元'
+    return 0
+  fi
+  printf '%s' "${out}"
+}
+
+diag_key_services() {
+  local svc st en line lines="" sock_st
+  if ! command -v systemctl >/dev/null 2>&1 || ! systemd_present; then
+    printf '不可用（未检测到运行中的 systemd）'
+    return 0
+  fi
+  local -a svcs=(ssh ufw fail2ban unattended-upgrades cron)
+  sock_st="$(LC_ALL=C systemctl is-active ssh.socket 2>/dev/null)" || true
+  sock_st="${sock_st//$'\r'/}"
+  if [[ "${sock_st%%$'\n'*}" == "active" ]]; then
+    svcs=(ssh ssh.socket ufw fail2ban unattended-upgrades cron)
+  fi
+  for svc in "${svcs[@]}"; do
+    st="$(LC_ALL=C systemctl is-active "${svc}" 2>/dev/null)" || true
+    en="$(LC_ALL=C systemctl is-enabled "${svc}" 2>/dev/null)" || true
+    st="${st//$'\r'/}"; st="${st%%$'\n'*}"
+    en="${en//$'\r'/}"; en="${en%%$'\n'*}"
+    printf -v line '%-20s active=%-10s enabled=%s' "${svc}" "${st:-未知}" "${en:-未知}"
+    lines+="${line}"$'\n'
+  done
+  printf '%s' "${lines%$'\n'}"
+}
+
+diag_last_logins() {
+  local out="" lines=""
+  if ! command -v last >/dev/null 2>&1; then
+    printf '不可用（缺少 last 命令）'
+    return 0
+  fi
+  out="$(LC_ALL=C last -n 10 2>/dev/null)" || true
+  out="${out//$'\r'/}"
+  lines="$(grep -vE '^(wtmp begins|[[:space:]]*$)' <<<"${out}" || true)"
+  if [[ -z "${lines}" ]]; then
+    printf '无近期登录记录'
+    return 0
+  fi
+  printf '%s' "${lines}"
+}
+
+diag_lastb_failures() {
+  local out="" lines=""
+  if ! command -v lastb >/dev/null 2>&1; then
+    printf '不可用（缺少 lastb 命令）'
+    return 0
+  fi
+  out="$(LC_ALL=C lastb -n 10 2>/dev/null)" || true
+  out="${out//$'\r'/}"
+  lines="$(grep -vE '^(btmp begins|[[:space:]]*$)' <<<"${out}" || true)"
+  if [[ -z "${lines}" ]]; then
+    printf '无失败登录记录（或 /var/log/btmp 不可用）'
+    return 0
+  fi
+  printf '%s' "${lines}"
+}
+
+diag_ssh_auth_journal() {
+  local raw="" matched=""
+  if ! command -v journalctl >/dev/null 2>&1 || ! systemd_present; then
+    printf '不可用（未检测到运行中的 systemd 或 journalctl）'
+    return 0
+  fi
+  raw="$(LC_ALL=C journalctl -u ssh -u sshd -n 200 --no-pager 2>/dev/null)" || true
+  raw="${raw//$'\r'/}"
+  if [[ -z "${raw}" ]]; then
+    printf '无 SSH 服务日志记录'
+    return 0
+  fi
+  matched="$(grep -iE 'Failed password|Invalid user|Connection closed by authenticating user|Disconnected from authenticating user|maximum authentication attempts|authentication failure' <<<"${raw}" | tail -n 15 || true)"
+  if [[ -z "${matched}" ]]; then
+    printf '近期无 SSH 认证失败日志'
+    return 0
+  fi
+  printf '%s' "${matched}"
+}
+
+diag_du_top() {
+  local target="$1" raw="" sorted="" top=""
+  if ! command -v du >/dev/null 2>&1; then
+    printf '不可用（缺少 du 命令）'
+    return 0
+  fi
+  raw="$(LC_ALL=C du -x -h -d 1 "${target}" 2>/dev/null)" || true
+  raw="${raw//$'\r'/}"
+  if [[ -z "${raw}" ]]; then
+    printf '无统计结果（%s）' "${target}"
+    return 0
+  fi
+  sorted="$(LC_ALL=C sort -hr <<<"${raw}" 2>/dev/null)" || sorted="${raw}"
+  top="$(awk 'NR <= 20 { print }' <<<"${sorted}")" || true
+  printf '%s' "${top:-无统计结果}"
+}
+
+diag_timers() {
+  local out=""
+  if ! command -v systemctl >/dev/null 2>&1 || ! systemd_present; then
+    printf '不可用（未检测到运行中的 systemd）'
+    return 0
+  fi
+  out="$(LC_ALL=C systemctl list-timers --all --no-pager 2>/dev/null)" || true
+  out="${out//$'\r'/}"
+  if [[ -z "${out}" ]]; then
+    printf '无 systemd timer 记录'
+    return 0
+  fi
+  printf '%s' "${out}"
+}
+
+diag_user_crontab() {
+  local u="$1" out="" rc=0 active=""
+  if ! command -v crontab >/dev/null 2>&1; then
+    printf '不可用（缺少 crontab 命令）'
+    return 0
+  fi
+  out="$(LC_ALL=C crontab -u "${u}" -l 2>&1)" || rc=$?
+  out="${out//$'\r'/}"
+  if (( rc != 0 )); then
+    if [[ "${out}" == *"no crontab for"* ]]; then
+      printf '无 crontab 条目'
+    else
+      printf '不可用或无权限（%s）' "${out:-exit ${rc}}"
+    fi
+    return 0
+  fi
+  active="$(grep -vE '^[[:space:]]*(#|$)' <<<"${out}" || true)"
+  if [[ -z "${active}" ]]; then
+    printf '无有效任务条目（仅注释或空行）'
+    return 0
+  fi
+  printf '%s' "${active}"
+}
+
+diag_cron_d() {
+  local files="" f active out=""
+  if [[ ! -d "${CRON_D_DIR}" ]]; then
+    printf '目录不存在（%s）' "${CRON_D_DIR}"
+    return 0
+  fi
+  files="$(find "${CRON_D_DIR}" -maxdepth 1 -type f ! -name '.*' 2>/dev/null | LC_ALL=C sort)" || true
+  if [[ -z "${files}" ]]; then
+    printf '无定时任务文件'
+    return 0
+  fi
+  while IFS= read -r f; do
+    [[ -n "${f}" ]] || continue
+    active="$(grep -vE '^[[:space:]]*(#|$)' "${f}" 2>/dev/null || true)"
+    active="${active//$'\r'/}"
+    if [[ -n "${active}" ]]; then
+      out+="[$(basename "${f}")]"$'\n'"${active}"$'\n'
+    else
+      out+="[$(basename "${f}")] （无有效任务行）"$'\n'
+    fi
+  done <<< "${files}"
+  printf '%s' "${out%$'\n'}"
 }
 
 # ============ 交互原语（显示层） ============

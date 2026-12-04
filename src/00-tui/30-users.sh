@@ -1,6 +1,101 @@
 # ============ 模块 4：用户、密码、sudo 和密钥 ============
-user_do_password() {
-  local op out rc=0
+_user_pw_manual() {
+  local target="$1"
+  if ! passwd "${target}"; then
+    die_action "passwd 未完成（退出码非零）：密码未改动或强度不足被拒，见上方输出"
+    return 1
+  fi
+  if [[ "$(pw_state "${target}")" != "P" ]]; then
+    warn "passwd 已返回，但 passwd -S 仍显示非可用密码（$(pw_state "${target}")），请再执行一次 passwd ${target}"
+    return 1
+  fi
+  return 0
+}
+
+_user_pw_random() {
+  local target="$1" pw out rc=0
+  pw="$(gen_random_pw)"
+  if (( ${#pw} < 20 )); then
+    die_action "生成随机密码失败（长度 ${#pw}），未改动账户"
+    return 1
+  fi
+  printf '%s生成的密码（仅显示这一次，请立即保存到密码管理器）：%s%s%s\n' "${C_Y}" "${C_B}" "${pw}" "${C_0}"
+  # 捕获 chpasswd 的输出：失败原因在它的 stderr（常见：PAM 拒收弱密码、rootfs 只读、用户不存在）
+  out="$(printf '%s:%s\n' "${target}" "${pw}" | chpasswd 2>&1)" || rc=$?
+  unset pw
+  if (( rc != 0 )); then
+    die_action "设置密码失败（chpasswd 退出码 ${rc}）：${out:-无输出}"
+    return 1
+  fi
+  if [[ "$(pw_state "${target}")" != "P" ]]; then
+    die_action "chpasswd 返回 0，但 passwd -S 仍显示非可用密码；请手动执行 passwd ${target}"
+    return 1
+  fi
+  printf '%s密码已设置（passwd -S 已确认）%s\n' "${C_G}" "${C_0}"
+  return 0
+}
+
+_user_pw_lock() {
+  local target="$1" st out rc=0
+  st="$(pw_state "${target}")"
+  if [[ "${st}" == "L" ]]; then
+    log "用户 ${target} 密码已处于锁定状态（passwd -S = L）"
+    return 0
+  fi
+  if [[ "${target}" == "root" ]]; then
+    warn "锁定 root 密码后，将无法通过 root 密码登录或 su 密码验证（SSH 公钥配置不受影响）"
+  else
+    warn "锁定 ${target} 密码后，需要密码的 sudo 与密码登录将不可用（SSH 公钥登录不受影响）"
+  fi
+  if ! ask_yesno "确认执行 passwd -l ${target} 锁定密码？" n; then
+    log "已取消锁定密码"
+    return 0
+  fi
+  out="$(passwd -l "${target}" 2>&1)" || rc=$?
+  if (( rc != 0 )); then
+    die_action "锁定密码失败（passwd -l 退出码 ${rc}）：${out:-无输出}"
+    return 1
+  fi
+  st="$(pw_state "${target}")"
+  if [[ "${st}" != "L" ]]; then
+    die_action "passwd -l 返回 0，但 passwd -S 为 ${st}（预期 L）"
+    return 1
+  fi
+  log "已锁定 ${target} 密码（passwd -S 已确认为 L）"
+  return 0
+}
+
+_user_pw_unlock() {
+  local target="$1" st out rc=0
+  st="$(pw_state "${target}")"
+  if [[ "${st}" == "P" ]]; then
+    log "用户 ${target} 密码已处于可用状态（passwd -S = P），无需解锁"
+    return 0
+  fi
+  if [[ "${st}" == "NP" ]]; then
+    warn "用户 ${target} 当前为空密码状态（NP），请先使用手动输入或随机密码设置密码"
+    return 0
+  fi
+  if ! ask_yesno "确认执行 passwd -u ${target} 解锁密码？" n; then
+    log "已取消解锁密码"
+    return 0
+  fi
+  out="$(passwd -u "${target}" 2>&1)" || rc=$?
+  if (( rc != 0 )); then
+    die_action "解锁密码失败（passwd -u 退出码 ${rc}）：${out:-无输出}"
+    return 1
+  fi
+  st="$(pw_state "${target}")"
+  if [[ "${st}" == "L" ]]; then
+    die_action "passwd -u 返回 0，但 passwd -S 仍为 L"
+    return 1
+  fi
+  log "已解锁 ${target} 密码（当前 passwd -S = ${st}）"
+  return 0
+}
+
+user_do_password() {   # 标准初始化第 4 步直接调用：为 ADMIN_USER 设置密码
+  local op
   need_admin || return 1
   ui_item 1 "自己输入（转发 passwd）"
   ui_item 2 "生成随机密码（22 位，仅显示一次）"
@@ -9,36 +104,55 @@ user_do_password() {
   op="${UI_REPLY}"
   [[ "${op}" == "0" ]] && return 0
   if [[ "${op}" == "2" ]]; then
-    local pw
-    pw="$(gen_random_pw)"
-    if (( ${#pw} < 20 )); then
-      die_action "生成随机密码失败（长度 ${#pw}），未改动账户"
-      return 1
-    fi
-    printf '%s生成的密码（仅显示这一次，请立即保存到密码管理器）：%s%s%s\n' "${C_Y}" "${C_B}" "${pw}" "${C_0}"
-    # 捕获 chpasswd 的输出：失败原因在它的 stderr（常见：PAM 拒收弱密码、rootfs 只读、用户不存在）
-    out="$(printf '%s:%s\n' "${ADMIN_USER}" "${pw}" | chpasswd 2>&1)" || rc=$?
-    unset pw
-    if (( rc != 0 )); then
-      die_action "设置密码失败（chpasswd 退出码 ${rc}）：${out:-无输出}"
-      return 1
-    fi
-    if [[ "$(pw_state "${ADMIN_USER}")" != "P" ]]; then
-      die_action "chpasswd 返回 0，但 passwd -S 仍显示未设置密码；请手动执行 passwd ${ADMIN_USER}"
-      return 1
-    fi
-    printf '%s密码已设置（passwd -S 已确认）%s\n' "${C_G}" "${C_0}"
+    _user_pw_random "${ADMIN_USER}"
   else
-    if ! passwd "${ADMIN_USER}"; then
-      die_action "passwd 未完成（退出码非零）：密码未改动或强度不足被拒，见上方输出"
-      return 1
-    fi
-    if [[ "$(pw_state "${ADMIN_USER}")" != "P" ]]; then
-      warn "passwd 已返回，但 passwd -S 仍显示未设置密码，请再执行一次 passwd ${ADMIN_USER}"
-      return 1
-    fi
+    _user_pw_manual "${ADMIN_USER}"
   fi
-  return 0
+}
+
+user_do_password_menu() {   # 菜单 4 项 2：支持当前管理用户 / root，及设密 / 锁 / 解锁
+  local target="" op
+  printf '%s提示：Linux 仅在 /etc/shadow 保存密码单向哈希，无法反查明文密码。%s\n' "${C_D}" "${C_0}"
+  if [[ -n "${ADMIN_USER}" ]] && user_exists "${ADMIN_USER}" && user_is_nonroot "${ADMIN_USER}"; then
+    ui_item 1 "当前管理用户：${ADMIN_USER}（passwd -S = $(pw_state "${ADMIN_USER}")）"
+  else
+    ui_item 1 "先选择 / 新建普通用户"
+  fi
+  ui_item 2 "root（passwd -S = $(pw_state root)）"
+  ui_quit
+  ask_menu "选择操作对象" 2
+  case "${UI_REPLY}" in
+    0) return 0 ;;
+    1)
+      if [[ -n "${ADMIN_USER}" ]] && user_exists "${ADMIN_USER}" && user_is_nonroot "${ADMIN_USER}"; then
+        target="${ADMIN_USER}"
+      else
+        user_do_switch || return 0
+        if [[ -n "${ADMIN_USER}" ]] && user_exists "${ADMIN_USER}" && user_is_nonroot "${ADMIN_USER}"; then
+          target="${ADMIN_USER}"
+        else
+          return 0
+        fi
+      fi
+      ;;
+    2) target="root" ;;
+  esac
+  user_exists "${target}" || { die_action "用户 ${target} 不存在"; return 1; }
+  printf '当前目标：%s（passwd -S = %s）\n' "${target}" "$(pw_state "${target}")"
+  ui_item 1 "手动输入设置 / 修改密码（转发 passwd）"
+  ui_item 2 "生成 22 位随机密码（仅显示一次）"
+  ui_item 3 "锁定密码（passwd -l）"
+  ui_item 4 "解锁密码（passwd -u）"
+  ui_quit
+  ask_menu "选择密码操作" 4
+  op="${UI_REPLY}"
+  case "${op}" in
+    0) return 0 ;;
+    1) _user_pw_manual "${target}" ;;
+    2) _user_pw_random "${target}" ;;
+    3) _user_pw_lock "${target}" ;;
+    4) _user_pw_unlock "${target}" ;;
+  esac
 }
 
 gen_random_pw() {
@@ -56,7 +170,7 @@ user_do_sudo() {
   local u f st new
   need_admin || return 1
   u="${ADMIN_USER}"
-  f="/etc/sudoers.d/${u}"
+  f="${SUDOERS_D_DIR}/${u}"
   st="$(sudo_state "${u}")"
   case "${st}" in
     unknown) warn "无法查询 ${u} 的 sudo 有效权限（sudo -l 失败），拒绝切换"; return 1 ;;
@@ -68,7 +182,7 @@ user_do_sudo() {
   if [[ "${new}" == "yes" ]]; then
     backup_file "${f}" >/dev/null || true
     if ! printf '%s ALL=(ALL) NOPASSWD: ALL\n' "${u}" > "${f}"; then
-      die_action "写入 ${f} 失败（检查 /etc/sudoers.d 是否可写、磁盘是否只读）"
+      die_action "写入 ${f} 失败（检查 ${SUDOERS_D_DIR} 是否可写、磁盘是否只读）"
       return 1
     fi
     if ! { chmod 0440 "${f}" && chown root:root "${f}" && visudo -c >/dev/null 2>&1; }; then
@@ -87,7 +201,7 @@ user_do_sudo() {
       backup_file "${f}" >/dev/null || true
       rm -f "${f}"
       if ! visudo -c >/dev/null 2>&1; then
-        die_action "删除 ${f} 后 sudoers 校验失败，请立即检查 /etc/sudoers.d/"
+        die_action "删除 ${f} 后 sudoers 校验失败，请立即检查 ${SUDOERS_D_DIR}/"
         return 1
       fi
       log "已删除本项目管理的 ${f}"
@@ -104,6 +218,75 @@ user_do_sudo() {
     fi
   fi
   return 0
+}
+
+user_do_sudo_group() {
+  local u out rc=0
+  need_admin || return 1
+  u="${ADMIN_USER}"
+  user_is_nonroot "${u}" || { die_action "拒绝修改非普通用户 ${u} 的 sudo 组"; return 1; }
+  if user_in_sudo_group "${u}"; then
+    if is_sole_allowusers_nonroot "${u}"; then
+      die_action "硬拦截：${u} 是 sshd AllowUsers 中唯一的非 root 管理员，禁止移出 sudo 组（否则将失去特权管理能力）"
+      return 1
+    fi
+    if ! ask_yesno "当前 ${u} 在 sudo 组中，确认移出 sudo 组？" n; then
+      return 0
+    fi
+    if command -v gpasswd >/dev/null 2>&1; then
+      out="$(gpasswd -d "${u}" sudo 2>&1)" || rc=$?
+    elif command -v deluser >/dev/null 2>&1; then
+      out="$(deluser "${u}" sudo 2>&1)" || rc=$?
+    else
+      die_action "未找到 gpasswd 或 deluser 命令，无法移出 sudo 组"
+      return 1
+    fi
+    if (( rc != 0 )); then
+      die_action "将 ${u} 移出 sudo 组失败（退出码 ${rc}）：${out:-无输出}"
+      return 1
+    fi
+    if user_in_sudo_group "${u}"; then
+      die_action "移出命令返回 0，但复查 ${u} 仍在 sudo 组中"
+      return 1
+    fi
+    log "已将 ${u} 移出 sudo 组"
+    if [[ "$(sudo_state "${u}")" == "yes" ]]; then
+      warn "注意：${u} 当前仍存在有效的 NOPASSWD 免密规则（如 ${SUDOERS_D_DIR}/${u}）"
+    fi
+  else
+    if ! ask_yesno "当前 ${u} 不在 sudo 组中，确认加入 sudo 组？" y; then
+      return 0
+    fi
+    out="$(usermod -aG sudo "${u}" 2>&1)" || rc=$?
+    if (( rc != 0 )); then
+      die_action "将 ${u} 加入 sudo 组失败（退出码 ${rc}）：${out:-无输出}"
+      return 1
+    fi
+    if ! user_in_sudo_group "${u}"; then
+      die_action "usermod 返回 0，但复查 ${u} 仍不在 sudo 组中"
+      return 1
+    fi
+    log "已将 ${u} 加入 sudo 组"
+  fi
+  return 0
+}
+
+user_do_sudo_menu() {   # 菜单 4 项 3：sudo 组与 NOPASSWD 免密管理
+  local u grp_txt nopw_st
+  need_admin || return 1
+  u="${ADMIN_USER}"
+  if user_in_sudo_group "${u}"; then grp_txt="在 sudo 组"; else grp_txt="不在 sudo 组"; fi
+  nopw_st="$(sudo_state "${u}")"
+  printf '当前管理用户：%s（sudo 组：%s，NOPASSWD：%s）\n' "${u}" "${grp_txt}" "${nopw_st}"
+  ui_item 1 "加入 / 移出 sudo 组"
+  ui_item 2 "sudo 免密（NOPASSWD）开 / 关"
+  ui_quit
+  ask_menu "选择 sudo 操作" 2
+  case "${UI_REPLY}" in
+    0) return 0 ;;
+    1) user_do_sudo_group ;;
+    2) user_do_sudo ;;
+  esac
 }
 
 user_do_key_add() {
@@ -193,7 +376,7 @@ user_do_switch() {
   if user_exists "${u}"; then
     log "用户 ${u} 已存在，切换为管理目标"
   else
-    if ! ask_yesno "用户 ${u} 不存在，创建并加入 sudo 组？" y; then
+    if ! ask_yesno "用户 ${u} 不存在，确认创建普通用户？" y; then
       ADMIN_USER="${previous}"
       return 0
     fi
@@ -207,12 +390,16 @@ user_do_switch() {
       die_action "adduser 返回成功但 ${u} 仍不存在，未切换管理目标"
       return 1
     fi
-    if ! usermod -aG sudo "${u}"; then
-      ADMIN_USER="${previous}"
-      die_action "用户 ${u} 已创建，但加入 sudo 组失败；请手动 usermod -aG sudo ${u}"
-      return 1
+    if ask_yesno "将 ${u} 加入 sudo 组？" y; then
+      if ! usermod -aG sudo "${u}"; then
+        ADMIN_USER="${previous}"
+        die_action "用户 ${u} 已创建，但加入 sudo 组失败；请手动 usermod -aG sudo ${u}"
+        return 1
+      fi
+      log "已创建 ${u} 并加入 sudo 组"
+    else
+      log "已创建普通用户 ${u}（未加入 sudo 组）"
     fi
-    log "已创建 ${u} 并加入 sudo 组"
   fi
   ADMIN_USER="${u}"
   return 0
@@ -239,6 +426,264 @@ user_do_show_keys() {
   return 0
 }
 
+_pad_col() {
+  local s="$1" target_w="$2" pad
+  _disp_w "${s}"
+  pad=$(( target_w - DW ))
+  (( pad < 1 )) && pad=1
+  printf '%s%*s' "${s}" "${pad}" ''
+}
+
+_user_allowusers_col() {
+  local u="$1" eff="$2" matched
+  if [[ -z "${eff}" ]]; then
+    printf '未知'
+  elif ! ssh_allowusers_has_directive "${eff}"; then
+    printf '未限制'
+  else
+    matched="$(user_allowusers_matched_tokens "${u}" "${eff}")"
+    if [[ -n "${matched}" ]]; then
+      if [[ "${matched}" == "${u}" ]]; then
+        printf '允许'
+      else
+        printf '允许(%s)' "${matched}"
+      fi
+    else
+      printf '未列入'
+    fi
+  fi
+}
+
+_user_sess_count() {
+  local u="$1" who_out="$2" n
+  if ! command -v who >/dev/null 2>&1; then
+    printf '?'
+    return 0
+  fi
+  [[ -n "${who_out}" ]] || { printf '0'; return 0; }
+  n="$(awk -v u="${u}" '$1==u{c++} END{print c+0}' <<<"${who_out}")" || true
+  printf '%s' "${n:-0}"
+}
+
+_user_proc_count() {
+  local u="$1" out="" n
+  if command -v pgrep >/dev/null 2>&1; then
+    out="$(pgrep -u "${u}" 2>/dev/null | tr -d '\r')" || true
+    [[ -n "${out}" ]] || { printf '0'; return 0; }
+    n="$(grep -c '[^[:space:]]' <<<"${out}" || true)"
+    printf '%s' "${n:-0}"
+    return 0
+  fi
+  if command -v ps >/dev/null 2>&1; then
+    out="$(ps -u "${u}" -o pid= 2>/dev/null | tr -d '\r')" || true
+    [[ -n "${out}" ]] || { printf '0'; return 0; }
+    n="$(grep -c '[^[:space:]]' <<<"${out}" || true)"
+    printf '%s' "${n:-0}"
+    return 0
+  fi
+  printf '?'
+}
+
+user_do_overview() {   # 菜单 4 项 7：只读查看系统用户总览
+  local eff who_out u uid grp_s pw pw_s nopw_s keys_s au_s sess_n proc_n act_s
+  local -a users=() humans=()
+  eff="$(ssh_eff)"
+  if command -v who >/dev/null 2>&1; then
+    who_out="$(who 2>/dev/null | tr -d '\r')" || true
+  else
+    who_out=""
+  fi
+  if user_exists root; then
+    users+=("root")
+  fi
+  mapfile -t humans < <(human_users | LC_ALL=C sort)
+  for u in "${humans[@]}"; do
+    [[ -n "${u}" && "${u}" != "root" ]] && users+=("${u}")
+  done
+  printf '%s── 系统用户总览（只读） ──%s\n' "${C_B}" "${C_0}"
+  if (( ${#users[@]} == 0 )); then
+    log "未发现 root 或可登录普通用户"
+    return 0
+  fi
+  printf '  %s%s%s%s%s%s%s%s\n' \
+    "$(_pad_col "用户名" 14)" \
+    "$(_pad_col "UID" 7)" \
+    "$(_pad_col "sudo组" 8)" \
+    "$(_pad_col "密码" 10)" \
+    "$(_pad_col "免密" 6)" \
+    "$(_pad_col "公钥" 7)" \
+    "$(_pad_col "AllowUsers" 16)" \
+    "会话/进程"
+  for u in "${users[@]}"; do
+    uid="$(id -u "${u}" 2>/dev/null || printf '?')"
+    if [[ "${uid}" == "0" ]]; then
+      grp_s="UID0"
+      nopw_s="UID0"
+    else
+      if user_in_sudo_group "${u}"; then grp_s="是"; else grp_s="否"; fi
+      case "$(sudo_state "${u}")" in
+        yes) nopw_s="开" ;;
+        no)  nopw_s="关" ;;
+        *)   nopw_s="未知" ;;
+      esac
+    fi
+    pw="$(pw_state "${u}")"
+    case "${pw}" in
+      P)  pw_s="已设(P)" ;;
+      L)  pw_s="锁定(L)" ;;
+      NP) pw_s="空(NP)" ;;
+      *)  pw_s="${pw}" ;;
+    esac
+    keys_s="$(user_ak_count "${u}")把"
+    au_s="$(_user_allowusers_col "${u}" "${eff}")"
+    sess_n="$(_user_sess_count "${u}" "${who_out}")"
+    proc_n="$(_user_proc_count "${u}")"
+    act_s="${sess_n}会话/${proc_n}进程"
+    printf '  %s%s%s%s%s%s%s%s\n' \
+      "$(_pad_col "${u}" 14)" \
+      "$(_pad_col "${uid}" 7)" \
+      "$(_pad_col "${grp_s}" 8)" \
+      "$(_pad_col "${pw_s}" 10)" \
+      "$(_pad_col "${nopw_s}" 6)" \
+      "$(_pad_col "${keys_s}" 7)" \
+      "$(_pad_col "${au_s}" 16)" \
+      "${act_s}"
+  done
+  printf '\n  %s注：Linux 仅在 /etc/shadow 保存密码单向哈希，无法反查明文密码（P=已设密码，L=已锁定，NP=空密码）。%s\n' "${C_D}" "${C_0}"
+  return 0
+}
+
+user_do_delete() {   # 菜单 4 项 8：高危删除普通用户（含三道 fail-closed 硬拦截）
+  local target uid eff pids proc_detail confirm_u="" rm_home=0 in_allowusers=0 sudoers_f del_out="" del_rc=0
+  local -a cands=()
+  mapfile -t cands < <(human_users | LC_ALL=C sort)
+  if (( ${#cands[@]} == 0 )); then
+    log "当前无可删除的可登录普通用户（已排除 root 与 UID < 1000 系统账号）"
+    return 0
+  fi
+  printf '%s可删除的普通用户（已排除 root 与 UID < 1000 系统账号）：%s\n' "${C_B}" "${C_0}"
+  local i=1 c
+  for c in "${cands[@]}"; do
+    printf '  %d) %s (UID %s)\n' "${i}" "${c}" "$(id -u "${c}" 2>/dev/null || printf '?')"
+    i=$((i + 1))
+  done
+  ui_quit
+  ask_menu "选择要删除的普通用户" "${#cands[@]}" "取消"
+  [[ "${UI_REPLY}" == "0" ]] && return 0
+  target="${cands[UI_REPLY - 1]}"
+
+  user_exists "${target}" || { die_action "用户 ${target} 不存在"; return 1; }
+  uid="$(id -u "${target}" 2>/dev/null || true)"
+  if [[ ! "${uid}" =~ ^[0-9]+$ ]] || (( uid < 1000 || uid >= 60000 )) || [[ "${target}" == "root" ]]; then
+    die_action "硬拦截：仅允许删除 UID 1000-59999 的普通用户（拒绝操作 ${target}）"
+    return 1
+  fi
+
+  # 硬拦截 1：禁止删除当前登录操作用户
+  if is_current_operator_user "${target}"; then
+    die_action "硬拦截：禁止删除当前登录操作用户 ${target}（SUDO_USER / logname / who 命中）"
+    return 1
+  fi
+
+  # 硬拦截 2：禁止删除 AllowUsers 中唯一的非 root 用户
+  eff="$(ssh_eff)"
+  if is_sole_allowusers_nonroot "${target}" "${eff}"; then
+    die_action "硬拦截：${target} 是 sshd AllowUsers 中唯一的非 root 用户，禁止删除（请先添加并验证其他管理员）"
+    return 1
+  fi
+
+  # 硬拦截 3：sshd -T 失败且全机仅剩这 1 个可登录普通用户
+  if [[ -z "${eff}" ]] && (( ${#cands[@]} <= 1 )); then
+    die_action "硬拦截：sshd -T 读取失败且全机仅剩 ${target} 1 个可登录普通用户，拒绝删除（防锁死）"
+    return 1
+  fi
+
+  # 检查活跃进程
+  if command -v pgrep >/dev/null 2>&1; then
+    pids="$(pgrep -u "${target}" 2>/dev/null | tr -d '\r')" || true
+    if [[ -n "${pids}" ]]; then
+      warn "检测到用户 ${target} 当前存在活跃进程："
+      proc_detail="$(ps -u "${target}" -o pid=,comm=,args= 2>/dev/null | tr -d '\r')" || true
+      if [[ -n "${proc_detail}" ]]; then
+        printf '%s\n' "${proc_detail}"
+      else
+        printf '%s\n' "${pids}"
+      fi
+      if ! ask_yesno "该用户仍有活跃进程，确认继续删除 ${target}？" n; then
+        log "已取消删除 ${target}"
+        return 0
+      fi
+    fi
+  fi
+
+  read -rp "高危操作：输入目标用户名 ${target} 全拼以确认删除（回车=取消）: " confirm_u || die "输入中断"
+  if [[ "${confirm_u}" != "${target}" ]]; then
+    log "用户名不匹配，已取消删除 ${target}"
+    return 0
+  fi
+
+  if ask_yesno "同时删除 ${target} 的主目录（默认保留）？" n; then
+    rm_home=1
+  fi
+
+  if user_in_allowusers "${target}" "${eff}"; then
+    in_allowusers=1
+  fi
+
+  sudoers_f="${SUDOERS_D_DIR}/${target}"
+  if [[ -f "${sudoers_f}" ]]; then
+    backup_file "${sudoers_f}" >/dev/null || { die_action "备份 ${sudoers_f} 失败，已中止删除"; return 1; }
+    if ! rm -f -- "${sudoers_f}"; then
+      die_action "删除 ${sudoers_f} 失败，已中止删除用户"
+      return 1
+    fi
+    if ! visudo -c >/dev/null 2>&1; then
+      die_action "删除 ${sudoers_f} 后 visudo -c 校验失败，已中止删除用户；备份位于 ${BK_ROOT}/"
+      return 1
+    fi
+    log "已备份并清理 ${sudoers_f}（visudo -c 通过）"
+  fi
+
+  if command -v deluser >/dev/null 2>&1; then
+    if (( rm_home )); then
+      del_out="$(deluser --remove-home "${target}" 2>&1)" || del_rc=$?
+    else
+      del_out="$(deluser "${target}" 2>&1)" || del_rc=$?
+    fi
+  elif command -v userdel >/dev/null 2>&1; then
+    if (( rm_home )); then
+      del_out="$(userdel -r "${target}" 2>&1)" || del_rc=$?
+    else
+      del_out="$(userdel "${target}" 2>&1)" || del_rc=$?
+    fi
+  else
+    die_action "未找到 deluser 或 userdel 命令，无法删除用户"
+    return 1
+  fi
+  if (( del_rc != 0 )); then
+    die_action "删除用户 ${target} 失败（退出码 ${del_rc}）：${del_out:-无输出}"
+    return 1
+  fi
+  if user_exists "${target}"; then
+    die_action "删除命令返回 0，但用户 ${target} 仍存在"
+    return 1
+  fi
+  if (( rm_home )); then
+    log "已删除用户 ${target} 及其主目录"
+  else
+    log "已删除用户 ${target}（主目录已保留）"
+  fi
+
+  if [[ "${ADMIN_USER}" == "${target}" ]]; then
+    ADMIN_USER=""
+    auto_detect_admin
+  fi
+  if (( in_allowusers )); then
+    warn "提示：${target} 仍在 sshd AllowUsers 白名单中（本菜单不自动修改 sshd 配置）；请前往主菜单 5 重新应用 SSH 加固以清理白名单。"
+  fi
+  return 0
+}
+
 ensure_user_target() {
   if [[ -n "${ADMIN_USER}" ]] && user_exists "${ADMIN_USER}" && user_is_nonroot "${ADMIN_USER}"; then
     return 0
@@ -254,15 +699,16 @@ user_run_with_admin() {
 }
 
 user_menu() {
-  local pw sudo_st keys
+  local pw sudo_st keys eff matched
   auto_detect_admin
   while :; do
     if [[ -n "${ADMIN_USER}" ]] && user_exists "${ADMIN_USER}"; then
       pw="$(pw_state "${ADMIN_USER}")"
       sudo_st="$(sudo_state "${ADMIN_USER}")"
       keys="$(ak_count)"
+      eff="$(ssh_eff)"
     else
-      pw=""; sudo_st=""; keys=""
+      pw=""; sudo_st=""; keys=""; eff=""
     fi
     scr_clear
     ui_rule
@@ -276,12 +722,20 @@ user_menu() {
     ui_sep
     if [[ -z "${ADMIN_USER}" ]] || ! user_exists "${ADMIN_USER}"; then
       ui_kv "登录密码" "$(ui_no '—（先选 1 指定或执行操作时选择）')"
+      ui_kv "sudo 组" "$(ui_no '—（先选 1 指定或执行操作时选择）')"
       ui_kv "sudo 免密" "$(ui_no '—（先选 1 指定或执行操作时选择）')"
       ui_kv "公钥" "$(ui_no '—（先选 1 指定或执行操作时选择）')"
+      ui_kv "AllowUsers" "$(ui_no '—（先选 1 指定或执行操作时选择）')"
     else
       if [[ "${pw}" == "P" ]]; then ui_kv "登录密码" "$(ui_yes '已设置 ✓')"
-      elif [[ "${pw}" == "L" || "${pw}" == "NP" ]]; then ui_kv "登录密码" "$(ui_no '未设置 ⚠')"
+      elif [[ "${pw}" == "L" ]]; then ui_kv "登录密码" "$(ui_no '已锁定（L）')"
+      elif [[ "${pw}" == "NP" ]]; then ui_kv "登录密码" "$(ui_no '未设置（NP）⚠')"
       else ui_kv "登录密码" "${pw}"; fi
+      if user_in_sudo_group "${ADMIN_USER}"; then
+        ui_kv "sudo 组" "$(ui_yes '在 sudo 组 ✓')"
+      else
+        ui_kv "sudo 组" "$(ui_no '不在 sudo 组')"
+      fi
       case "${sudo_st}" in
         yes)     ui_kv "sudo 免密" "$(ui_yes '开（NOPASSWD 生效）')" ;;
         no)      ui_kv "sudo 免密" "关（需密码）" ;;
@@ -289,25 +743,41 @@ user_menu() {
       esac
       if [[ "${keys}" -gt 0 ]]; then ui_kv "公钥" "${keys} 把"
       else ui_kv "公钥" "$(ui_no '0 把 ⚠')"; fi
+      if [[ -z "${eff}" ]]; then
+        ui_kv "AllowUsers" "$(ui_no '未知（sshd -T 失败）')"
+      elif ! ssh_allowusers_has_directive "${eff}"; then
+        ui_kv "AllowUsers" "未限制（未配置 AllowUsers）"
+      else
+        matched="$(user_allowusers_matched_tokens "${ADMIN_USER}" "${eff}")"
+        if [[ -n "${matched}" ]]; then
+          ui_kv "AllowUsers" "$(ui_yes "命中 ✓（${matched}）")"
+        else
+          ui_kv "AllowUsers" "$(ui_no '未命中 ⚠（不在白名单）')"
+        fi
+      fi
     fi
     ui_sep
-    ui_item 1 "切换 / 新建管理员用户"
-    ui_item 2 "设置或修改登录密码"
-    ui_item 3 "sudo 免密 开 / 关"
+    ui_item 1 "切换 / 新建用户"
+    ui_item 2 "设置或修改密码（含 root / 锁定）"
+    ui_item 3 "sudo 权限与免密管理"
     ui_item 4 "追加公钥"
     ui_item 5 "删除公钥（按行）"
     ui_item 6 "查看 authorized_keys"
+    ui_item 7 "查看系统用户总览（只读）"
+    ui_item 8 "删除普通用户（高危）"
     ui_quit
     ui_sep
-    ask_menu "选择操作" 6
+    ask_menu "选择操作" 8
     case "${UI_REPLY}" in
       0) return 0 ;;
       1) act user_do_switch ;;
-      2) act user_run_with_admin user_do_password ;;
-      3) act user_run_with_admin user_do_sudo ;;
+      2) act user_do_password_menu ;;
+      3) act user_run_with_admin user_do_sudo_menu ;;
       4) act user_run_with_admin user_do_key_add ;;
       5) act user_run_with_admin user_do_key_del ;;
       6) act user_run_with_admin user_do_show_keys ;;
+      7) act user_do_overview ;;
+      8) act user_do_delete ;;
     esac
     page_wait "按回车返回用户菜单…"
   done

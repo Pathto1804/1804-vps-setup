@@ -21,7 +21,7 @@
 | `6` | fail2ban |
 | `7` | Swap |
 | `8` | 网络与 BBR |
-| `9` | 终检与报告 |
+| `9` | 终检与报告 / 排障 |
 | `q` | 退出 |
 
 ---
@@ -73,20 +73,20 @@
 
 管理员选择器只接受已存在的非 root 可登录用户，或固定的创建新用户入口。可登录普通用户来源为 UID 1000–59999 且 shell 非 nologin/false；显示时按字典序排列。
 
-进入菜单 `4` 和选择菜单 `4 → 1` 时，`0` 永远表示创建新用户，已有用户从 `1` 开始编号。选择 `0` 后再输入用户名，脚本先确认，再执行 `adduser`、复查 `user_exists` 并加入 sudo 组；不接受直接输入任意用户名作为选择。这个选择只存在于本次进程。
-
-标准初始化第 4 步复用同一选择器。若有效 `AllowUsers` 只列 root，新账号在当前策略下不能登录：流程会停止且不会改 SSH 配置，操作者须手动允许新用户并验证后重跑。
+进入菜单 `4` 时，顶部状态区实时展示当前目标用户的登录密码、`sudo` 组归属（`id -nG`）、`sudo` 免密（`sudo -l -U`）、公钥数与 SSH `AllowUsers` 命中状态（`sshd -T`）。进入菜单 `4` 项 `1` 和标准初始化第 4 步时，`0` 永远表示创建新用户，已有用户从 `1` 开始编号；选择 `0` 后输入用户名并确认，再执行 `adduser`、复查 `user_exists`。菜单 `4` 项 `1` 新建时询问是否加入 `sudo` 组（默认 `y`）；**标准初始化第 4 步仍强制加入 `sudo` 组**，且有效 `AllowUsers` 只列 root 时流程停止，不自动改 SSH 配置。菜单 `4` 本身绝不自动改写 `sshd` 配置，也不管理 `UID < 1000` 系统账号（仅项 `2` 与项 `7` 涉及 `root`）。
 
 > 历史缺陷：早期版本用 `v_user` 格式校验就接受用户名，导致“幽灵账号”——此后 `chpasswd`、`sudo -l`、`authorized_keys` 全部对着不存在的账号执行，`chpasswd` 报 PAM `Authentication token manipulation error`。
 
 | 项 | 行为 | 写什么 |
 |---|---|---|
-| `1` 切换 / 新建管理员 | 列出排序后的用户；`0` 创建新用户；选择已有用户直接切换；创建时 `adduser` + 复查 `user_exists` + `usermod -aG sudo`，任一步失败则 `die_action` 且恢复原管理目标 | 系统账户 |
-| `2` 设置或修改密码 | 转发 `passwd`，或生成 22 位随机密码（只显示一次，`unset` 后不留存）；两条路径写完后都复查 `passwd -S` 为 `P`，失败时原文回显 `chpasswd`/`passwd` 的 stderr | 系统密码 |
-| `3` sudo 免密 开/关 | 用 `sudo -l -U` 的有效权限判断当前状态；`unknown` 直接拒绝切换。开启写 `/etc/sudoers.d/<用户>` 并 `visudo -c`，失败即删文件。关闭**只删本项目管理的那个文件**，删后重查；若仍 NOPASSWD 则明确报告"其他规则仍放行" | `/etc/sudoers.d/<用户>` |
+| `1` 切换 / 新建用户 | 复用 `select_admin_user --allow-new`；已有用户直接切换；新建时 `adduser` + 复查 `user_exists`，随后询问是否加入 `sudo` 组（默认 `y`），失败则 `die_action` 并恢复原目标 | 系统账户 / `sudo` 组 |
+| `2` 设置或修改密码（含 root / 锁定） | 提示 `/etc/shadow` 仅存单向哈希、无法反查明文；可选目标为当前管理用户或 `root`；支持手动 `passwd`、22 位随机密码（仅显示一次，`unset` 不留存）、`passwd -l` 锁定与 `passwd -u` 解锁，写后均复查 `passwd -S`（标准初始化第 4 步仍沿用直接对 `ADMIN_USER` 设密的 `user_do_password`） | 系统密码（`/etc/shadow`） |
+| `3` sudo 权限与免密管理 | 子菜单支持两项：① 加入 / 移出 `sudo` 组（**硬拦截**：禁止将 `AllowUsers` 中唯一的非 root 管理员移出 `sudo` 组）；② `NOPASSWD` 免密开关（用 `sudo -l -U` 判断有效权限，`unknown` 拒绝；开启写 `/etc/sudoers.d/<用户>` 并 `visudo -c`，失败即删；关闭只删本项目管理的文件并重查） | `sudo` 组 / `/etc/sudoers.d/<用户>` |
 | `4` 追加公钥 | 逐行粘贴，空行结束；逐行过 `v_pubkey`，非法行跳过；读现有文件后追加 | `authorized_keys` |
 | `5` 删除公钥 | 按行号删除用户选中的**原始行**，其余行原样保留 | `authorized_keys` |
 | `6` 查看 authorized_keys | 只读 | — |
+| `7` 查看系统用户总览（只读） | 列出 `root` 与全部可登录普通用户（UID 1000–59999，shell 非 nologin/false）的用户名、UID、`sudo` 组、密码状态（`passwd -S`）、`sudo` 免密、公钥数、`SSH AllowUsers` 标记、在线会话/进程；底部注明 `/etc/shadow` 不可反查明文 | — |
+| `8` 删除普通用户（高危） | 仅列可登录普通用户（禁选 `root` 与 UID < 1000）。**三道 fail-closed 硬拦截**：① 禁止删除当前登录操作用户（综合检查 `SUDO_USER` / `logname` / `who`）；② 禁止删除 `AllowUsers` 中唯一的非 root 用户；③ `sshd -T` 失败且全机仅剩该 1 个可登录普通用户时拒绝删除。随后检查 `pgrep -u` 活跃进程（有则列出并二次确认）、要求手动输入用户名全拼确认、询问是否删主目录（默认 `n` 保留）。删除前先 `backup_file` 并删除 `/etc/sudoers.d/<用户>`（删后 `visudo -c`），再执行 `deluser`（缺时退化 `userdel`）；若删的是 `ADMIN_USER` 则清空并重跑 `auto_detect_admin`，若目标在 `AllowUsers` 中则提示去菜单 `5` 重跑加固清理白名单 | `/etc/sudoers.d/<用户>` / 系统账户 |
 
 **authorized_keys 写法**：先 `backup_file`，再 `install -m 600` 建 `<file>.tmp.$$` → 写入 → `mv -f` 原子替换 → 恢复属主与 700/600。异常退出由 EXIT trap 清理临时文件。**不重建为"缓存里的密钥列表"**。
 
@@ -159,12 +159,16 @@
 
 ---
 
-## `9` 终检与报告
+## `9` 终检与报告 / 排障
 
-只读。子菜单提供三项：
+只读，严禁外连公网 API；所有探针在命令缺失、非 systemd 环境或无记录时均优雅降级并返回 0。子菜单提供七项：
 - `1` 运行终检并生成报告（只读检查）；
 - `2` 查看当前 `/root/vps-init-report.md`；
-- `3` 本机硬件、流量与监听端口概览（只读）：纯本地采集主机名、发行版（`/etc/os-release`）、内核/架构（`uname`）、CPU 型号与核数（`/proc/cpuinfo` / `nproc`）、负载（`/proc/loadavg`）、运行时长（`/proc/uptime`）、内存与 Swap（`free -m`）、挂载点使用率（`df -h`）、网卡地址（`ip -br addr`）、网卡累计收发流量（`/proc/net/dev`）与监听端口进程（`ss -tulnp`）；缺工具或文件时优雅降级显示"不可用"并返回 0，严禁外连公网 API。
+- `3` 本机硬件、流量与监听端口概览（只读）：纯本地采集主机名、发行版（`/etc/os-release`）、内核/架构（`uname`）、CPU 型号与核数（`/proc/cpuinfo` / `nproc`）、负载（`/proc/loadavg`）、运行时长（`/proc/uptime`）、内存与 Swap（`free -m`）、挂载点使用率（`df -h`）、网卡地址（`ip -br addr`）、网卡累计收发流量（`/proc/net/dev`）与监听端口进程（`ss -tulnp`）；缺工具或文件时降级显示“不可用”；
+- `4` 服务异常与登录审计排障（只读）：展示 `systemctl --failed --no-pager` 失败单元、关键服务（`ssh`、如启用则含 `ssh.socket`、`ufw`、`fail2ban`、`unattended-upgrades`、`cron`）的 `is-active`/`is-enabled` 状态、`last -n 10` 近期登录、`lastb -n 10` 失败登录以及 `journalctl -u ssh -u sshd -n 200 --no-pager` 中的认证失败摘要；
+- `5` 按服务名查看近期日志（只读）：`v_unit_name` 校验服务单元名（空回车取消），调用 `journalctl -u <unit> -n 50 --no-pager` 输出最近 50 行；
+- `6` 磁盘大目录定位（只读）：`v_scan_path` 校验绝对目录路径（默认 `/`），优先调用 `BASE` 预装的 `ncdu -r -x <path>` 只读交互扫描；缺 `ncdu` 或退出异常时降级运行 `du -x -h -d 1 <path> | sort -hr` 取 Top 20；
+- `7` 定时任务总览（只读）：展示 `systemctl list-timers --all --no-pager`、root 与当前管理员（由 `auto_detect_admin` 探测且非 root）的 `crontab -u <user> -l` 有效任务行，以及 `/etc/cron.d/` 下非隐藏文件的有效任务概览。
 
 **红灯**：`passwordauthentication` / `permitrootlogin` 不为 `no`；sshd 端口不可读；ufw 未安装/未启用/未放行当前 SSH 端口；fail2ban 未安装/未运行/jail 端口未写或与 sshd 不一致；`20auto-upgrades` 未启用；needrestart 未安装。
 

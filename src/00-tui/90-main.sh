@@ -41,7 +41,7 @@ draw_main_menu() {
   ui_item 6 "fail2ban"
   ui_item 7 "Swap"
   ui_item 8 "网络与 BBR"
-  ui_item 9 "终检与报告"
+  ui_item 9 "终检与报告 / 排障"
   printf '  %sq%s) 退出\n' "${C_R}" "${C_0}"
   ui_sep
 }

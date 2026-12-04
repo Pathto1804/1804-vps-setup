@@ -32,7 +32,7 @@ graph TD
   M -->|6| J[fail2ban]
   M -->|7| S[Swap 子 shell]
   M -->|8| R[网络与 BBR]
-  M -->|9| V[终检与报告]
+  M -->|9| V[终检与报告 / 排障]
   TZ --> NAT
   SI --> NAT[(系统原生状态)]
   B --> NAT
@@ -55,13 +55,15 @@ graph TD
 | ufw 状态与规则 | `ufw status numbered` / `ufw status verbose`；未启用时 `ufw show added` |
 | 管理员用户 | sshd 有效 `AllowUsers` 中唯一且存在的用户；否则 `getent passwd` 列候选 |
 | 公钥 | `~/.ssh/authorized_keys`（逐行读取与改写） |
-| 密码状态 | `passwd -S <用户>` |
-| sudo 免密 | `LC_ALL=C sudo -l -U <用户>` 的有效权限，不靠文件存在性推断 |
+| 密码状态 | `passwd -S <用户>`（含 `P`/`L`/`NP`；`/etc/shadow` 不可反查明文） |
+| sudo 组与免密 | `id -nG <用户>`（`sudo` 组归属）+ `LC_ALL=C sudo -l -U <用户>`（有效 NOPASSWD，不靠文件存在性推断） |
+| 系统用户总览与在线会话（菜单 4 项 7/8） | `getent passwd`、`id`、`sshd -T`（`AllowUsers`）、`who`、`logname`、`SUDO_USER`、`pgrep -u` / `ps -u` |
 | fail2ban | `systemctl is-active fail2ban` + `fail2ban-client status sshd` + `/etc/fail2ban/jail.local` |
 | Swap | `/proc/swaps`、`/etc/fstab`、`sysctl vm.swappiness` |
 | BBR | `sysctl net.ipv4.tcp_congestion_control`、`net.core.default_qdisc` |
 | 出站优先级 | `/etc/gai.conf`（是否存在未注释 `precedence ::ffff:0:0/96 100`） |
 | 本机只读概览（菜单 9 项 3） | `/etc/os-release`、`/proc/{cpuinfo,loadavg,uptime,net/dev}`、`free`、`df`、`ip`、`ss`（缺失降级显示“不可用”，不外连） |
+| 服务与登录审计、日志、磁盘与定时任务排障（菜单 9 项 4–7） | `systemctl --failed` / `is-active` / `is-enabled` / `list-timers --all`、`last`、`lastb`、`journalctl`、`ncdu` / `du`、`crontab -u <user> -l`、`/etc/cron.d/`（缺失或无记录降级返回 0，不外连） |
 | 时区 | `timedatectl show -p Timezone --value`；有效值来自 `timedatectl list-timezones` |
 | 自动更新 | `/etc/apt/apt.conf.d/20auto-upgrades` + `apt-daily*.timer` |
 | 已装包 | `dpkg-query -W -f='${Status}'` |
@@ -81,7 +83,7 @@ graph TD
 | `/etc/sysctl.d/99-bbr.conf` | 无（菜单 8 项 1/2 只读，文件由用户按外部说明自建） | 与 `sysctl` 当前值一起显示；缺失不影响终检，只按 `tcp_congestion_control` 判黄 |
 | `/etc/gai.conf` | 菜单 8 项 3（存在时先 `backup_file` 备份，临时文件原子替换） | 恢复 glibc 默认（IPv6 优先） |
 | `/etc/sysctl.d/99-swappiness.conf`、`/etc/fstab` | 菜单 7（Swap） | swap 持久化丢失 |
-| `/etc/sudoers.d/<用户>` | 菜单 4 | sudo 免密关闭 |
+| `/etc/sudoers.d/<用户>` | 菜单 4（开启写文件 + `visudo -c`；关闭或删户前 `backup_file` 并删除后 `visudo -c`） | sudo 免密关闭 |
 | `~/.ssh/authorized_keys` | 菜单 4 | 公钥丢失 |
 | `/etc/localtime` | 菜单 3（先备份到 `/root/vps-init-backups/<时间戳>/`） | 可从备份人工恢复原时区 |
 
@@ -94,6 +96,8 @@ graph TD
 | 位置 | 前置断言 | 违反时 |
 |---|---|---|
 | 进程启动 | root + TTY + Debian/Ubuntu | `die`，退出码 1 |
+| 菜单 4 移出 sudo 组 | 目标用户不得是 `AllowUsers` 中唯一的非 root 管理员 | 硬拦截拒绝移出 |
+| 菜单 4 删除普通用户 | 仅限 UID 1000–59999；非当前操作用户（`SUDO_USER`/`logname`/`who`）；非 `AllowUsers` 唯一非 root；`sshd -T` 失败时全机可登录普通用户 > 1 | 三道 fail-closed 硬拦截拒绝删除 |
 | 菜单 5 加固 | `sshd_config` 已启用 `Include` drop-in；`ADMIN_USER` 存在且 UID 非 0 | 拒绝写 `AllowUsers` |
 | 菜单 5 加固 | ufw active + 目标端口已放行 + 迁移期旧端口仍放行 | 拒绝改 sshd |
 | 菜单 5 / 标准初始化第 5 步 | 启用 ufw 前必须能在规则里看到目标端口 | 拒绝 enable |

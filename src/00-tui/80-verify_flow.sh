@@ -171,12 +171,108 @@ run_sysinfo() {
   return 0
 }
 
+run_service_audit() {
+  printf '%s── 服务异常与登录审计排障（只读） ──%s\n' "${C_B}" "${C_0}"
+
+  printf '\n%s[失败的 systemd 单元（systemctl --failed）]%s\n' "${C_D}" "${C_0}"
+  _print_indented_block "$(diag_failed_units)"
+
+  printf '\n%s[关键服务状态]%s\n' "${C_D}" "${C_0}"
+  _print_indented_block "$(diag_key_services)"
+
+  printf '\n%s[近期登录记录（last -n 10）]%s\n' "${C_D}" "${C_0}"
+  _print_indented_block "$(diag_last_logins)"
+
+  printf '\n%s[近期失败登录（lastb -n 10）]%s\n' "${C_D}" "${C_0}"
+  _print_indented_block "$(diag_lastb_failures)"
+
+  printf '\n%s[近期 SSH 认证失败日志（journalctl）]%s\n' "${C_D}" "${C_0}"
+  _print_indented_block "$(diag_ssh_auth_journal)"
+
+  printf '\n  %s提示：如需查看指定服务完整近期日志，可返回选「5) 按服务名查看近期日志」。%s\n' "${C_D}" "${C_0}"
+  return 0
+}
+
+run_unit_journal() {
+  local unit out="" rc=0
+  printf '%s── 按服务名查看近期日志（journalctl，只读） ──%s\n' "${C_B}" "${C_0}"
+  if ! command -v journalctl >/dev/null 2>&1 || ! systemd_present; then
+    warn "未检测到运行中的 systemd 或 journalctl，无法查看服务日志"
+    return 0
+  fi
+  printf '  常见服务：ssh、ufw、fail2ban、unattended-upgrades、cron\n'
+  unit="$(ask_input_opt "输入服务单元名（如 ssh、fail2ban、nginx）" v_unit_name "取消")" \
+    || { die_action "输入中断"; return 1; }
+  if [[ -z "${unit}" ]]; then
+    log "已取消查看日志"
+    return 0
+  fi
+  printf '\n%s[journalctl -u %s -n 50 --no-pager]%s\n' "${C_D}" "${unit}" "${C_0}"
+  out="$(LC_ALL=C journalctl -u "${unit}" -n 50 --no-pager 2>&1)" || rc=$?
+  out="${out//$'\r'/}"
+  if (( rc != 0 )); then
+    warn "journalctl 查询 ${unit} 返回异常（exit ${rc}）"
+    [[ -n "${out}" ]] && _print_indented_block "${out}"
+    return 0
+  fi
+  if [[ -z "${out}" ]]; then
+    printf '  无日志记录（%s）\n' "${unit}"
+  else
+    _print_indented_block "${out}"
+  fi
+  return 0
+}
+
+run_disk_scan() {
+  local target rc=0
+  printf '%s── 磁盘大目录定位（ncdu / du，只读） ──%s\n' "${C_B}" "${C_0}"
+  printf '  常用目录：/、/var、/home、/root、/usr\n'
+  target="$(ask_input_def "扫描目录路径" v_scan_path "/")" \
+    || { die_action "输入中断"; return 1; }
+  if command -v ncdu >/dev/null 2>&1; then
+    log "调用 ncdu 只读扫描 ${target}（按 q 退出 ncdu）"
+    ncdu -r -x "${target}" || rc=$?
+    if (( rc == 0 )); then
+      return 0
+    fi
+    warn "ncdu 退出异常（exit ${rc}），降级使用 du 列出大目录 Top 20"
+  else
+    log "未安装 ncdu，降级使用 du 列出 ${target} 大目录 Top 20（同文件系统）"
+  fi
+  printf '\n%s[du -x -h -d 1 %s（Top 20）]%s\n' "${C_D}" "${target}" "${C_0}"
+  _print_indented_block "$(diag_du_top "${target}")"
+  return 0
+}
+
+run_cron_audit() {
+  auto_detect_admin
+  printf '%s── 定时任务总览（timers / cron，只读） ──%s\n' "${C_B}" "${C_0}"
+
+  printf '\n%s[systemd timers（systemctl list-timers --all）]%s\n' "${C_D}" "${C_0}"
+  _print_indented_block "$(diag_timers)"
+
+  printf '\n%s[root crontab（crontab -u root -l）]%s\n' "${C_D}" "${C_0}"
+  _print_indented_block "$(diag_user_crontab root)"
+
+  printf '\n%s[当前管理员 crontab]%s\n' "${C_D}" "${C_0}"
+  if [[ -n "${ADMIN_USER}" && "${ADMIN_USER}" != "root" ]] && user_exists "${ADMIN_USER}"; then
+    printf '  管理员：%s\n' "${ADMIN_USER}"
+    _print_indented_block "$(diag_user_crontab "${ADMIN_USER}")"
+  else
+    printf '  未确定当前管理员（仅检查 root；可在主菜单 4 指定管理员后再查看）\n'
+  fi
+
+  printf '\n%s[%s 概览]%s\n' "${C_D}" "${CRON_D_DIR}" "${C_0}"
+  _print_indented_block "$(diag_cron_d)"
+  return 0
+}
+
 verify_menu() {
   while :; do
     fw_refresh
     scr_clear
     ui_rule
-    printf '%s 终检与报告%s\n' "${C_B}" "${C_0}"
+    printf '%s 终检与报告 / 排障%s\n' "${C_B}" "${C_0}"
     ui_sep
     ui_kv "报告路径" "${REPORT}"
     ui_kv "报告状态" "$( [[ -f "${REPORT}" ]] && printf '已存在（%s）' "$(date -r "${REPORT}" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || printf '时间未知')" || printf '尚未生成' )"
@@ -186,9 +282,13 @@ verify_menu() {
     ui_item 1 "运行终检并生成报告（只读检查）"
     ui_item 2 "查看当前报告"
     ui_item 3 "本机硬件、流量与监听端口概览（只读）"
+    ui_item 4 "服务异常与登录审计排障（只读）"
+    ui_item 5 "按服务名查看近期日志（journalctl，只读）"
+    ui_item 6 "磁盘大目录定位（ncdu / du，只读）"
+    ui_item 7 "定时任务总览（timers / cron，只读）"
     ui_quit
     ui_sep
-    ask_menu "选择操作" 3
+    ask_menu "选择操作" 7
     case "${UI_REPLY}" in
       0) return 0 ;;
       1) act run_verify || true ;;
@@ -196,6 +296,10 @@ verify_menu() {
         if [[ -f "${REPORT}" ]]; then cat "${REPORT}"; else warn "报告尚未生成"; fi
         ;;
       3) act run_sysinfo || true ;;
+      4) act run_service_audit || true ;;
+      5) act run_unit_journal || true ;;
+      6) act run_disk_scan || true ;;
+      7) act run_cron_audit || true ;;
     esac
     page_wait "按回车返回终检菜单…"
   done
