@@ -10,7 +10,7 @@ jobs:
   lint-and-test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install shellcheck
         run: sudo apt-get update && sudo apt-get install -y shellcheck
@@ -37,7 +37,7 @@ jobs:
   macos-bash32:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Verify tunnel-tui.sh under macOS /bin/bash (3.2)
         shell: /bin/bash {0}
@@ -60,7 +60,7 @@ jobs:
     container:
       image: debian:12
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Verify Debian 12 bookworm package list and test suite
         shell: bash
