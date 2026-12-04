@@ -63,6 +63,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Verify Debian 12 bookworm package list and test suite
+        shell: bash
         run: |
           set -euo pipefail
           apt-get -o Acquire::Retries=3 update
