@@ -162,34 +162,57 @@ assert_eq "${UI_COLOR}" "0" "TERM=unknown 时 UI_COLOR=0"
 out_unk="$(COLUMNS=80 draw_main_menu)"
 not_contains_str "${out_unk}" "${ESC}[" "TERM=unknown 输出不含 ANSI 转义序列"
 
-# ============ 2. UTF-8 vs ASCII 自动降级 ============
+# ============ 2. 纯 ASCII 视觉风格与 UTF-8 / ASCII locale 兼容性 ============
 # shellcheck disable=SC2034
 UI_TEST_TTY=0
 # shellcheck disable=SC2034
 NO_COLOR=""
 TERM="xterm-256color"
 
+# Banner 独立宽度校验（4 行大字每行 <=52 列 + 1 行简介，确保 COLUMNS=56 不断行）
+banner_out="$(UI_TEST_TTY=0 NO_COLOR=1 ui_banner "${APP_VERSION}" "测试简介")"
+banner_art="$(head -n 4 <<<"${banner_out}")"
+banner_lines="$(printf '%s\n' "${banner_art}" | wc -l | tr -d '[:space:]')"
+assert_eq "${banner_lines}" "4" "ui_banner 大字占 4 行"
+banner_max_w=0
+while IFS= read -r bline; do
+  if (( ${#bline} > banner_max_w )); then
+    banner_max_w="${#bline}"
+  fi
+done <<< "${banner_art}"
+if (( banner_max_w > 0 && banner_max_w <= 52 )); then
+  TEST_PASS=$((TEST_PASS + 1))
+else
+  TEST_FAIL=$((TEST_FAIL + 1))
+  printf 'FAIL: ui_banner 大字行宽越界 (%s, 期望 1..52)\n' "${banner_max_w}" >&2
+fi
+contains_str "${banner_out}" "  v${APP_VERSION} · 测试简介" "ui_banner 包含版本号与简介"
+
 LC_ALL="en_US.UTF-8"
 ui_init_caps
-assert_eq "${UI_UTF8}" "1" "LC_ALL=en_US.UTF-8 启用 UTF-8"
+assert_eq "${UI_UTF8}" "1" "LC_ALL=en_US.UTF-8 启用 UI_UTF8=1"
 out_u8="$(COLUMNS=80 draw_main_menu)"
-contains_str "${out_u8}" "╭─ 1804 VPS Setup TUI" "UTF-8 主菜单顶边框"
-contains_str "${out_u8}" "├─ 系统状态" "UTF-8 系统状态区块头"
-contains_str "${out_u8}" "├─ 操作菜单" "UTF-8 操作菜单区块头"
-contains_str "${out_u8}" "● 22222" "UTF-8 正常徽章 ●"
-contains_str "${out_u8}" "╰─" "UTF-8 底边框"
+contains_str "${out_u8}" "<  / ( __ )" "UTF-8 主菜单包含 1804 VPS 大字 Banner"
+contains_str "${out_u8}" "v${APP_VERSION} ·" "UTF-8 主菜单包含版本号"
+contains_str "${out_u8}" "|--[ 系统状态 ]" "UTF-8 系统状态区块头为纯 ASCII"
+contains_str "${out_u8}" "|--[ 操作菜单 ]" "UTF-8 操作菜单区块头为纯 ASCII"
+contains_str "${out_u8}" "[OK] 22222" "UTF-8 正常徽章为 [OK]"
+contains_str "${out_u8}" "+---" "UTF-8 底边框为纯 ASCII"
+for bad_u8 in "╭" "├" "│" "╰" "●" "▲" "○" "✕" "━" "╸"; do
+  not_contains_str "${out_u8}" "${bad_u8}" "UTF-8 模式下主菜单也不应输出旧版符号 ${bad_u8}"
+done
 
-# LC_ALL=C 优先于 LANG=en_US.UTF-8 -> 必须降级 ASCII
+# LC_ALL=C 优先于 LANG=en_US.UTF-8 -> UI_UTF8=0 且保持纯 ASCII 渲染
 LC_ALL="C"
 LANG="en_US.UTF-8"
 ui_init_caps
-assert_eq "${UI_UTF8}" "0" "LC_ALL=C 时自动降级 ASCII"
+assert_eq "${UI_UTF8}" "0" "LC_ALL=C 时 UI_UTF8=0"
 out_asc="$(COLUMNS=80 draw_main_menu)"
-contains_str "${out_asc}" "+-- 1804 VPS Setup TUI" "ASCII 主菜单顶边框"
-contains_str "${out_asc}" "|-- 系统状态" "ASCII 系统状态区块头"
-contains_str "${out_asc}" "|-- 操作菜单" "ASCII 操作菜单区块头"
+contains_str "${out_asc}" "<  / ( __ )" "ASCII 主菜单包含 1804 VPS 大字 Banner"
+contains_str "${out_asc}" "|--[ 系统状态 ]" "ASCII 系统状态区块头"
+contains_str "${out_asc}" "|--[ 操作菜单 ]" "ASCII 操作菜单区块头"
 contains_str "${out_asc}" "[OK] 22222" "ASCII 正常徽章 [OK]"
-contains_str "${out_asc}" "+--" "ASCII 底边框"
+contains_str "${out_asc}" "+---" "ASCII 底边框"
 for bad_u8 in "╭" "├" "│" "╰" "●" "▲" "○" "✕" "━" "╸"; do
   not_contains_str "${out_asc}" "${bad_u8}" "ASCII 降级模式不应输出 ${bad_u8}"
 done
@@ -198,14 +221,14 @@ LC_ALL=""
 LC_CTYPE="C.utf8"
 LANG="C"
 ui_init_caps
-assert_eq "${UI_UTF8}" "1" "LC_CTYPE=C.utf8 时启用 UTF-8"
+assert_eq "${UI_UTF8}" "1" "LC_CTYPE=C.utf8 时启用 UI_UTF8=1"
 
-# 徽章四态检查（UTF-8 & ASCII）
+# 徽章四态检查（UTF-8 & ASCII 下统一纯 ASCII 硬朗徽章）
 LC_ALL="en_US.UTF-8"; ui_init_caps
-assert_eq "$(ui_badge ok "ok")" "● ok" "UTF-8 ok 徽章"
-assert_eq "$(ui_badge warn "w")" "▲ w" "UTF-8 warn 徽章"
-assert_eq "$(ui_badge none "n")" "○ n" "UTF-8 none 徽章"
-assert_eq "$(ui_badge err "e")" "✕ e" "UTF-8 err 徽章"
+assert_eq "$(ui_badge ok "ok")" "[OK] ok" "UTF-8 ok 徽章"
+assert_eq "$(ui_badge warn "w")" "[!] w" "UTF-8 warn 徽章"
+assert_eq "$(ui_badge none "n")" "[-] n" "UTF-8 none 徽章"
+assert_eq "$(ui_badge err "e")" "[X] e" "UTF-8 err 徽章"
 
 LC_ALL="C"; ui_init_caps
 assert_eq "$(ui_badge ok "ok")" "[OK] ok" "ASCII ok 徽章"
@@ -251,8 +274,11 @@ else
   TEST_FAIL=$((TEST_FAIL + 1))
   printf 'FAIL: 80 列主菜单行数过多 (%s > 23)\n' "${total_lines}" >&2
 fi
-for expected in "[0] 标准初始化" "系统准备" "安全与访问" "调优与排障" "q) 退出"; do
+for expected in "[0] 标准初始化" "q) 退出"; do
   contains_str "${out_80}" "${expected}" "主菜单包含 [${expected}]"
+done
+for removed_grp in "系统准备" "安全与访问" "调优与排障"; do
+  not_contains_str "${out_80}" "${removed_grp}" "主菜单已移除独立分组标题 [${removed_grp}]"
 done
 
 # 3b. 窄屏 <78：自动回退单列
@@ -289,22 +315,22 @@ not_contains_str "${line_long_adm}" "公钥" "左列超长时安全回退单列�
 # shellcheck disable=SC2034
 ADMIN_USER="alice"
 
-# ============ 4. 步骤进度条 1-9（UTF-8 & ASCII） ============
+# ============ 4. 步骤进度条 1-9（UTF-8 & ASCII 统一纯 ASCII） ============
 LC_ALL="en_US.UTF-8"; ui_init_caps
 for s in 1 2 3 4 5 6 7 8 9; do
   sb_u8="$(step_banner "${s}" "测试步骤${s}")"
-  contains_str "${sb_u8}" "╭─ [${s}/9] " "UTF-8 步骤 ${s}/9 格式"
+  contains_str "${sb_u8}" "+-- [${s}/9] " "UTF-8 步骤 ${s}/9 格式"
   contains_str "${sb_u8}" "  测试步骤${s}" "UTF-8 步骤 ${s}/9 标题"
 done
-contains_str "$(step_banner 3 "时区与 NTP")" "╭─ [3/9] ━━━╸──────  时区与 NTP" "UTF-8 步骤 3/9 进度条精确匹配"
-contains_str "$(step_banner 9 "终检")" "╭─ [9/9] ━━━━━━━━━━  终检" "UTF-8 步骤 9/9 满格进度条"
+contains_str "$(step_banner 3 "时区与 NTP")" "+-- [3/9] ###>------  时区与 NTP" "UTF-8 步骤 3/9 进度条精确匹配"
+contains_str "$(step_banner 9 "终检")" "+-- [9/9] ##########  终检" "UTF-8 步骤 9/9 满格进度条"
 
 LC_ALL="C"; ui_init_caps
 for s in 1 2 3 4 5 6 7 8 9; do
   sb_asc="$(step_banner "${s}" "测试步骤${s}")"
   contains_str "${sb_asc}" "+-- [${s}/9] " "ASCII 步骤 ${s}/9 格式"
 done
-contains_str "$(step_banner 3 "时区与 NTP")" "+-- [3/9] ###-------  时区与 NTP" "ASCII 步骤 3/9 进度条精确匹配"
+contains_str "$(step_banner 3 "时区与 NTP")" "+-- [3/9] ###>------  时区与 NTP" "ASCII 步骤 3/9 进度条精确匹配"
 contains_str "$(step_banner 9 "终检")" "+-- [9/9] ##########  终检" "ASCII 步骤 9/9 满格进度条"
 
 # ============ 5. 10 个常规子菜单渲染回归 ============
@@ -321,7 +347,10 @@ assert_rc 0 act mirror_info_menu <<< $'n\n\n'
 assert_rc 0 act timezone_menu <<< $'0\n'
 
 m_bbr="$(COLUMNS=80 act bbr_menu <<< $'0\n')"
-contains_str "${m_bbr}" "╭─ 网络与 BBR" "bbr_menu 使用开放式区块头"
-contains_str "${m_bbr}" "● bbr" "bbr_menu 使用前置徽章"
+contains_str "${m_bbr}" "+--[ 网络与 BBR ]" "bbr_menu 使用纯 ASCII 开放式区块头"
+contains_str "${m_bbr}" "[OK] bbr" "bbr_menu 使用纯 ASCII 前置徽章"
+for bad_u8 in "╭" "├" "│" "╰" "●" "▲" "○" "✕" "━" "╸"; do
+  not_contains_str "${m_bbr}" "${bad_u8}" "bbr_menu 不应输出旧版符号 ${bad_u8}"
+done
 
 finish_test_file "test_ui_render"
