@@ -108,25 +108,25 @@ page_wait() {   # page_wait [提示]：确认看完输出 -> 清屏 -> 回上层
   return 0
 }
 
-# ============ 现代 TUI 渲染层（00-tui 专属，不落盘） ============
+# ============ 极客终端 ASCII TUI 渲染层（00-tui 专属，不落盘） ============
 # 能力探测在启动时执行 1 次并缓存在进程内变量：
 #   - 非 TTY、非空 NO_COLOR、或 TERM 为 dumb/unknown 时剥离全部颜色
-#   - 仅使用标准 16 色（新增青色 C_C）；不依赖 256 色/真彩色
-#   - 依据 LC_ALL/LC_CTYPE/LANG 选择 UTF-8 或纯 ASCII 降级字符集
+#   - 仅使用标准 16 色（含青色 C_C）；不依赖 256 色/真彩色
+#   - 依据 LC_ALL/LC_CTYPE/LANG 缓存 UI_UTF8；框线/徽章/进度条统一使用纯 7-bit ASCII
 # shellcheck disable=SC2034  # 启动单次探测缓存，供测试与诊断检查
 UI_COLOR=0
 UI_UTF8=0
 UI_W=80
 C_C=""
-UI_TL="+-"
-UI_ML="|-"
+UI_TL="+--"
+UI_ML="|--"
 UI_VL="|"
 UI_BR="|"
 UI_BL="+"
 UI_HR="-"
 UI_RHR="="
 UI_BAR_F="#"
-UI_BAR_H="#"
+UI_BAR_H=">"
 UI_BAR_E="-"
 UI_ST_OK="[OK]"
 UI_ST_WARN="[!]"
@@ -168,15 +168,9 @@ ui_init_caps() {
     *) UI_UTF8=0 ;;
   esac
 
-  if (( UI_UTF8 )); then
-    UI_TL="╭─"; UI_ML="├─"; UI_VL="│"; UI_BR="├"; UI_BL="╰"; UI_HR="─"; UI_RHR="━"
-    UI_BAR_F="━"; UI_BAR_H="╸"; UI_BAR_E="─"
-    UI_ST_OK="●"; UI_ST_WARN="▲"; UI_ST_NONE="○"; UI_ST_ERR="✕"
-  else
-    UI_TL="+--"; UI_ML="|--"; UI_VL="|"; UI_BR="|"; UI_BL="+"; UI_HR="-"; UI_RHR="="
-    UI_BAR_F="#"; UI_BAR_H="#"; UI_BAR_E="-"
-    UI_ST_OK="[OK]"; UI_ST_WARN="[!]"; UI_ST_NONE="[-]"; UI_ST_ERR="[X]"
-  fi
+  UI_TL="+--"; UI_ML="|--"; UI_VL="|"; UI_BR="|"; UI_BL="+"; UI_HR="-"; UI_RHR="="
+  UI_BAR_F="#"; UI_BAR_H=">"; UI_BAR_E="-"
+  UI_ST_OK="[OK]"; UI_ST_WARN="[!]"; UI_ST_NONE="[-]"; UI_ST_ERR="[X]"
   return 0
 }
 
@@ -245,17 +239,37 @@ ui_badge() {
   esac
 }
 
+# 主菜单顶部 4 行 Slant 纯 ASCII 大字 Banner（每行 <=52 列，保证 56 列最小宽度不断行）
+ui_banner() {
+  local version="$1" subtitle="${2:-}" line
+  local -a art_lines=(
+    '    ___  ____    ____    __ __   _   __  ____   ____'
+    '   <  / ( __ )  / __ \  / // /  | | / / / __ \ / __/'
+    '   / / / __  / / /_/ / /_  __/  | |/ / / /_/ / \__ \'
+    '  /_/  \____/  \____/    /_/    |___/ /_/     /____/'
+  )
+  ui_refresh_width
+  for line in "${art_lines[@]}"; do
+    printf '%s%s%s\n' "${C_C}${C_B}" "${line}" "${C_0}"
+  done
+  if [[ -n "${subtitle}" ]]; then
+    printf '  %sv%s%s %s· %s%s\n' "${C_C}" "${version}" "${C_0}" "${C_D}" "${subtitle}" "${C_0}"
+  else
+    printf '  %sv%s%s\n' "${C_C}" "${version}" "${C_0}"
+  fi
+}
+
 # 开放式区块（无右边框，避免中英混排与终端字体宽度差异导致错位）
 ui_box_top() {
   local title="$1" subtitle="${2:-}" prefix_w rem
   ui_refresh_width
   _disp_w "${UI_TL}"
-  prefix_w=$(( DW + 1 ))
+  prefix_w="${DW}"
   _ui_vis_w "${title}"
-  rem=$(( UI_W - prefix_w - DW - 1 ))
+  rem=$(( UI_W - prefix_w - DW - 4 ))
   (( rem < 3 )) && rem=3
   _ui_rep "${UI_HR}" "${rem}"
-  printf '%s%s %s%s%s %s%s\n' "${C_C}" "${UI_TL}" "${C_B}" "${title}" "${C_0}${C_C}" "${_UI_REP}" "${C_0}"
+  printf '%s%s[ %s%s%s ]%s%s\n' "${C_C}" "${UI_TL}" "${C_B}" "${title}" "${C_0}${C_C}" "${_UI_REP}" "${C_0}"
   if [[ -n "${subtitle}" ]]; then
     printf '%s%s%s  %s%s%s\n' "${C_C}" "${UI_VL}" "${C_0}" "${C_D}" "${subtitle}" "${C_0}"
   fi
@@ -265,12 +279,12 @@ ui_box_sec() {
   local label="${1:-}" prefix_w rem
   if [[ -n "${label}" ]]; then
     _disp_w "${UI_ML}"
-    prefix_w=$(( DW + 1 ))
+    prefix_w="${DW}"
     _ui_vis_w "${label}"
-    rem=$(( UI_W - prefix_w - DW - 1 ))
+    rem=$(( UI_W - prefix_w - DW - 4 ))
     (( rem < 3 )) && rem=3
     _ui_rep "${UI_HR}" "${rem}"
-    printf '%s%s %s%s%s %s%s\n' "${C_C}" "${UI_ML}" "${C_B}" "${label}" "${C_0}${C_C}" "${_UI_REP}" "${C_0}"
+    printf '%s%s[ %s%s%s ]%s%s\n' "${C_C}" "${UI_ML}" "${C_B}" "${label}" "${C_0}${C_C}" "${_UI_REP}" "${C_0}"
   else
     _ui_rep "${UI_HR}" "$(( UI_W - 1 ))"
     printf '%s%s%s%s%s\n' "${C_C}" "${UI_BR}" "${C_D}" "${_UI_REP}" "${C_0}"
@@ -370,7 +384,7 @@ ui_box_end() {
   printf '%s%s%s%s%s\n' "${C_C}" "${UI_BL}" "${C_D}" "${_UI_REP}" "${C_0}"
 }
 
-# 标准初始化步骤进度条：╭─ [3/9] ━━━╸──────  时区与 NTP / +-- [3/9] ###-------  时区与 NTP
+# 标准初始化步骤进度条：+-- [3/9] ###>------  时区与 NTP / +-- [9/9] ##########  终检
 ui_step_bar() {
   local step="$1" total="$2" title="$3"
   local bar_w=10 fill_cnt empty_cnt fill_s="" head_s="" empty_s=""
@@ -379,18 +393,12 @@ ui_step_bar() {
   if (( step >= total )); then
     _ui_rep "${UI_BAR_F}" "${bar_w}"
     fill_s="${_UI_REP}"
-  elif (( UI_UTF8 )); then
+  else
     fill_cnt="${step}"
     (( fill_cnt >= bar_w )) && fill_cnt=$(( bar_w - 1 ))
     empty_cnt=$(( bar_w - fill_cnt - 1 ))
     _ui_rep "${UI_BAR_F}" "${fill_cnt}"; fill_s="${_UI_REP}"
     head_s="${UI_BAR_H}"
-    _ui_rep "${UI_BAR_E}" "${empty_cnt}"; empty_s="${_UI_REP}"
-  else
-    fill_cnt="${step}"
-    (( fill_cnt > bar_w )) && fill_cnt="${bar_w}"
-    empty_cnt=$(( bar_w - fill_cnt ))
-    _ui_rep "${UI_BAR_F}" "${fill_cnt}"; fill_s="${_UI_REP}"
     _ui_rep "${UI_BAR_E}" "${empty_cnt}"; empty_s="${_UI_REP}"
   fi
   printf '\n%s%s%s %s[%s/%s]%s %s%s%s%s%s%s  %s%s%s\n' \
@@ -5059,7 +5067,7 @@ draw_main_menu() {
   fi
 
   scr_clear
-  ui_box_top "1804 VPS Setup TUI v${APP_VERSION}" "原生状态 · 无私有配置 · Debian/Ubuntu 运维工具箱"
+  ui_banner "${APP_VERSION}" "原生状态 · 无私有配置 · Debian/Ubuntu 运维工具箱"
   ui_box_sec "系统状态"
   ui_box_kv2_grid 10 \
     "SSH 端口" "${st_ssh}"  "UFW"      "${st_ufw}" \
@@ -5068,15 +5076,12 @@ draw_main_menu() {
     "BBR"      "${st_bbr}"  "自动更新" "${st_ua}"
   ui_box_sec "操作菜单"
   ui_box_item_primary 0 "标准初始化（按顺序引导全流程）"
-  ui_box_group "系统准备"
   ui_box_item 1 "系统换源（LinuxMirrors 第三方脚本）"
   ui_box_item 2 "系统更新与基础工具"
   ui_box_item 3 "时区"
-  ui_box_group "安全与访问"
   ui_box_item 4 "用户、密码、sudo 和密钥"
   ui_box_item 5 "UFW 与 SSH"
   ui_box_item 6 "fail2ban"
-  ui_box_group "调优与排障"
   ui_box_item 7 "Swap"
   ui_box_item 8 "网络与 BBR"
   ui_box_item 9 "终检与报告 / 排障"
