@@ -69,7 +69,8 @@
 
 ## `5` ComfyUI 与 PyTorch
 
-clone/pull（非 Git 但含 `main.py` 目录保留代码）、配 pip 阿里源、安装/修复/升级 PyTorch（已满足时可选 `pip install -U` 升到最新稳定版；有 GPU 但驱动未就绪时可选预装 CUDA 13 或装 CPU 版）、安装 requirements（`manager_requirements.txt` 存在才装）、完整更新（仅 Git 仓库，pull + 依赖 + 重启，失败给旧 commit 回滚命令）、查看版本、**切换当前 ComfyUI 目录（仅本次会话）**。
+clone/pull（非 Git 但含 `main.py` 目录保留代码）、配 pip 阿里源、安装/修复/升级 PyTorch（仅装 `torch` + `torchvision`，因 ABI 风险按 [ADR-0004](../../docs/adr/0004-comfyui-entry.md) 省略 `torchaudio`；已满足时可选 `pip install -U` 升到最新稳定版；有 GPU 但驱动未就绪时可选预装 CUDA 13 或装 CPU 版）、安装 requirements（`manager_requirements.txt` 存在才装）、完整更新（仅 Git 仓库，pull + 依赖 + 重启，失败给旧 commit 回滚命令）、查看版本、**切换当前 ComfyUI 目录（仅本次会话）**。
+
 
 ## `6` 模型目录与下载
 

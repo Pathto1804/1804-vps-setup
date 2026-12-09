@@ -11,8 +11,8 @@ backup_file() {
     stamp="$(date +%Y%m%d-%H%M%S)"
     dir="${BK_ROOT}/${stamp}"
     if [[ "${dir}" != "${newest}" ]]; then
-      mkdir -p "${dir}"
-      mv "${newest}/${base}" "${dir}/${base}"
+      mkdir -p "${dir}" || return 1
+      mv "${newest}/${base}" "${dir}/${base}" || return 1
       # 只在原目录已空时移除，绝不删掉同目录里的其他备份
       rmdir -- "${newest}" 2>/dev/null || true
     fi
@@ -23,8 +23,8 @@ backup_file() {
   fi
   stamp="$(date +%Y%m%d-%H%M%S)"
   dir="${BK_ROOT}/${stamp}"
-  mkdir -p "${dir}"
-  cp -a "${path}" "${dir}/"
+  mkdir -p "${dir}" || return 1
+  cp -a "${path}" "${dir}/" || return 1
   bk_prune
   printf '%s已备份 %s -> %s/%s\n' "${C_G}" "${path}" "${dir}" "${C_0}" >&2
   printf '%s' "${dir}"

@@ -40,7 +40,7 @@ _disp_w() {
   while (( i < ${#s} )); do
     c="${s:i:1}"
     printf -v n '%d' "'${c}"
-    (( n < 0 )) && n=$(( -n ))
+    (( n < 0 )) && n=$(( n + 256 ))
     if (( n < 128 )); then
       w=$((w+1)); i=$((i+1))
     elif (( n <= 255 )); then
@@ -77,9 +77,16 @@ pkg_installed() {
   [[ "${st}" == *"install ok installed"* ]]
 }
 missing_pkgs() {
-  local p
+  local out pkg st p
+  local -A installed=()
+  (( $# > 0 )) || return 0
+  out="$(dpkg-query -W -f='${Package}\t${Status}\n' "$@" 2>/dev/null || true)"
+  while IFS=$'\t' read -r pkg st; do
+    [[ -n "${pkg}" ]] || continue
+    [[ "${st}" == *"install ok installed"* ]] && installed["${pkg}"]=1
+  done <<< "${out}"
   for p in "$@"; do
-    pkg_installed "${p}" || printf '%s ' "${p}"
+    [[ -n "${installed[${p}]:-}" ]] || printf '%s ' "${p}"
   done
 }
 run_with_timeout() {
@@ -181,16 +188,16 @@ install_base_packages() {
 }
 
 base_missing_summary() {
-  local miss n
-  local -a pkgs=()
+  local miss
+  local -a pkgs=() miss_arr=()
   read -r -a pkgs <<< "${COMFY_BASE}"
   miss="$(missing_pkgs "${pkgs[@]}")"
   if [[ -z "${miss}" ]]; then
     printf '已满足'
     return 0
   fi
-  n="$(wc -w <<< "${miss}")"
-  printf '缺 %s 项' "${n}"
+  read -r -a miss_arr <<< "${miss}"
+  printf '缺 %s 项' "${#miss_arr[@]}"
 }
 
 # ============ 状态探测 ============
@@ -205,6 +212,19 @@ gpu_hardware_present() {
 gpu_driver_ready() {
   command -v nvidia-smi >/dev/null 2>&1 || return 1
   run_with_timeout 5 nvidia-smi -L >/dev/null 2>&1
+}
+gpu_name_and_driver() {
+  local out line
+  out="$(run_with_timeout 5 nvidia-smi --query-gpu=name,driver_version --format=csv,noheader 2>/dev/null || true)"
+  line="${out%%$'\n'*}"
+  line="${line//$'\r'/}"
+  if [[ "${line}" == *", "* ]]; then
+    printf '%s|%s' "${line%, *}" "${line##*, }"
+  elif [[ -n "${line}" ]]; then
+    printf '%s|' "${line}"
+  else
+    printf '|'
+  fi
 }
 gpu_name() {
   local out
@@ -257,26 +277,30 @@ port_listening() {
 }
 
 fw_installed() { command -v ufw >/dev/null 2>&1; }
-fw_raw() { ufw status 2>/dev/null || true; }
-fw_added() { ufw show added 2>/dev/null || true; }
+fw_raw() { LC_ALL=C ufw status 2>/dev/null || true; }
+fw_added() { LC_ALL=C ufw show added 2>/dev/null || true; }
 fw_active() {
   local out
   out="$(fw_raw)"
   [[ "${out}" == Status:\ active* ]]
 }
-fw_has_port() {
-  local out added
-  fw_installed || return 1
-  out="$(fw_raw)"
+fw_has_port_from_raw() {
+  local out="$1" added
   if [[ "${out}" == Status:\ active* ]]; then
     awk -v p="${PORT}" '
-      ($1 == p "/tcp" || $1 == p) && ($2 == "ALLOW" || $2 == "LIMIT") { found=1; exit }
+      ($1 == p "/tcp" || $1 == p) && ($2 == "ALLOW" || $2 == "LIMIT") && $3 != "OUT" && $3 != "FWD" { found=1; exit }
       END { exit !found }
     ' <<< "${out}"
   else
     added="$(fw_added)"
     grep -qE "^ufw (allow|limit) (${PORT}(/tcp)?|from .* to any port ${PORT}( proto tcp)?)\$" <<< "${added}"
   fi
+}
+fw_has_port() {
+  local out
+  fw_installed || return 1
+  out="$(fw_raw)"
+  fw_has_port_from_raw "${out}"
 }
 
 systemd_present() {
@@ -504,7 +528,7 @@ discover_conda_bin() {
 discover_native_context() {
   local d py cbin envline cfg_port
   cfg_port="$(parse_config_port || true)"
-  [[ -n "${cfg_port}" ]] && PORT="${cfg_port}"
+  PORT="${cfg_port:-8188}"
   (( CUSTOM_TARGET_SET )) && return 0
 
   # 1. ComfyUI 目录探测：已配置服务 -> 默认路径 -> 常见数据盘路径
@@ -533,9 +557,7 @@ discover_native_context() {
   if [[ -n "${cbin}" ]]; then
     CONDA_BIN="${cbin}"
     MINIFORGE_DIR="$(dirname "$(dirname "${CONDA_BIN}")")"
-    if [[ -x "${MINIFORGE_DIR}/bin/mamba" ]]; then
-      MAMBA_BIN="${MINIFORGE_DIR}/bin/mamba"
-    fi
+    MAMBA_BIN="${MINIFORGE_DIR}/bin/mamba"
   fi
 
   # 3. Python 解释器探测：已配置服务 -> miniforge 默认 env -> ComfyUI/venv -> 已注册 conda env
@@ -579,7 +601,12 @@ env_ok() {
   [[ -x "${ENV_PY}" ]] && env_py --version >/dev/null 2>&1
 }
 env_python_version() {
-  if env_ok; then env_py --version 2>&1; else printf '未创建/未选择'; fi
+  local out
+  if [[ -x "${ENV_PY}" ]] && out="$(env_py --version 2>&1)"; then
+    printf '%s' "${out}"
+  else
+    printf '未创建/未选择'
+  fi
 }
 comfy_present() { [[ -f "${COMFY_DIR}/main.py" ]]; }
 comfy_git_ok() { [[ -d "${COMFY_DIR}/.git" ]]; }
@@ -602,6 +629,18 @@ pip_version() {
   local pkg="$1"
   [[ -x "${ENV_PY}" ]] || return 0
   HOME="${ROOT_HOME}" run_with_timeout 20 "${ENV_PY}" -c "import importlib.metadata as m; print(m.version('${pkg}'))" 2>/dev/null || true
+}
+pip_versions_triple() {
+  local p1="$1" p2="$2" p3="$3"
+  [[ -x "${ENV_PY}" ]] || { printf '||'; return 0; }
+  HOME="${ROOT_HOME}" run_with_timeout 20 "${ENV_PY}" -c "
+import importlib.metadata as m, sys
+out = []
+for p in sys.argv[1:]:
+    try: out.append(m.version(p))
+    except Exception: out.append('')
+print('|'.join(out))
+" "${p1}" "${p2}" "${p3}" 2>/dev/null || printf '||'
 }
 
 manager_installed() {

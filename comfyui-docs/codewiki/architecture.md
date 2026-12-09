@@ -19,10 +19,11 @@ graph TD
   D -->|无| CPU[CPU 测试模式]
   E --> C[ComfyUI + PyTorch + deps]
   CPU --> C
-  C --> A[listen 0.0.0.0:8188]
+  C --> S[冒烟测试]
+  S --> A[listen 0.0.0.0:8188]
   A --> U[UFW active 时放行 8188]
   U --> V[systemd 或 /start.d]
-  V --> T[冒烟 + 终检]
+  V --> T[终检]
 ```
 
 ## 状态来源：原生系统，不落盘
@@ -68,4 +69,4 @@ graph TD
 
 ## 自动检查的边界
 
-`tools/sync_check.sh` 检查：两个入口存在、旧步骤脚本不复活、两个脚本都有 `shopt -s inherit_errexit`、不得引用私有状态文件、`COMFY_BASE` 与根 `README.md` 及 `comfyui-docs/README.md` 的 ComfyUI 包清单一致，并调用 `tools/build.sh --check` 校验根目录交付文件与 `src/` 拼装产物字节一致。语法、ShellCheck 与隔离打桩行为测试（`tests/run.sh`）由本地校验及 `.github/workflows/ci.yml` 覆盖。
+`tools/sync_check.sh` 检查：三个入口（`00-tui.sh`、`comfyui-tui.sh`、`tunnel-tui.sh`）存在、旧步骤脚本不复活、两个服务端脚本（`00-tui.sh`、`comfyui-tui.sh`）都有 `shopt -s inherit_errexit`、三端 `APP_VERSION` 一致、不得引用私有状态文件、`COMFY_BASE` 与根 `README.md` 及 `comfyui-docs/README.md` 的 ComfyUI 包清单一致，并调用 `tools/build.sh --check` 校验根目录交付文件与 `src/` 拼装产物字节一致。语法、ShellCheck 与隔离打桩行为测试（`tests/run.sh`）由本地校验及 `.github/workflows/ci.yml` 覆盖。

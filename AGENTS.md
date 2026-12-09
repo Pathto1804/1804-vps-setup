@@ -29,7 +29,7 @@ bash tests/run.sh                                        # 本地隔离打桩与
 - **动作隔离**：菜单动作统一经 `act` 调用（临时关闭 `-e` 与 ERR trap），动作内每个危险步骤显式 `|| die_action` / `if !` 判错。`die` 只用于启动前置检查与输入中断。新增动作必须照此办理，否则一次失败会拖死整个 TUI。
 - **防锁死设计**：强制 TTY（拒绝无人值守/cloud-init）；UFW 启用前自检目标端口在规则里；迁移期临时放行旧端口（不假设 22，厂商随机端口兼容），闸门二确认后才删除；所有写配置前 `backup_file` 到 `/root/vps-init-backups/`，无自动回滚（两处例外见 `docs/codewiki/architecture.md`）。
 - **Swap 段保留原风格**：自有 `swap_*` helper 与 `set -uo pipefail`（不开 `-e`），由 `run_swap_menu()` 在子 shell 中运行，选项与 trap 不外泄。
-- **BBR 参数集是用户本机特调**（勿代改），且必须用户明确选择才应用。
+- **BBR（只读）与出站优先级**：菜单 `8` 对 BBR 与 `/etc/sysctl.d/99-bbr.conf` 严格只读，不内置或写入任何 sysctl 调优参数；仅在用户明确确认时维护 `/etc/gai.conf` 的 `precedence ::ffff:0:0/96 100` 行。
 
 ## 工作区规范（保持干净、结构化）
 

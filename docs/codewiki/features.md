@@ -8,7 +8,7 @@
 
 ## 主菜单（`q` 退出，空输入重问）
 
-顶部渲染静态内置的 4 行高纯 ASCII `1804 VPS` 大字 Banner（每行 `<= 52` 列）及版本号/定位简介；系统状态面板全部实时读取：SSH 端口（`sshd -T`）、UFW（`ufw status`）、管理员（有效 `AllowUsers` 唯一用户）、公钥数（`authorized_keys`）、fail2ban（服务 + jail）、Swap（`free`/`swapon`）、BBR（`sysctl`）、自动更新（`20auto-upgrades`）。视觉层遵循[渲染降级契约](terms.md)：全站采用纯 7-bit ASCII 开放式无右边框区块（`+--[ 标题 ]---` / `|--[ 标签 ]---` / `|` / `+---`）与硬朗前置徽章（`[OK]` / `[!]` / `[-]` / `[X]`），终端宽度 `>= 78` 列且左列不挤占右列时排成 4 行 × 2 列紧凑双栏，窄屏或左列过长时自动回退单列；操作菜单顶部突出 `[0]`，下方连续排列 `1`–`9` 功能项（移除独立分组标题行以保证 80×24 一屏完整显示），底部独立 `q) 退出`。10 个常规子菜单采用统一纯 ASCII 开放式区块与徽章风格（`7` Swap 保留独立子 shell 原风格）。
+顶部渲染静态内置的 4 行高纯 ASCII `1804 VPS` 大字 Banner（每行 `<= 52` 列）及版本号/定位简介；系统状态面板全部实时读取：SSH 端口（`sshd -T`）、UFW（`ufw status`）、管理员（有效 `AllowUsers` 唯一用户）、公钥数（`authorized_keys`）、fail2ban（服务 + jail）、Swap（`free`/`swapon`）、BBR（`sysctl`）、自动更新（`20auto-upgrades`）。视觉层遵循[渲染降级契约](terms.md)：全站采用纯 7-bit ASCII 开放式无右边框区块（`+--[ 标题 ]---` / `|--[ 标签 ]---` / `|` / `+---`）与硬朗前置徽章（`[OK]` / `[!]` / `[-]` / `[X]`），终端宽度 `>= 78` 列且左列不挤占右列时排成 4 行 × 2 列紧凑双栏，窄屏或左列过长时自动回退单列；操作菜单顶部突出 `[0]`，下方连续排列 `1`–`9` 功能项（移除独立分组标题行以保证 80×24 一屏完整显示），底部独立 `q) 退出`。8 个常规子菜单采用统一纯 ASCII 开放式区块与徽章风格（`0` 为标准初始化流程，`7` Swap 保留独立子 shell 原风格）。
 
 | 编号 | 功能 |
 |---|---|
@@ -109,9 +109,9 @@
 | `9` 从备份恢复 | 按时间倒序列备份；恢复前再备份；`sshd -t` 失败自动回滚；端口变化时先确认放行再问是否重启 |
 
 **`ssh_harden` 顺序**（不可调整）：
-1. 断言 `Include` drop-in 已启用；断言 `ADMIN_USER` 真实存在。
+1. 断言 `Include` drop-in 已启用；解析 `HARDEN_ALLOWUSERS`（若有效 `AllowUsers` 已存在 >=2 个合法非 root 用户且用户选择沿用则保留多用户白名单，否则断言 `ADMIN_USER` 真实存在且非 root）。
 2. 读迁移前实际端口，只保存在本次流程变量里。
-3. `ufw_precheck`：active + 目标端口已放行 + 迁移期旧端口仍放行。
+3. `ufw_precheck`：UFW `active` 时强制校验目标端口与迁移期旧端口已放行；UFW 未安装或 `inactive` 时警告并要求显式确认外部防火墙已放行。
 4. **已达标短路**：加固文件内容与 `sshd -T` 生效值全部匹配则直接返回，不重写不过闸门。
 5. 备份后写 `01-hardening.conf`（`Port` / `PermitRootLogin no` / `PasswordAuthentication no` / `PubkeyAuthentication yes` / `AllowUsers` / `MaxAuthTries 3`）。
 6. `sshd -t` → `sshd -T` 实际端口比对 → **闸门一** → 若有 `ssh.socket` 则切回 `ssh.service` → `systemctl restart ssh`。

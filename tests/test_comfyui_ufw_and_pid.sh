@@ -99,4 +99,27 @@ else
   printf 'FAIL: .bashrc 中 LD_LIBRARY_PATH 应使用安全条件展开\n' >&2
 fi
 
+# 5. driver_installed_pkg 识别带版本号及 -server 后缀的驱动包
+make_mock_bin dpkg-query '
+printf "nvidia-open-580\t580.65.06-1\tinstall ok installed\n"
+'
+assert_eq "$(driver_installed_pkg)" "nvidia-open-580" "识别 nvidia-open-580"
+
+make_mock_bin dpkg-query '
+printf "cuda-drivers-580\t580.65.06-1\tinstall ok installed\n"
+'
+assert_eq "$(driver_installed_pkg)" "cuda-drivers-580" "识别 cuda-drivers-580"
+
+make_mock_bin dpkg-query '
+printf "nvidia-driver-580-server-open\t580.65.06-0ubuntu1\tinstall ok installed\n"
+'
+assert_eq "$(driver_installed_pkg)" "nvidia-driver-580-server-open" "识别 nvidia-driver-580-server-open"
+
+# 6. detect_or_install_driver 在驱动未就绪且取消安装时必须中止，不能放行 GPU 模式
+make_mock_bin lspci 'echo "01:00.0 VGA compatible controller: NVIDIA Corporation Device 2684"'
+make_mock_bin nvidia-smi 'exit 1'
+# shellcheck disable=SC2034
+driver_install_action() { DRIVER_CHANGED=0; return 0; }
+assert_rc 1 detect_or_install_driver <<< "y"
+
 finish_test_file "test_comfyui_ufw_and_pid"

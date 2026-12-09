@@ -443,9 +443,9 @@ require_distro() {
 # ============ 公共校验器：合法返回 0，非法打印原因返回 1 ============
 v_ssh_port() {
   local p="$1"
-  [[ "${p}" =~ ^[0-9]+$ ]]           || { printf '端口须为数字\n' >&2; return 1; }
-  (( p >= 1024 && p <= 65535 ))      || { printf '端口需在 1024-65535\n' >&2; return 1; }
-  [[ "${p}" != "22" && "${p}" != "2222" ]] || { printf '避开常用端口 22/2222\n' >&2; return 1; }
+  [[ "${p}" =~ ^[1-9][0-9]*$ ]]           || { printf '端口须为正整数且不含前导零\n' >&2; return 1; }
+  (( 10#${p} >= 1024 && 10#${p} <= 65535 )) || { printf '端口需在 1024-65535\n' >&2; return 1; }
+  [[ "$((10#${p}))" != "22" && "$((10#${p}))" != "2222" ]] || { printf '避开常用端口 22/2222\n' >&2; return 1; }
   return 0
 }
 v_user() {
@@ -454,13 +454,16 @@ v_user() {
 }
 v_ports_list() {
   local s="$1" p
+  local -a _ps=()
   [[ -z "${s}" ]] && return 0
-  for p in ${s//,/ }; do
-    [[ "${p}" =~ ^[0-9]+$ ]] && (( p >= 1 && p <= 65535 )) || { printf '端口列表含非法项：%s\n' "${p}" >&2; return 1; }
+  IFS=', ' read -ra _ps <<< "${s}"
+  for p in "${_ps[@]}"; do
+    [[ -n "${p}" ]] || continue
+    [[ "${p}" =~ ^[1-9][0-9]*$ ]] && (( 10#${p} >= 1 && 10#${p} <= 65535 )) || { printf '端口列表含非法项：%s\n' "${p}" >&2; return 1; }
   done
   return 0
 }
-v_posint() { [[ "$1" =~ ^[0-9]+$ ]] || { printf '须为正整数\n' >&2; return 1; }; }
+v_posint() { [[ "$1" =~ ^[1-9][0-9]*$ ]] || { printf '须为正整数\n' >&2; return 1; }; }
 v_ip() {
   # 仅 IPv4（a.b.c.d）；fail2ban 的 banip/unbanip 也接受 IPv6，本脚本不处理
   local ip="$1" IFS=. parts p
@@ -507,11 +510,13 @@ eff_val() {   # eff_val <ssh_eff 输出> <键名>：取该键生效值，缺失�
   printf '%s' "${v:-未知}"
 }
 
-sshd_port() {   # sshd 实际生效端口；读不到输出空串
+sshd_port() {   # sshd_port [ssh_eff输出]：sshd 实际生效端口；读不到输出空串
   # 不用 `awk '/^port /{print $2; exit}'`：awk 提前退出会让 sshd 收到 SIGPIPE（141），
   # 在 set -o pipefail 下整条管道非零 → 赋值失败 → ERR trap 裸奔退出。
-  local p
-  p="$(sshd -T 2>/dev/null | awk '/^port /{p=$2} END{print p}' | tr -d '\r')" || true
+  local eff p
+  if (( $# > 0 )); then eff="$1"; else eff="$(ssh_eff)"; fi
+  [[ -n "${eff}" ]] || { printf ''; return 0; }
+  p="$(awk '/^port /{p=$2} END{print p}' <<<"${eff}" | tr -d '\r')" || true
   [[ "${p}" =~ ^[0-9]+$ ]] || { printf ''; return 0; }
   printf '%s' "${p}"
 }
@@ -529,40 +534,41 @@ fw_status_numbered() {   # `ufw status numbered` 原始输出（含 Status 与�
   # 不写成 `ufw status | grep -q`：grep 匹配即退出会让 ufw 收 SIGPIPE（141），
   # 在 set -o pipefail 下把「有规则」误判成「无规则」
   local out
-  out="$(ufw status numbered 2>/dev/null)" || true
+  out="$(LC_ALL=C ufw status numbered 2>/dev/null)" || true
   printf '%s' "${out}"
 }
-fw_status_plain() {   # `ufw status` 原始输出（规则行的第一个字段就是 "端口/协议"，用于精确匹配）
+fw_status_verbose() {   # `ufw status verbose` 原始输出（含 Default/Logging 行与规则表）
   local out
-  out="$(ufw status 2>/dev/null)" || true
-  printf '%s' "${out}"
-}
-fw_status_verbose() {   # `ufw status verbose` 原始输出（唯一带 Default/Logging 行的输出）
-  local out
-  out="$(ufw status verbose 2>/dev/null)" || true
+  out="$(LC_ALL=C ufw status verbose 2>/dev/null)" || true
   printf '%s' "${out}"
 }
 fw_added() {   # `ufw show added` 原始输出（规则行形如 "ufw allow 22/tcp"）
   # 唯一在 ufw 未启用时也列规则的来源：未启用时 `ufw status` 只回 "Status: inactive"、
   # 一条规则都不列，但规则实际已写入 /etc/ufw/user.rules。首次初始化的自检必须靠它。
   local out
-  out="$(ufw show added 2>/dev/null)" || true
+  out="$(LC_ALL=C ufw show added 2>/dev/null)" || true
   printf '%s' "${out}"
 }
 FW_RAW=""    # 带编号规则快照（删除要按 ufw 自己的编号；仅 ufw 启用时有意义）
-FW_PLAIN=""  # 规则快照（精确匹配用）
-FW_VERB=""   # 默认策略/日志快照
+FW_VERB=""   # 默认策略/日志与规则快照
 FW_ADDED=""  # `ufw show added` 快照（未启用时的规则来源）
 fw_refresh() {
   if ! command -v ufw >/dev/null 2>&1; then
-    FW_RAW=""; FW_PLAIN=""; FW_VERB=""; FW_ADDED=""
+    FW_RAW=""; FW_VERB=""; FW_ADDED=""
     return 0
   fi
-  FW_RAW="$(fw_status_numbered)"; FW_PLAIN="$(fw_status_plain)"; FW_VERB="$(fw_status_verbose)"
+  FW_RAW="$(fw_status_numbered)"; FW_VERB="$(fw_status_verbose)"
   if [[ "$(fw_state)" == "active" ]]; then FW_ADDED=""; else FW_ADDED="$(fw_added)"; fi
   return 0
 }
 fw_first_line() { printf '%s' "${1%%$'\n'*}"; }   # 取首行：代替 `| head -n 1`（head 早退会 SIGPIPE 上游）
+fw_state_quick() {   # 轻量只读状态（主菜单重绘用：只调用一次 ufw status）
+  if ! command -v ufw >/dev/null 2>&1; then printf '未安装'; return 0; fi
+  local out s
+  out="$(LC_ALL=C ufw status 2>/dev/null)" || true
+  s="$(sed -n 's/^Status: \(.*\)$/\1/p' <<<"${out}")"
+  printf '%s' "$(fw_first_line "${s:-未知}")"
+}
 fw_state() {   # active / inactive / 未安装 / 未知
   if ! command -v ufw >/dev/null 2>&1; then printf '未安装'; return 0; fi
   local s
@@ -584,11 +590,14 @@ fw_rule_count() {
   n="$(grep -cE '^\[[[:space:]]*[0-9]+\]' <<<"${FW_RAW}" || true)"
   printf '%s' "${n:-0}"
 }
-fw_has_rule() {   # fw_has_rule <端口/协议>：ufw 启用时读 status，未启用时读 show added（调用前需 fw_refresh）
-  # 用「首字段全等」而非 grep -w：端口范围规则 1000:2000/tcp 会被 -w 误判为含 1000/tcp
+fw_has_rule() {   # fw_has_rule <端口/协议>：ufw 启用时读 verbose，未启用时读 show added（调用前需 fw_refresh）
+  # 用「首字段全等 + ALLOW/LIMIT 且非 OUT/FWD」：避免端口范围 1000:2000/tcp 与 DENY/REJECT/ALLOW OUT/(v6) 误判
   [[ -n "$1" ]] || return 1
   if [[ "$(fw_state)" == "active" ]]; then
-    awk -v s="$1" '$1==s{f=1} END{exit !f}' <<<"${FW_PLAIN}"
+    awk -v s="$1" '
+      $1 == s && ($2 == "ALLOW" || $2 == "LIMIT") && $3 != "OUT" && $3 != "FWD" { f=1 }
+      END { exit !f }
+    ' <<<"${FW_VERB}"
   else
     # 未启用时 status 不列规则，改查 show added：同时匹配 `ufw allow 22/tcp`
     # 与 `ufw allow from <来源> to any port 22 proto tcp` 两种形态
@@ -612,6 +621,15 @@ user_is_nonroot() {   # user_is_nonroot <用户>：管理员账号不得是 UID 
   uid="$(id -u "$1" 2>/dev/null)" || return 1
   [[ "${uid}" =~ ^[0-9]+$ ]] && (( uid > 0 ))
 }
+add_nonroot_user() {   # 兼容 Debian 13 (trixie) 移除 --gecos 改用 --comment
+  local help_out
+  help_out="$(adduser --help 2>&1)" || true
+  if grep -q -- '--comment' <<<"${help_out}"; then
+    adduser --comment "" "$1"
+  else
+    adduser --gecos "" "$1"
+  fi
+}
 
 
 human_users() {   # 可登录普通用户（UID 1000..59999 且 shell 可用）
@@ -628,7 +646,7 @@ human_users() {   # 可登录普通用户（UID 1000..59999 且 shell 可用）
 admin_from_allowusers() {   # 有效 AllowUsers 中「唯一且存在的非 root 用户」；否则输出空
   local eff raw tok
   local -a users=()
-  eff="$(ssh_eff)"
+  if (( $# > 0 )); then eff="$1"; else eff="$(ssh_eff)"; fi
   [[ -n "${eff}" ]] || return 0
   raw="$(awk 'tolower($1)=="allowusers"{for(i=2;i<=NF;i++) print $i}' <<<"${eff}")"
   while IFS= read -r tok; do
@@ -647,7 +665,11 @@ auto_detect_admin() {   # 仅只读探测：未指定或账号失效时尝试从
   if [[ -n "${ADMIN_USER}" ]] && user_exists "${ADMIN_USER}" && user_is_nonroot "${ADMIN_USER}"; then
     return 0
   fi
-  auto_u="$(admin_from_allowusers)"
+  if (( $# > 0 )); then
+    auto_u="$(admin_from_allowusers "$1")"
+  else
+    auto_u="$(admin_from_allowusers)"
+  fi
   [[ -n "${auto_u}" ]] && ADMIN_USER="${auto_u}"
   return 0
 }
@@ -691,7 +713,7 @@ select_admin_user() {
     read -rp "管理员用户（输入编号）（回车=取消）: " u || die "输入中断"
     [[ -n "${u}" ]] || return 1
     if [[ "${u}" =~ ^[0-9]+$ ]]; then
-      if (( u == 0 )); then
+      if (( 10#${u} == 0 )); then
         if (( ! allow_new )); then
           warn "当前场景不允许创建新用户"
           continue
@@ -712,8 +734,8 @@ select_admin_user() {
         done
         continue
       fi
-      if (( ${#cands[@]} > 0 )) && (( u >= 1 && u <= ${#cands[@]} )); then
-        ADMIN_USER="${cands[u - 1]}"
+      if (( ${#cands[@]} > 0 )) && (( 10#${u} >= 1 && 10#${u} <= ${#cands[@]} )); then
+        ADMIN_USER="${cands[10#${u} - 1]}"
         return 0
       fi
       warn "无效编号：请输入 0-${#cands[@]}"
@@ -764,8 +786,8 @@ resolve_admin_user() {
       return 1
     fi
     if [[ "${u}" =~ ^[0-9]+$ ]]; then
-      if (( ${#cands[@]} > 0 )) && (( u >= 1 && u <= ${#cands[@]} )); then
-        ADMIN_USER="${cands[u - 1]}"
+      if (( ${#cands[@]} > 0 )) && (( 10#${u} >= 1 && 10#${u} <= ${#cands[@]} )); then
+        ADMIN_USER="${cands[10#${u} - 1]}"
         return 0
       fi
       warn "无效编号：请输入 1-${#cands[@]}，或用户名"
@@ -943,13 +965,22 @@ ak_write_lines() {   # 用 AK_LINES 原子替换 authorized_keys（保留属主�
   tmp="${ak}.tmp.$$"
   AK_TMP="${tmp}"
   if ! install -m 600 -o "${u}" -g "${gid}" /dev/null "${tmp}"; then
+    rm -f -- "${tmp}"
+    AK_TMP=""
     die_action "无法在 ${h}/.ssh 创建临时文件（检查属主与权限）"
     return 1
   fi
   if (( ${#AK_LINES[@]} > 0 )); then
-    printf '%s\n' "${AK_LINES[@]}" > "${tmp}"
+    if ! printf '%s\n' "${AK_LINES[@]}" > "${tmp}"; then
+      rm -f -- "${tmp}"
+      AK_TMP=""
+      die_action "写入临时公钥文件失败"
+      return 1
+    fi
   fi
   if ! { chown "${u}:${gid}" "${tmp}" && chmod 600 "${tmp}" && mv -f "${tmp}" "${ak}"; }; then
+    rm -f -- "${tmp}"
+    AK_TMP=""
     die_action "替换 ${ak} 失败（临时文件已清理）"
     return 1
   fi
@@ -963,11 +994,27 @@ ak_write_lines() {   # 用 AK_LINES 原子替换 authorized_keys（保留属主�
 # ============ 状态探测：fail2ban ============
 f2b_installed() { command -v fail2ban-client >/dev/null 2>&1; }
 
-jail_val() {   # 从 jail.local 读键值；文件或键缺失输出空串
+jail_val() {   # 从 jail.local 的 [sshd] 段读键值；文件或键缺失输出空串
   # 不用 `awk ... exit` / `| head -1`：上游收 SIGPIPE（141）在 pipefail 下会让赋值失败
   local v=""
   if [[ -f "${JAIL}" ]]; then
-    v="$(awk -F'[[:space:]]*=[[:space:]]*' -v k="${1}" '$1==k{v=$2} END{print v}' "${JAIL}" | tr -d '\r')" || true
+    v="$(awk -v k="${1}" '
+      /^[[:space:]]*\[/ {
+        sec = $0
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", sec)
+        in_sec = (sec == "[sshd]")
+        next
+      }
+      in_sec && $0 ~ /^[[:space:]]*[^#;[:space:]]+[[:space:]]*=/ {
+        pos = index($0, "=")
+        key = substr($0, 1, pos - 1)
+        val = substr($0, pos + 1)
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", val)
+        if (key == k) v = val
+      }
+      END { print v }
+    ' "${JAIL}" | tr -d '\r')" || true
   fi
   printf '%s' "${v}"
 }
@@ -988,7 +1035,7 @@ f2b_param() {   # f2b_param <键> <默认值>：jail.local 有值优先，否则
 swap_active() { [[ -n "$(swapon --show 2>/dev/null)" ]]; }
 swap_summary() {
   local s
-  s="$(free -h 2>/dev/null | awk '/^Swap:/{print $2}')" || true
+  s="$(LC_ALL=C free -h 2>/dev/null | awk '/^Swap:/{print $2}')" || true
   if [[ -z "${s}" || "${s}" == "0B" || "${s}" == "0" ]]; then printf '未启用'; else printf '%s' "${s}"; fi
 }
 swappiness_now() {
@@ -1035,14 +1082,14 @@ systemd_present() {
 }
 ua_enabled() {
   [[ -f "${UA_FILE}" ]] || return 1
-  grep -q 'APT::Periodic::Update-Package-Lists "[1-9]' "${UA_FILE}" || return 1
-  grep -q 'APT::Periodic::Unattended-Upgrade "[1-9]' "${UA_FILE}" || return 1
+  grep -qE '^[[:space:]]*APT::Periodic::Update-Package-Lists "[1-9]' "${UA_FILE}" || return 1
+  grep -qE '^[[:space:]]*APT::Periodic::Unattended-Upgrade "[1-9]' "${UA_FILE}" || return 1
   return 0
 }
 ua_state() { if ua_enabled; then printf '已启用'; else printf '未启用'; fi; }
 ntp_active() {
   local out
-  out="$(timedatectl 2>/dev/null)" || true
+  out="$(LC_ALL=C timedatectl 2>/dev/null)" || true
   grep -q 'NTP service: active' <<<"${out}"
 }
 cur_tz() {
@@ -1062,10 +1109,17 @@ pkg_installed() {
   st="$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null)" || true
   [[ "${st}" == *"install ok installed"* ]]
 }
-missing_pkgs() {   # 输出未安装的包名（空格分隔）
-  local p
+missing_pkgs() {   # 输出未安装的包名（空格分隔，单次 dpkg-query 批量查询）
+  local out pkg st p
+  local -A installed=()
+  (( $# > 0 )) || return 0
+  out="$(dpkg-query -W -f='${Package}\t${Status}\n' "$@" 2>/dev/null || true)"
+  while IFS=$'\t' read -r pkg st; do
+    [[ -n "${pkg}" ]] || continue
+    [[ "${st}" == *"install ok installed"* ]] && installed["${pkg}"]=1
+  done <<< "${out}"
   for p in "$@"; do
-    pkg_installed "${p}" || printf '%s ' "${p}"
+    [[ -n "${installed[${p}]:-}" ]] || printf '%s ' "${p}"
   done
 }
 apt_pending_count() {
@@ -1434,7 +1488,7 @@ _disp_w() {
   while (( i < ${#s} )); do
     c="${s:i:1}"
     printf -v n '%d' "'${c}"
-    (( n < 0 )) && n=$(( -n ))
+    (( n < 0 )) && n=$(( n + 256 ))
     if (( n < 128 )); then
       w=$((w+1)); i=$((i+1))
     elif (( n <= 255 )); then
@@ -1509,9 +1563,9 @@ ask_menu() {
   while :; do
     read -rp "${prompt} [0-${max}]（回车=${zero}）: " input || die "输入中断"
     input="${input:-0}"
-    if [[ "${input}" =~ ^[0-9]+$ ]] && (( input <= max )); then
+    if [[ "${input}" =~ ^[0-9]+$ ]] && (( 10#${input} <= max )); then
       # shellcheck disable=SC2034  # 由调用方读取
-      UI_REPLY="${input}"; return 0
+      UI_REPLY="$((10#${input}))"; return 0
     fi
     warn "无效输入：请输入 0-${max}"
   done
@@ -1530,8 +1584,8 @@ backup_file() {
     stamp="$(date +%Y%m%d-%H%M%S)"
     dir="${BK_ROOT}/${stamp}"
     if [[ "${dir}" != "${newest}" ]]; then
-      mkdir -p "${dir}"
-      mv "${newest}/${base}" "${dir}/${base}"
+      mkdir -p "${dir}" || return 1
+      mv "${newest}/${base}" "${dir}/${base}" || return 1
       # 只在原目录已空时移除，绝不删掉同目录里的其他备份
       rmdir -- "${newest}" 2>/dev/null || true
     fi
@@ -1542,8 +1596,8 @@ backup_file() {
   fi
   stamp="$(date +%Y%m%d-%H%M%S)"
   dir="${BK_ROOT}/${stamp}"
-  mkdir -p "${dir}"
-  cp -a "${path}" "${dir}/"
+  mkdir -p "${dir}" || return 1
+  cp -a "${path}" "${dir}/" || return 1
   bk_prune
   printf '%s已备份 %s -> %s/%s\n' "${C_G}" "${path}" "${dir}" "${C_0}" >&2
   printf '%s' "${dir}"
@@ -1577,13 +1631,13 @@ apt_install_pkgs() {   # apt_install_pkgs <pkg...>: 缺索引或安装失败时�
     log "检测到本地 apt 索引为空，先刷新索引"
     apt_update_index || return 1
   fi
-  if DEBIAN_FRONTEND=noninteractive apt-get install -y "$@"; then
+  if DEBIAN_FRONTEND=noninteractive apt-get install -y -- "$@"; then
     return 0
   fi
   if (( ! APT_UPDATED )); then
     warn "安装失败，尝试先刷新 apt 索引后重试"
     apt_update_index || return 1
-    DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" && return 0
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -- "$@" && return 0
   fi
   return 1
 }
@@ -1596,7 +1650,7 @@ install_missing_base() {
     return 0
   fi
   printf '缺少必要包：%s\n' "${miss}"
-  if ! ask_yesno "确认安装以上必要包？" n; then
+  if ! ask_yesno "确认安装以上必要包？" y; then
     log "已取消安装必要包"
     return 1
   fi
@@ -1675,7 +1729,8 @@ base_do_update() {
 }
 
 base_do_extra() {
-  local sel miss
+  local sel miss p
+  local -a sel_pkgs=() valid_pkgs=() miss_arr=()
   read -rp "额外工具（空格分隔；none=不装）（回车=默认 ${TOOLS_EXTRA_DEFAULT}）: " sel || die "输入中断"
   sel="${sel:-${TOOLS_EXTRA_DEFAULT}}"
   [[ "${sel}" == "none" ]] && sel=""
@@ -1683,14 +1738,27 @@ base_do_extra() {
     log "未选择额外工具"
     return 0
   fi
-  miss="$(missing_pkgs ${sel})"
+  read -ra sel_pkgs <<< "${sel}"
+  for p in "${sel_pkgs[@]}"; do
+    [[ -n "${p}" ]] || continue
+    if [[ ! "${p}" =~ ^[a-z0-9][a-z0-9+.:-]+$ ]]; then
+      die_action "非法包名：${p}"
+      return 1
+    fi
+    valid_pkgs+=("${p}")
+  done
+  if (( ${#valid_pkgs[@]} == 0 )); then
+    log "未选择额外工具"
+    return 0
+  fi
+  miss="$(missing_pkgs "${valid_pkgs[@]}")"
   if [[ -z "${miss}" ]]; then
     log "所选工具已全部安装（已满足）"
     return 0
   fi
+  read -ra miss_arr <<< "${miss}"
   log "安装：${miss}"
-  # shellcheck disable=SC2086
-  if ! apt_install_pkgs ${miss}; then
+  if ! apt_install_pkgs "${miss_arr[@]}"; then
     die_action "安装失败：${miss}（检查网络/源后重试）"
     return 1
   fi
@@ -1759,15 +1827,21 @@ base_do_clean() {
 }
 
 base_menu() {
-  local n miss extra_state ok_m no_m st_pend st_miss st_ua st_reb
+  local n miss all_miss extra_state ok_m no_m st_pend st_miss st_ua st_reb
   while :; do
     n="$(apt_pending_count)"
-    miss="$(missing_pkgs ${BASE})"
+    # shellcheck disable=SC2086
+    all_miss=" $(missing_pkgs ${BASE} ${TOOLS_EXTRA_DEFAULT}) "
+    miss=""
     extra_state=""
     if (( UI_UTF8 )); then ok_m="✓"; no_m="✗"; else ok_m="+"; no_m="-"; fi
     local p
+    for p in ${BASE}; do
+      [[ "${all_miss}" == *" ${p} "* ]] && miss+="${p} "
+    done
+    miss="${miss% }"
     for p in ${TOOLS_EXTRA_DEFAULT}; do
-      if pkg_installed "${p}"; then extra_state+="${p}${ok_m} "; else extra_state+="${p}${no_m} "; fi
+      if [[ "${all_miss}" == *" ${p} "* ]]; then extra_state+="${p}${no_m} "; else extra_state+="${p}${ok_m} "; fi
     done
     if [[ "${n}" -eq 0 ]]; then st_pend="$(ui_badge ok "无（已是最新）")"
     else st_pend="$(ui_badge warn "${n} 项待升级/移除")"; fi
@@ -2181,10 +2255,10 @@ user_do_key_del() {
   while :; do
     read -rp "删除第几行？[1-${n}]（回车=取消）: " pick || die "输入中断"
     [[ -z "${pick}" ]] && return 0
-    if [[ "${pick}" =~ ^[0-9]+$ ]] && (( pick >= 1 && pick <= n )); then break; fi
+    if [[ "${pick}" =~ ^[0-9]+$ ]] && (( 10#${pick} >= 1 && 10#${pick} <= n )); then break; fi
     warn "无效输入：请输入 1-${n}"
   done
-  del="${idx[pick - 1]}"
+  del="${idx[10#${pick} - 1]}"
   printf '将删除：%s\n' "${raw[del]}"
   if ! ask_yesno "确认删除这一行？" n; then return 0; fi
   AK_LINES=()
@@ -2209,7 +2283,7 @@ user_do_switch() {
       ADMIN_USER="${previous}"
       return 0
     fi
-    if ! adduser --gecos "" "${u}"; then
+    if ! add_nonroot_user "${u}"; then
       ADMIN_USER="${previous}"
       die_action "创建用户 ${u} 失败（见上方 adduser 输出）"
       return 1
@@ -2725,8 +2799,18 @@ ufw_precheck() {   # ufw_precheck <当前端口> <目标端口>：UFW active 时
   return 0
 }
 
+ssh_harden_restore_hard() {
+  local existed="$1" bak="$2"
+  if (( existed )) && [[ -n "${bak}" && -f "${bak}/01-hardening.conf" ]]; then
+    cp -a "${bak}/01-hardening.conf" "${HARD}" 2>/dev/null || true
+  elif (( ! existed )); then
+    rm -f -- "${HARD}"
+  fi
+}
+
 ssh_harden() {   # ssh_harden <目标端口>：写 drop-in + 双闸门；成功 0，拒绝 1
   local target="$1" cur actual listening ports migration=0 HARDEN_ALLOWUSERS="" eff_now login_hint_user gate1_prompt
+  local hard_existed=0 prev_bak="" port_listening=1
   [[ -f "${SSHD_CFG}" ]] || { die_action "未找到 ${SSHD_CFG}"; return 1; }
   grep -qiE '^[[:space:]]*Include[[:space:]]' "${SSHD_CFG}" || \
     { die_action "需先在 sshd_config 启用 Include drop-in（本流程依赖 drop-in 覆盖）"; return 1; }
@@ -2752,7 +2836,11 @@ ssh_harden() {   # ssh_harden <目标端口>：写 drop-in + 双闸门；成功 
   printf -v desired 'Port %s\nPermitRootLogin no\nPasswordAuthentication no\nPubkeyAuthentication yes\nAllowUsers %s\nMaxAuthTries 3' \
     "${target}" "${HARDEN_ALLOWUSERS}"
   eff_now="$(ssh_eff)"
-  if [[ -f "${HARD}" ]] && [[ "$(cat "${HARD}")" == "${desired}" ]] \
+  if command -v ss >/dev/null 2>&1; then
+    ports="$(ss_listen_ports)"
+    grep -qE "[:.]${target}$" <<<"${ports}" || port_listening=0
+  fi
+  if (( port_listening )) && [[ -f "${HARD}" ]] && [[ "$(cat "${HARD}")" == "${desired}" ]] \
      && grep -qx 'passwordauthentication no' <<<"${eff_now}" \
      && grep -qx 'permitrootlogin no' <<<"${eff_now}" \
      && grep -qx "port ${target}" <<<"${eff_now}" \
@@ -2763,22 +2851,28 @@ ssh_harden() {   # ssh_harden <目标端口>：写 drop-in + 双闸门；成功 
   fi
   do_scan_dropins
 
-  backup_file "${HARD}" >/dev/null || true
+  if [[ -f "${HARD}" ]]; then
+    hard_existed=1
+    prev_bak="$(backup_file "${HARD}")" || true
+  fi
   if ! printf '%s\n' "${desired}" > "${HARD}"; then
+    ssh_harden_restore_hard "${hard_existed}" "${prev_bak}"
     die_action "写入 ${HARD} 失败"
     return 1
   fi
 
-  # sshd -t 语法校验（失败即退出，防止坏配置压死 ssh）
+  # sshd -t 语法校验（失败即还原并退出，防止坏配置压死 ssh）
   if ! sshd -t; then
-    die_action "sshd -t 校验失败。请检查 ${HARD}；可用备份还原：${BK_ROOT}/"
+    ssh_harden_restore_hard "${hard_existed}" "${prev_bak}"
+    die_action "sshd -t 校验失败，已还原 ${HARD}。可用备份目录核查：${BK_ROOT}/"
     return 1
   fi
 
   # sshd -T 验证实际生效值
   actual="$(sshd_port)"
   if [[ "${actual}" != "${target}" ]]; then
-    die_action "sshd -T 实际端口 ${actual:-未知} != 期望 ${target}"
+    ssh_harden_restore_hard "${hard_existed}" "${prev_bak}"
+    die_action "sshd -T 实际端口 ${actual:-未知} != 期望 ${target}（已还原 ${HARD}）"
     warn "多半是 ${SSHD_D}/ 下的覆盖文件抢了优先权（先出现者优先）；请检查后重试"
     return 1
   fi
@@ -2791,7 +2885,8 @@ ssh_harden() {   # ssh_harden <目标端口>：写 drop-in + 双闸门；成功 
     gate1_prompt="已用新终端验证过 ${HARDEN_ALLOWUSERS%%@*} 的密钥登录吗？"
   fi
   if ! ask_yesno "${gate1_prompt}" n; then
-    warn "先验证密钥登录再加固。本程序尚未 reload ssh，当前 ssh 配置未变，可安全返回"
+    ssh_harden_restore_hard "${hard_existed}" "${prev_bak}"
+    warn "先验证密钥登录再加固。已还原 ${HARD} 且未 reload ssh，当前 ssh 配置未变，可安全返回"
     return 1
   fi
 
@@ -2843,9 +2938,11 @@ ssh_harden() {   # ssh_harden <目标端口>：写 drop-in + 双闸门；成功 
   if (( migration == 1 )) && command -v ufw >/dev/null 2>&1; then
     fw_refresh
     if [[ "$(fw_state)" == "active" ]] && fw_has_rule "${cur}/tcp"; then
-      # || true：删不存在的规则时 ufw 返回 1，不该因此把整个流程判失败
-      ufw delete allow "${cur}/tcp" || warn "删除 ${cur}/tcp 规则失败，请手动执行：ufw delete allow ${cur}/tcp"
-      log "已移除 ${cur}/tcp 临时放行规则（ufw）"
+      if ufw delete allow "${cur}/tcp"; then
+        log "已移除 ${cur}/tcp 临时放行规则（ufw）"
+      else
+        warn "删除 ${cur}/tcp 规则失败，请手动执行：ufw delete allow ${cur}/tcp"
+      fi
     fi
   fi
   printf '\n'
@@ -2911,6 +3008,10 @@ fw_prepare_for_ssh() {   # fw_prepare_for_ssh <当前端口> <目标端口>
   # 顺序不能反：若规则真缺失，先 enable 会当场切断当前 SSH 会话，报错信息都送不到用户手里
   if ! fw_has_rule "${target}/tcp"; then
     die_action "ufw 中未见 ${target}/tcp 放行规则，拒绝启用（防锁死）。请检查 ufw 输出后重试"
+    return 1
+  fi
+  if [[ "${cur}" != "${target}" ]] && ! fw_has_rule "${cur}/tcp"; then
+    die_action "ufw 中未见迁移期旧端口 ${cur}/tcp 放行规则，拒绝启用（防锁死）。请检查 ufw 输出后重试"
     return 1
   fi
   if [[ "$(fw_state)" != "active" ]]; then
@@ -2998,7 +3099,10 @@ fw_do_delete() {
   while :; do
     read -rp "删除第几条？[1-${count}]（回车=返回）: " num || die "输入中断"
     [[ -z "${num}" ]] && return 0
-    if [[ "${num}" =~ ^[0-9]+$ ]] && (( num >= 1 )) && (( num <= count )); then break; fi
+    if [[ "${num}" =~ ^[0-9]+$ ]] && (( 10#${num} >= 1 )) && (( 10#${num} <= count )); then
+      num="$((10#${num}))"
+      break
+    fi
     warn "无效输入：请输入 1-${count}"
   done
   rule="$(fw_rule_line "${num}")"
@@ -3010,9 +3114,11 @@ fw_do_delete() {
     warn "这是当前 SSH 端口的放行规则：删除会立刻断开当前连接，若没有其他端口可用就是锁死"
   fi
   if ask_yesno "确认删除这条规则？" n; then
-    # || true：编号可能已被并发改动，ufw 拒绝删除时不该中断脚本
-    ufw --force delete "${num}" || warn "删除编号 ${num} 失败（列表可能已变化），请重开菜单核对"
-    log "已删除编号 ${num}"
+    if ufw --force delete "${num}"; then
+      log "已删除编号 ${num}"
+    else
+      warn "删除编号 ${num} 失败（列表可能已变化），请重开菜单核对"
+    fi
     fw_refresh
   fi
   return 0
@@ -3153,30 +3259,32 @@ fw_do_restore() {
   while :; do
     read -rp "恢复第几份？[1-${#backs[@]}]（回车=返回）: " pick || die "输入中断"
     [[ -z "${pick}" ]] && return 0
-    if [[ "${pick}" =~ ^[0-9]+$ ]] && (( pick >= 1 )) && (( pick <= ${#backs[@]} )); then break; fi
+    if [[ "${pick}" =~ ^[0-9]+$ ]] && (( 10#${pick} >= 1 )) && (( 10#${pick} <= ${#backs[@]} )); then break; fi
     warn "无效输入：请输入 1-${#backs[@]}"
   done
-  d="${backs[$((pick - 1))]}"
+  d="${backs[$((10#${pick} - 1))]}"
   printf '将用 %s01-hardening.conf 覆盖 %s，内容：\n' "${d}" "${HARD}"
   cat "${d}01-hardening.conf"
   if ! ask_yesno "确认恢复？" n; then return 0; fi
-  prev="$(backup_file "${HARD}")"
+  cur="$(sshd_port)"
+  prev="$(backup_file "${HARD}")" || true
   if ! cp -a "${d}01-hardening.conf" "${HARD}"; then
     die_action "复制备份文件到 ${HARD} 失败"
     return 0
   fi
   if ! sshd -t; then
     warn "恢复后的文件语法校验失败，已还原恢复前的版本"
-    if [[ -n "${prev}" ]]; then cp -a "${prev}/01-hardening.conf" "${HARD}"; fi
+    if [[ -n "${prev}" ]]; then cp -a "${prev}/01-hardening.conf" "${HARD}"; else rm -f -- "${HARD}"; fi
     return 0
   fi
   log "已恢复 ${HARD}"
 
-  # 铁律：端口变了要先确保 ufw 放行，再重启 sshd
+  # 铁律：先确保 ufw 放行目标端口，再重启 sshd
   newport="$(awk '/^[Pp]ort[[:space:]]/ {p=$2} END{print p}' "${HARD}" | tr -d '\r')" || true
-  cur="$(sshd_port)"
-  if [[ -n "${newport}" && "${newport}" != "${cur}" ]]; then
-    log "备份文件指定端口 ${newport}（当前 sshd 生效端口 ${cur}）"
+  if [[ -n "${newport}" ]]; then
+    if [[ "${newport}" != "${cur}" ]]; then
+      log "备份文件指定端口 ${newport}（原 sshd 生效端口 ${cur:-未知}）"
+    fi
     if command -v ufw >/dev/null 2>&1; then
       fw_refresh
       if [[ "$(fw_state)" == "active" ]] && ! fw_has_rule "${newport}/tcp"; then
@@ -3212,11 +3320,12 @@ fw_menu() {
   while :; do
     fw_refresh
     fw_s="$(fw_state)"
-    sshp="$(sshd_port)"
     eff="$(ssh_eff)"
+    sshp="$(sshd_port "${eff}")"
     e_root="$(eff_val "${eff}" permitrootlogin)"
     e_pwd="$(eff_val "${eff}" passwordauthentication)"
-    e_users="$(eff_val "${eff}" allowusers)"
+    e_users="$(sshd_allowusers_raw "${eff}")"
+    [[ -n "${e_users}" ]] || e_users="未限制"
     e_tries="$(eff_val "${eff}" maxauthtries)"
     hard_users=""
     [[ -f "${HARD}" ]] && hard_users="$(sed -n 's/^AllowUsers[[:space:]]\+//p' "${HARD}" | tr -d '\r')"
@@ -3439,14 +3548,20 @@ f2b_do_ban() {
   ip="$(ask_input "IP 地址" v_ip)" || { warn "输入中断，已取消"; return 0; }
   if [[ "${op}" == "1" ]]; then
     if ask_yesno "确认封禁 ${ip}？" n; then
-      fail2ban-client set sshd banip "${ip}" || warn "封禁失败（该 IP 可能已在封禁列表中）"
-      log "已请求封禁 ${ip}"
+      if fail2ban-client set sshd banip "${ip}"; then
+        log "已请求封禁 ${ip}"
+      else
+        warn "封禁失败（该 IP 可能已在封禁列表中）"
+      fi
     else
       log "已取消"
     fi
   else
-    fail2ban-client set sshd unbanip "${ip}" || warn "解封失败（该 IP 可能不在封禁列表中）"
-    log "已请求解封 ${ip}"
+    if fail2ban-client set sshd unbanip "${ip}"; then
+      log "已请求解封 ${ip}"
+    else
+      warn "解封失败（该 IP 可能不在封禁列表中）"
+    fi
   fi
   printf '\n'
   fail2ban-client status sshd || true
@@ -3471,14 +3586,32 @@ f2b_menu() {
         jail_desc="$(ui_badge warn "未启用")"
       fi
     fi
-    jb="$(jail_val bantime)"; jf="$(jail_val findtime)"; jm="$(jail_val maxretry)"
+    jb=""; jf=""; jm=""; j_port=""
+    if [[ -f "${JAIL}" ]]; then
+      IFS=$'\t' read -r jb jf jm j_port < <(awk '
+        /^[[:space:]]*\[/ {
+          sec = $0; gsub(/^[[:space:]]+|[[:space:]]+$/, "", sec)
+          in_sec = (sec == "[sshd]"); next
+        }
+        in_sec && $0 ~ /^[[:space:]]*[^#;[:space:]]+[[:space:]]*=/ {
+          pos = index($0, "=")
+          k = substr($0, 1, pos - 1); v = substr($0, pos + 1)
+          gsub(/^[[:space:]]+|[[:space:]]+$/, "", k)
+          gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+          if (k == "bantime") b = v
+          else if (k == "findtime") f = v
+          else if (k == "maxretry") m = v
+          else if (k == "port") p = v
+        }
+        END { printf "%s\t%s\t%s\t%s\n", b, f, m, p }
+      ' "${JAIL}" | tr -d '\r') || true
+    fi
     if [[ -z "${jb}" && -z "${jf}" && -z "${jm}" ]]; then
       p_desc="$(ui_badge none "未写入 jail.local")"
     else
       p_desc="bantime ${jb:-?} / findtime ${jf:-?} / maxretry ${jm:-?}"
     fi
     a_port="$(sshd_port)"
-    j_port="$(jail_val port)"
     if [[ -z "${a_port}" ]]; then
       port_desc="$(ui_badge err "sshd 实际端口未知（jail ${j_port:-未写入}）")"
     elif [[ -z "${j_port}" ]]; then
@@ -3564,8 +3697,8 @@ swap_ask_option() {   # "提示" "选项1" "选项2" ... -> SWAP_ANSWER = 选中
       SWAP_ANSWER=""
       return 0
     fi
-    if [[ "${input}" =~ ^[0-9]+$ ]] && (( input >= 1 && input <= max )); then
-      SWAP_ANSWER="${opts[input - 1]}"
+    if [[ "${input}" =~ ^[0-9]+$ ]] && (( 10#${input} >= 1 && 10#${input} <= max )); then
+      SWAP_ANSWER="${opts[10#${input} - 1]}"
       return 0
     fi
     swap_warn "无效输入: ${input}（请输入 1-${max} 的编号）"
@@ -3587,8 +3720,8 @@ swap_ask_value() {   # "提示" "校验正则" "默认值"（默认值必填：�
 }
 
 
-swap_get_mem_mb()     { free -m | awk '/^Mem:/{print $2}'; }
-swap_get_mem_h()      { free -h | awk '/^Mem:/{print $2}'; }
+swap_get_mem_mb()     { LC_ALL=C free -m | awk '/^Mem:/{print $2}'; }
+swap_get_mem_h()      { LC_ALL=C free -h | awk '/^Mem:/{print $2}'; }
 swap_get_swappiness() { sysctl -n vm.swappiness 2>/dev/null || echo '?'; }
 
 swap_get_swappiness_default() {
@@ -3720,7 +3853,7 @@ swap_delete_file() {
 swap_status_line() {
   local mem swap
   mem=$(swap_get_mem_h)
-  swap=$(free -h | awk '/^Swap:/{print $2}')
+  swap=$(LC_ALL=C free -h | awk '/^Swap:/{print $2}')
   if [[ -z "${swap}" || "${swap}" == "0B" || "${swap}" == "0" ]]; then
     swap="未启用"
   fi
@@ -3955,7 +4088,7 @@ swap_do_delete() {
     return 0
   fi
 
-  if awk 'NR>1 && $2=="partition"' /proc/swaps | grep -q .; then
+  if awk 'NR>1 && $2=="partition"{f=1} END{exit !f}' /proc/swaps; then
     swap_info "注: 检测到 swap 分区，本程序只处理 swap 文件，不会触碰分区。"
   fi
 
@@ -4005,7 +4138,10 @@ swap_menu() {
       read -r swap_pick || swap_die "输入中断，退出"
       swap_pick="${swap_pick//[[:space:]]/}"
       [[ -z "${swap_pick}" ]] && swap_pick=0
-      if [[ "${swap_pick}" =~ ^[0-9]+$ ]] && (( swap_pick <= 4 )); then break; fi
+      if [[ "${swap_pick}" =~ ^[0-9]+$ ]] && (( 10#${swap_pick} <= 4 )); then
+        swap_pick="$((10#${swap_pick}))"
+        break
+      fi
       swap_warn "无效输入: ${swap_pick}（请输入 0-4 的编号）"
     done
     case "${swap_pick}" in
@@ -4284,21 +4420,22 @@ chk_warn()  { V_YEL=$((V_YEL+1)); V_LINES+=("! $*"); printf '  %s!%s %s\n' "${C_
 
 run_verify() {
   # 只读：全部结论来自当前系统状态，不从任何缓存推断历史端口/历史选择
-  local actual pwd_auth root_login jail_raw j_port cc disk_usage
+  local eff actual pwd_auth root_login allow_users jail_raw j_port cc disk_usage
   V_RED=0; V_YEL=0; V_OK=0; V_LINES=()
 
   log "1804 VPS Setup 终检"
   printf '\n'
 
   # ---- sshd 实际生效值 ----
-  actual="$(sshd_port)"
+  eff="$(ssh_eff)"
+  actual="$(sshd_port "${eff}")"
   if ! command -v sshd >/dev/null 2>&1; then
     chk_bad "未找到 sshd，无法校验端口/认证策略"
   elif [[ -z "${actual}" ]]; then
     chk_bad "sshd 实际端口无法读取（sshd -T 失败）"
   else
-    pwd_auth="$(eff_val "$(ssh_eff)" passwordauthentication)"
-    root_login="$(eff_val "$(ssh_eff)" permitrootlogin)"
+    pwd_auth="$(eff_val "${eff}" passwordauthentication)"
+    root_login="$(eff_val "${eff}" permitrootlogin)"
     chk_ok "sshd 实际端口 = ${actual}"
     if [[ "${pwd_auth}" == "no" ]]; then chk_ok "passwordauthentication = no"; else chk_bad "passwordauthentication = ${pwd_auth:-未知}（须为 no）"; fi
     if [[ "${root_login}" == "no" ]]; then chk_ok "permitrootlogin = no"; else chk_bad "permitrootlogin = ${root_login:-未知}（须为 no）"; fi
@@ -4375,7 +4512,8 @@ run_verify() {
     echo ""
     printf '## 当前系统状态（实时读取，非缓存）\n\n'
     printf -- '- SSH 端口（sshd -T）： %s\n' "${actual:-未知}"
-    printf -- '- AllowUsers（sshd -T）： %s\n' "$(eff_val "$(ssh_eff)" allowusers)"
+    allow_users="$(sshd_allowusers_raw "${eff}")"
+    printf -- '- AllowUsers（sshd -T）： %s\n' "${allow_users:-未限制}"
     printf -- '- 管理员用户（本次进程）： %s\n' "${ADMIN_USER:-未确定}"
     printf -- '- ufw： %s（入站默认 %s / 出站默认 %s，规则 %s 条）\n' "$(fw_state)" "$(fw_default_in)" "$(fw_default_out)" "$(fw_rule_count)"
     printf -- '- fail2ban： %s；jail port = %s\n' "$(systemctl is-active fail2ban 2>/dev/null || true)" "${jail_raw:-未写入}"
@@ -4766,7 +4904,7 @@ do_standard_init() {
   step_banner 1 "环境概览与云平台确认"
   printf '  发行版： %s\n' "$(grep PRETTY_NAME /etc/os-release 2>/dev/null | cut -d'"' -f2)" || true
   printf '  CPU：    %s 核\n' "$(nproc 2>/dev/null || printf '未知')"
-  printf '  内存：   %s\n' "$(free -h 2>/dev/null | awk '/^Mem:/{print $2}')" || true
+  printf '  内存：   %s\n' "$(LC_ALL=C free -h 2>/dev/null | awk '/^Mem:/{print $2}')" || true
   printf '  磁盘：   %s\n' "$(df -h / 2>/dev/null | awk 'NR==2{print $2"（已用 "$5"）"}')" || true
   cur="$(sshd_port)"
   printf '  SSH 端口： %s\n' "${cur:-$(ui_no '未知（sshd -T 失败）')}"
@@ -4836,7 +4974,7 @@ do_standard_init() {
     fi
   else
     log "创建用户 ${ADMIN_USER}"
-    if ! adduser --gecos "" "${ADMIN_USER}"; then
+    if ! add_nonroot_user "${ADMIN_USER}"; then
       flow_abort "创建用户 ${ADMIN_USER} 失败（见上方 adduser 输出），未继续"
       return 1
     fi
@@ -4863,8 +5001,12 @@ do_standard_init() {
       warn "跳过密码：仅密钥登录仍可用，但 sudo 需要密码或免密"
     fi
   fi
-  log "sudo 免密当前有效状态：$(sudo_state "${ADMIN_USER}")"
-  if ask_yesno "开启 sudo 免密（NOPASSWD）？" n; then
+  local sudo_st
+  sudo_st="$(sudo_state "${ADMIN_USER}")"
+  log "sudo 免密当前有效状态：${sudo_st}"
+  if [[ "${sudo_st}" == "yes" ]]; then
+    log "sudo 免密：已开启（已满足）"
+  elif ask_yesno "开启 sudo 免密（NOPASSWD）？" n; then
     if ! user_do_sudo; then
       flow_abort "sudo 免密配置未成功，未继续"
       return 1
@@ -4945,7 +5087,7 @@ do_standard_init() {
     log "swap 已启用（$(swap_summary)），跳过创建"
   else
     size_mb="$(swap_recommend_mb)"
-    printf '  当前内存： %s；swap 未启用\n' "$(free -h 2>/dev/null | awk '/^Mem:/{print $2}')"
+    printf '  当前内存： %s；swap 未启用\n' "$(LC_ALL=C free -h 2>/dev/null | awk '/^Mem:/{print $2}')"
     printf '  将创建：   /swapfile %sM，写入 fstab 持久化，并设 vm.swappiness=10\n' "${size_mb}"
     if ask_yesno "按以上默认自动创建 swap？" y; then
       if ! run_swap_auto "${size_mb}"; then
@@ -4996,14 +5138,14 @@ do_standard_init() {
 
 # ============ 主菜单 ============
 draw_main_menu() {
-  local sshp keys admin_ok=0
+  local eff sshp keys admin_ok=0
   local st_ssh st_ufw st_adm st_key st_f2b st_swap st_bbr st_ua
   local fw_s swap_s cc
-  auto_detect_admin
-  sshp="$(sshd_port)"
+  eff="$(ssh_eff)"
+  auto_detect_admin "${eff}"
+  sshp="$(sshd_port "${eff}")"
   keys="$(ak_count)"
-  fw_refresh
-  fw_s="$(fw_state)"
+  fw_s="$(fw_state_quick)"
   swap_s="$(swap_summary)"
   cc="$(bbr_cc)"
 

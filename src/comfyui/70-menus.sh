@@ -32,9 +32,11 @@ status_menu() {
     printf '未安装\n'
   fi
   printf '\n[PyTorch]\n'
-  printf 'torch：%s\n' "$(pip_version torch)"
-  printf 'torchvision：%s\n' "$(pip_version torchvision)"
-  printf 'comfyui_manager：%s\n' "$(pip_version comfyui_manager)"
+  local v_torch v_tv v_mgr
+  IFS='|' read -r v_torch v_tv v_mgr <<< "$(pip_versions_triple torch torchvision comfyui_manager)"
+  printf 'torch：%s\n' "${v_torch}"
+  printf 'torchvision：%s\n' "${v_tv}"
+  printf 'comfyui_manager：%s\n' "${v_mgr}"
   printf '\n[服务 / 端口 / 防火墙]\n'
   if unit_exists && systemd_present; then
     systemctl status "${SERVICE_NAME}" --no-pager 2>&1 || true
@@ -151,15 +153,18 @@ mirror_check_all() {
 
 # ============ 菜单：GPU 驱动 ============
 gpu_menu() {
-  local reply
+  local reply g_info g_name g_drv
   while :; do
     scr_clear
     ui_rule
     printf '%s GPU 驱动与 CUDA%s\n' "${C_B}" "${C_0}"
     ui_sep
     if gpu_hardware_present; then
-      ui_kv "GPU" "$(gpu_name)"
-      ui_kv "驱动" "$(gpu_driver_version)"
+      g_info="$(gpu_name_and_driver)"
+      g_name="${g_info%%|*}"
+      g_drv="${g_info#*|}"
+      ui_kv "GPU" "${g_name}"
+      ui_kv "驱动" "${g_drv}"
       ui_kv "驱动包" "$(driver_flavor_label)"
       ui_kv "CUDA" "$(gpu_cuda_version)"
     else
@@ -239,7 +244,7 @@ env_menu() {
 
 env_show() {
   if miniforge_ok; then
-    "${CONDA_BIN}" env list 2>&1 || true
+    HOME="${ROOT_HOME}" "${CONDA_BIN}" env list 2>&1 || true
   else
     printf 'Miniforge/conda 未安装\n'
   fi
@@ -248,18 +253,19 @@ env_show() {
 
 # ============ 菜单：ComfyUI / PyTorch ============
 comfy_menu() {
-  local reply
+  local reply v_torch v_tv v_mgr
   while :; do
     scr_clear
     ui_rule
     printf '%s ComfyUI 与 PyTorch%s\n' "${C_B}" "${C_0}"
     ui_sep
+    IFS='|' read -r v_torch v_tv v_mgr <<< "$(pip_versions_triple torch torchvision comfyui_manager)"
     ui_kv "目录" "${COMFY_DIR}"
     ui_kv "ComfyUI" "$(comfy_summary)"
     ui_kv "Python" "$(env_python_version)"
-    ui_kv "torch" "$(pip_version torch)"
-    ui_kv "torchvision" "$(pip_version torchvision)"
-    ui_kv "Manager" "$(pip_version comfyui_manager)"
+    ui_kv "torch" "${v_torch}"
+    ui_kv "torchvision" "${v_tv}"
+    ui_kv "Manager" "${v_mgr}"
     ui_sep
     ui_item 1 "克隆 / 更新 ComfyUI"
     ui_item 2 "配置 pip 阿里镜像"
@@ -286,12 +292,14 @@ comfy_menu() {
 }
 
 comfy_versions() {
+  local v_torch v_tv v_mgr
+  IFS='|' read -r v_torch v_tv v_mgr <<< "$(pip_versions_triple torch torchvision comfyui_manager)"
   printf '目录：%s\n' "${COMFY_DIR}"
   printf 'ComfyUI：%s\n' "$(comfy_summary)"
   printf 'Python：%s (%s)\n' "$(env_python_version)" "${ENV_PY}"
-  printf 'torch：%s\n' "$(pip_version torch)"
-  printf 'torchvision：%s\n' "$(pip_version torchvision)"
-  printf 'comfyui_manager：%s\n' "$(pip_version comfyui_manager)"
+  printf 'torch：%s\n' "${v_torch}"
+  printf 'torchvision：%s\n' "${v_tv}"
+  printf 'comfyui_manager：%s\n' "${v_mgr}"
   page_wait "按回车返回…"
 }
 
@@ -308,8 +316,18 @@ comfy_update() {
   fi
   after="$(git -C "${COMFY_DIR}" rev-parse --short HEAD 2>/dev/null || true)"
   log "ComfyUI：${before} -> ${after:-未知}"
-  requirements_install || return 1
-  service_restart || return 1
+  if ! requirements_install; then
+    if [[ -n "${before}" && "${before}" != "${after}" ]]; then
+      warn "依赖安装失败；可回滚代码：git -C ${COMFY_DIR} checkout ${before}"
+    fi
+    return 1
+  fi
+  if ! service_restart; then
+    if [[ -n "${before}" && "${before}" != "${after}" ]]; then
+      warn "服务重启失败；可回滚：git -C ${COMFY_DIR} checkout ${before} 后重装 requirements 并重启"
+    fi
+    return 1
+  fi
   warn "若服务异常，可回滚：git -C ${COMFY_DIR} checkout ${before} 后重装 requirements 并重启"
   return 0
 }
@@ -566,7 +584,7 @@ write_manager_security_level() {
   if [[ -f "${cfg}" ]]; then
     backup_file "${cfg}" >/dev/null || true
   fi
-  tmp="$(mktemp)" || { die_action "创建临时文件失败"; return 1; }
+  tmp="${TMPD}/manager-config.ini.new"
   if [[ -f "${cfg}" ]]; then
     if ! awk -v lvl="${level}" '
       BEGIN { done=0; in_def=0; has_def=0 }
@@ -578,7 +596,8 @@ write_manager_security_level() {
         in_def=0; print; next
       }
       /^[[:space:]]*security_level[[:space:]]*=/ {
-        if (!done) { print "security_level = " lvl; done=1; next }
+        if (!done) { print "security_level = " lvl; done=1 }
+        next
       }
       { print }
       END {
@@ -666,15 +685,28 @@ manager_security_action() {
 
 # ============ 菜单：访问方式 ============
 access_menu() {
-  local reply
+  local reply ufw_out ufw_st ufw_port_st
   while :; do
     scr_clear
     ui_rule
     printf '%s 远程访问与防火墙%s\n' "${C_B}" "${C_0}"
     ui_sep
     ui_kv "当前方式" "$(current_access_mode)"
-    ui_kv "UFW" "$(fw_active && printf 'active' || printf 'inactive/未安装')"
-    ui_kv "${PORT}" "$(if fw_has_port; then fw_active && printf '已放行' || printf '已预写（UFW 未启用）'; else printf '未放行'; fi)"
+    if fw_installed; then
+      ufw_out="$(fw_raw)"
+      if [[ "${ufw_out}" == Status:\ active* ]]; then
+        ufw_st="active"
+        if fw_has_port_from_raw "${ufw_out}"; then ufw_port_st="已放行"; else ufw_port_st="未放行"; fi
+      else
+        ufw_st="inactive/未安装"
+        if fw_has_port_from_raw "${ufw_out}"; then ufw_port_st="已预写（UFW 未启用）"; else ufw_port_st="未放行"; fi
+      fi
+    else
+      ufw_st="inactive/未安装"
+      ufw_port_st="未放行"
+    fi
+    ui_kv "UFW" "${ufw_st}"
+    ui_kv "${PORT}" "${ufw_port_st}"
     ui_kv "Manager安全" "$(manager_security_summary)"
     ui_sep
     printf '  %s默认监听 0.0.0.0:%s，无鉴权；公网直连风险自负。%s\n' "${C_Y}" "${PORT}" "${C_0}"
@@ -721,7 +753,7 @@ apply_access_mode() {
   elif env_ok && comfy_present; then
     if ask_yesno "尚未配置开机自启，现在按 ${ACCESS_MODE} 模式写入自启配置？" y; then
       autostart_write || return 1
-      if startd_configured; then
+      if ! systemd_present && startd_configured; then
         startd_launch_bg || return 1
         wait_http_up || warn "服务 60 秒内未响应；查看 ${STARTD_LOG_FILE}"
       fi
@@ -814,6 +846,10 @@ autostart_menu() {
 
 toggle_cpu_mode() {
   if config_has_cpu; then
+    if ! gpu_hardware_present; then
+      die_action "未检测到 NVIDIA GPU，无法切换为 GPU 启动参数"
+      return 1
+    fi
     CPU_MODE=0
     log "切换为 GPU 启动参数"
   else

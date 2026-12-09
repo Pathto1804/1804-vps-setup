@@ -142,7 +142,11 @@ env_create() {
     ENV_PY="${ENV_DIR}/bin/python"
     sync_env_bin
     CUSTOM_TARGET_SET=1
-    if [[ -d "${ENV_DIR}" ]] && ! env_py_minor_ok; then
+    if env_py_minor_ok; then
+      log "已切换到现有 conda 环境：$(env_python_version)"
+      return 0
+    fi
+    if [[ -d "${ENV_DIR}" ]]; then
       HOME="${ROOT_HOME}" "${CONDA_BIN}" env remove -n "${CONDA_ENV_NAME}" -y || {
         die_action "清理旧 ${CONDA_ENV_NAME} 环境失败"; return 1;
       }

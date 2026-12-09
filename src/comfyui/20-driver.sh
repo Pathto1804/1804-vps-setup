@@ -27,19 +27,23 @@ driver_dpkg_owner() {
 }
 
 driver_installed_pkg() {
-  local out pkg ver st first_driver=""
-  out="$(dpkg-query -W -f='${Package}\t${Version}\t${Status}\n' 'nvidia-open' 'cuda-drivers' 'nvidia-driver-*' 2>/dev/null || true)"
+  local out pkg ver st exact_pkg="" branch_pkg="" first_driver=""
+  out="$(dpkg-query -W -f='${Package}\t${Version}\t${Status}\n' \
+    'nvidia-open' 'nvidia-open-*' 'cuda-drivers' 'cuda-drivers-*' 'nvidia-driver-*' 2>/dev/null || true)"
   while IFS=$'\t' read -r pkg ver st; do
     [[ "${st}" == *"install ok installed"* ]] || continue
     if [[ "${pkg}" == "nvidia-open" || "${pkg}" == "cuda-drivers" ]]; then
-      printf '%s' "${pkg}"
-      return 0
+      exact_pkg="${pkg}"
+      break
     fi
-    if [[ -z "${first_driver}" && "${pkg}" =~ ^nvidia-driver-[0-9]+(-open)?$ ]]; then
+    if [[ -z "${branch_pkg}" && "${pkg}" =~ ^(nvidia-open|cuda-drivers)-[0-9]+$ ]]; then
+      branch_pkg="${pkg}"
+    fi
+    if [[ -z "${first_driver}" && "${pkg}" =~ ^nvidia-driver-[0-9]+(-server)?(-open)?$ ]]; then
       first_driver="${pkg}"
     fi
   done <<< "${out}"
-  printf '%s' "${first_driver}"
+  printf '%s' "${exact_pkg:-${branch_pkg:-${first_driver}}}"
 }
 
 apt_pkg_policy() {
@@ -195,6 +199,10 @@ driver_install_path_a() {
   local avail_branches
   avail_branches="$(awk '$1>=580{printf "%s ", $1}' <<< "${branches}")"
   target_branch="$(ask_input_def "Ubuntu 系统源目标大版本（可用 >=580：${avail_branches}）" v_driver_branch "${max}")" || return 1
+  if (( 10#${target_branch} < 580 )); then
+    die_action "v1 要求驱动 >=580，拒绝安装分支 ${target_branch}"
+    return 1
+  fi
   pkg="nvidia-driver-${target_branch}${suffix}"
   pol="$(apt_pkg_policy "${pkg}")"
   inst="${pol%%|*}"
@@ -228,7 +236,7 @@ driver_install_path_b() {
   printf '  1) nvidia-open  （开源内核模块，Turing+ 推荐） 当前: %-16s 候选: %s\n' "${pol_open%%|*}" "${pol_open#*|}"
   printf '  2) cuda-drivers （官方闭源/全兼容稳定版）        当前: %-16s 候选: %s\n' "${pol_cuda%%|*}" "${pol_cuda#*|}"
   printf '  3) 指定驱动大版本号（如 580 / 590）\n\n'
-  if [[ "${cur_pkg}" == "cuda-drivers" ]]; then def="2"; fi
+  if [[ "${cur_pkg}" == cuda-drivers* ]]; then def="2"; fi
   mode="$(ask_input_def "选择安装/升级方式" v_choice_three "${def}")" || return 1
   case "${mode}" in
     1) pkg="nvidia-open" ;;
@@ -297,11 +305,13 @@ cuda_toolkit_install() {
   inst="${pol%%|*}"
   cand="${pol#*|}"
   printf '  cuda-toolkit 当前：%s -> 候选：%s\n' "${inst:-未安装}" "${cand:-未知}"
+  local -a apt_flags=(-y)
   if [[ -n "${inst}" && "${inst}" == "${cand}" ]]; then
     log "cuda-toolkit 已是最新（${inst}）"
     if ! ask_yesno "仍重装 cuda-toolkit？" n; then return 0; fi
+    apt_flags+=(--reinstall)
   fi
-  if ! apt_run install -y cuda-toolkit; then
+  if ! apt_run install "${apt_flags[@]}" cuda-toolkit; then
     die_action "cuda-toolkit 安装失败"
     return 1
   fi
@@ -351,13 +361,15 @@ detect_or_install_driver() {
       fi
       driver_install_action || return 1
       (( DRIVER_CHANGED )) && return 2
-      return 0
+      die_action "未安装或升级驱动，当前仍不满足 >=580 / CUDA 13 要求，已中止"
+      return 1
     fi
     warn "检测到 NVIDIA 硬件，但 nvidia-smi 不可用（驱动未安装或未加载）"
     if ask_yesno "现在安装驱动？安装后必须重启" y; then
       driver_install_action || return 1
       (( DRIVER_CHANGED )) && return 2
-      return 0
+      die_action "未安装驱动，当前无可用 GPU 驱动，已中止"
+      return 1
     fi
     if ask_yesno "不装驱动，改用 CPU 测试模式继续？" n; then
       CPU_MODE=1

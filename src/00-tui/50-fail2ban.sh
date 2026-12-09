@@ -133,14 +133,20 @@ f2b_do_ban() {
   ip="$(ask_input "IP 地址" v_ip)" || { warn "输入中断，已取消"; return 0; }
   if [[ "${op}" == "1" ]]; then
     if ask_yesno "确认封禁 ${ip}？" n; then
-      fail2ban-client set sshd banip "${ip}" || warn "封禁失败（该 IP 可能已在封禁列表中）"
-      log "已请求封禁 ${ip}"
+      if fail2ban-client set sshd banip "${ip}"; then
+        log "已请求封禁 ${ip}"
+      else
+        warn "封禁失败（该 IP 可能已在封禁列表中）"
+      fi
     else
       log "已取消"
     fi
   else
-    fail2ban-client set sshd unbanip "${ip}" || warn "解封失败（该 IP 可能不在封禁列表中）"
-    log "已请求解封 ${ip}"
+    if fail2ban-client set sshd unbanip "${ip}"; then
+      log "已请求解封 ${ip}"
+    else
+      warn "解封失败（该 IP 可能不在封禁列表中）"
+    fi
   fi
   printf '\n'
   fail2ban-client status sshd || true
@@ -165,14 +171,32 @@ f2b_menu() {
         jail_desc="$(ui_badge warn "未启用")"
       fi
     fi
-    jb="$(jail_val bantime)"; jf="$(jail_val findtime)"; jm="$(jail_val maxretry)"
+    jb=""; jf=""; jm=""; j_port=""
+    if [[ -f "${JAIL}" ]]; then
+      IFS=$'\t' read -r jb jf jm j_port < <(awk '
+        /^[[:space:]]*\[/ {
+          sec = $0; gsub(/^[[:space:]]+|[[:space:]]+$/, "", sec)
+          in_sec = (sec == "[sshd]"); next
+        }
+        in_sec && $0 ~ /^[[:space:]]*[^#;[:space:]]+[[:space:]]*=/ {
+          pos = index($0, "=")
+          k = substr($0, 1, pos - 1); v = substr($0, pos + 1)
+          gsub(/^[[:space:]]+|[[:space:]]+$/, "", k)
+          gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+          if (k == "bantime") b = v
+          else if (k == "findtime") f = v
+          else if (k == "maxretry") m = v
+          else if (k == "port") p = v
+        }
+        END { printf "%s\t%s\t%s\t%s\n", b, f, m, p }
+      ' "${JAIL}" | tr -d '\r') || true
+    fi
     if [[ -z "${jb}" && -z "${jf}" && -z "${jm}" ]]; then
       p_desc="$(ui_badge none "未写入 jail.local")"
     else
       p_desc="bantime ${jb:-?} / findtime ${jf:-?} / maxretry ${jm:-?}"
     fi
     a_port="$(sshd_port)"
-    j_port="$(jail_val port)"
     if [[ -z "${a_port}" ]]; then
       port_desc="$(ui_badge err "sshd 实际端口未知（jail ${j_port:-未写入}）")"
     elif [[ -z "${j_port}" ]]; then

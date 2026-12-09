@@ -9,21 +9,22 @@ chk_warn()  { V_YEL=$((V_YEL+1)); V_LINES+=("! $*"); printf '  %s!%s %s\n' "${C_
 
 run_verify() {
   # 只读：全部结论来自当前系统状态，不从任何缓存推断历史端口/历史选择
-  local actual pwd_auth root_login jail_raw j_port cc disk_usage
+  local eff actual pwd_auth root_login allow_users jail_raw j_port cc disk_usage
   V_RED=0; V_YEL=0; V_OK=0; V_LINES=()
 
   log "1804 VPS Setup 终检"
   printf '\n'
 
   # ---- sshd 实际生效值 ----
-  actual="$(sshd_port)"
+  eff="$(ssh_eff)"
+  actual="$(sshd_port "${eff}")"
   if ! command -v sshd >/dev/null 2>&1; then
     chk_bad "未找到 sshd，无法校验端口/认证策略"
   elif [[ -z "${actual}" ]]; then
     chk_bad "sshd 实际端口无法读取（sshd -T 失败）"
   else
-    pwd_auth="$(eff_val "$(ssh_eff)" passwordauthentication)"
-    root_login="$(eff_val "$(ssh_eff)" permitrootlogin)"
+    pwd_auth="$(eff_val "${eff}" passwordauthentication)"
+    root_login="$(eff_val "${eff}" permitrootlogin)"
     chk_ok "sshd 实际端口 = ${actual}"
     if [[ "${pwd_auth}" == "no" ]]; then chk_ok "passwordauthentication = no"; else chk_bad "passwordauthentication = ${pwd_auth:-未知}（须为 no）"; fi
     if [[ "${root_login}" == "no" ]]; then chk_ok "permitrootlogin = no"; else chk_bad "permitrootlogin = ${root_login:-未知}（须为 no）"; fi
@@ -100,7 +101,8 @@ run_verify() {
     echo ""
     printf '## 当前系统状态（实时读取，非缓存）\n\n'
     printf -- '- SSH 端口（sshd -T）： %s\n' "${actual:-未知}"
-    printf -- '- AllowUsers（sshd -T）： %s\n' "$(eff_val "$(ssh_eff)" allowusers)"
+    allow_users="$(sshd_allowusers_raw "${eff}")"
+    printf -- '- AllowUsers（sshd -T）： %s\n' "${allow_users:-未限制}"
     printf -- '- 管理员用户（本次进程）： %s\n' "${ADMIN_USER:-未确定}"
     printf -- '- ufw： %s（入站默认 %s / 出站默认 %s，规则 %s 条）\n' "$(fw_state)" "$(fw_default_in)" "$(fw_default_out)" "$(fw_rule_count)"
     printf -- '- fail2ban： %s；jail port = %s\n' "$(systemctl is-active fail2ban 2>/dev/null || true)" "${jail_raw:-未写入}"
@@ -491,7 +493,7 @@ do_standard_init() {
   step_banner 1 "环境概览与云平台确认"
   printf '  发行版： %s\n' "$(grep PRETTY_NAME /etc/os-release 2>/dev/null | cut -d'"' -f2)" || true
   printf '  CPU：    %s 核\n' "$(nproc 2>/dev/null || printf '未知')"
-  printf '  内存：   %s\n' "$(free -h 2>/dev/null | awk '/^Mem:/{print $2}')" || true
+  printf '  内存：   %s\n' "$(LC_ALL=C free -h 2>/dev/null | awk '/^Mem:/{print $2}')" || true
   printf '  磁盘：   %s\n' "$(df -h / 2>/dev/null | awk 'NR==2{print $2"（已用 "$5"）"}')" || true
   cur="$(sshd_port)"
   printf '  SSH 端口： %s\n' "${cur:-$(ui_no '未知（sshd -T 失败）')}"
@@ -561,7 +563,7 @@ do_standard_init() {
     fi
   else
     log "创建用户 ${ADMIN_USER}"
-    if ! adduser --gecos "" "${ADMIN_USER}"; then
+    if ! add_nonroot_user "${ADMIN_USER}"; then
       flow_abort "创建用户 ${ADMIN_USER} 失败（见上方 adduser 输出），未继续"
       return 1
     fi
@@ -588,8 +590,12 @@ do_standard_init() {
       warn "跳过密码：仅密钥登录仍可用，但 sudo 需要密码或免密"
     fi
   fi
-  log "sudo 免密当前有效状态：$(sudo_state "${ADMIN_USER}")"
-  if ask_yesno "开启 sudo 免密（NOPASSWD）？" n; then
+  local sudo_st
+  sudo_st="$(sudo_state "${ADMIN_USER}")"
+  log "sudo 免密当前有效状态：${sudo_st}"
+  if [[ "${sudo_st}" == "yes" ]]; then
+    log "sudo 免密：已开启（已满足）"
+  elif ask_yesno "开启 sudo 免密（NOPASSWD）？" n; then
     if ! user_do_sudo; then
       flow_abort "sudo 免密配置未成功，未继续"
       return 1
@@ -670,7 +676,7 @@ do_standard_init() {
     log "swap 已启用（$(swap_summary)），跳过创建"
   else
     size_mb="$(swap_recommend_mb)"
-    printf '  当前内存： %s；swap 未启用\n' "$(free -h 2>/dev/null | awk '/^Mem:/{print $2}')"
+    printf '  当前内存： %s；swap 未启用\n' "$(LC_ALL=C free -h 2>/dev/null | awk '/^Mem:/{print $2}')"
     printf '  将创建：   /swapfile %sM，写入 fstab 持久化，并设 vm.swappiness=10\n' "${size_mb}"
     if ask_yesno "按以上默认自动创建 swap？" y; then
       if ! run_swap_auto "${size_mb}"; then

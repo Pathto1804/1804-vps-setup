@@ -217,7 +217,7 @@ comfy_running_pids() {
   for p in /proc/[0-9]*; do
     [[ "${p##*/}" != "$$" && -r "${p}/cmdline" ]] || continue
     argv=()
-    mapfile -d '' -t argv < "${p}/cmdline" 2>/dev/null || continue
+    mapfile -d '' -t argv 2>/dev/null < "${p}/cmdline" || continue
     (( ${#argv[@]} >= 2 )) || continue
     exe_base="${argv[0]##*/}"
     [[ "${exe_base}" == "python" || "${exe_base}" == "python3" || "${exe_base}" =~ ^python3\.[0-9]+$ ]] || continue
