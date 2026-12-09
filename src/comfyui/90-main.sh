@@ -1,7 +1,11 @@
 # ============ 主菜单 ============
 gpu_header() {
+  local g_info g_name g_drv
   if gpu_driver_ready; then
-    printf '%s / %s / CUDA %s' "$(gpu_name)" "$(gpu_driver_version)" "$(gpu_cuda_version)"
+    g_info="$(gpu_name_and_driver)"
+    g_name="${g_info%%|*}"
+    g_drv="${g_info#*|}"
+    printf '%s / %s / CUDA %s' "${g_name}" "${g_drv}" "$(gpu_cuda_version)"
   elif gpu_hardware_present; then
     printf '%s' "$(ui_no '有 GPU，驱动未就绪 ⚠')"
   else
@@ -10,6 +14,7 @@ gpu_header() {
 }
 
 service_header() {
+  local mode="${1:-$(current_access_mode)}"
   if unit_exists && systemd_present; then
     if service_active; then
       printf '%s' "$(ui_yes 'active')"
@@ -17,12 +22,12 @@ service_header() {
       printf '%s' "$(ui_no 'inactive ⚠')"
     fi
     if service_enabled; then printf ' / enabled'; fi
-    printf ' / %s' "$(current_access_mode)"
+    printf ' / %s' "${mode}"
   elif startd_configured; then
     if [[ -n "$(comfy_running_pids)" ]] || comfy_http_ok; then
-      printf '%s / %s' "$(ui_yes '/start.d active')" "$(current_access_mode)"
+      printf '%s / %s' "$(ui_yes '/start.d active')" "${mode}"
     else
-      printf '%s / %s' "$(ui_no '/start.d 未运行')" "$(current_access_mode)"
+      printf '%s / %s' "$(ui_no '/start.d 未运行')" "${mode}"
     fi
   elif startd_exists && [[ -f "${STARTD_FILE}" ]]; then
     printf '%s' "$(ui_no '/start.d 缺少执行权限 ⚠')"
@@ -32,20 +37,24 @@ service_header() {
 }
 
 fw_header() {
+  local out
   if ! fw_installed; then
     printf '%s' "$(ui_no '未安装')"
     return 0
   fi
-  if fw_active; then
-    if fw_has_port; then printf '%s' "$(ui_yes "active / ${PORT} 已放行")"
+  out="$(fw_raw)"
+  if [[ "${out}" == Status:\ active* ]]; then
+    if fw_has_port_from_raw "${out}"; then printf '%s' "$(ui_yes "active / ${PORT} 已放行")"
     else printf '%s' "$(ui_no "active / ${PORT} 未放行 ⚠")"; fi
   else
-    if fw_has_port; then printf '%s' "$(ui_no "inactive（已预写 ${PORT}）")"
+    if fw_has_port_from_raw "${out}"; then printf '%s' "$(ui_no "inactive（已预写 ${PORT}）")"
     else printf '%s' "$(ui_no 'inactive')"; fi
   fi
 }
 
 draw_main_menu() {
+  local mode
+  mode="$(current_access_mode)"
   scr_clear
   ui_rule
   printf '%s ComfyUI 部署 TUI v%s%s %s（原生状态，无项目私有配置）%s\n' \
@@ -57,8 +66,8 @@ draw_main_menu() {
   ui_kv "Python" "$(env_python_version)"
   ui_kv "ComfyUI" "$(comfy_summary)"
   ui_kv "PyTorch" "$(pip_version torch)"
-  ui_kv "服务" "$(service_header)"
-  ui_kv "访问" "$(current_access_mode):${PORT}"
+  ui_kv "服务" "$(service_header "${mode}")"
+  ui_kv "访问" "${mode}:${PORT}"
   ui_kv "UFW" "$(fw_header)"
   ui_sep
   ui_item 0 "ComfyUI 标准部署（按顺序引导全流程）"

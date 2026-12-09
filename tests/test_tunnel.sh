@@ -61,4 +61,38 @@ assert_eq "${cli_ver}" "tunnel-tui.sh v${APP_VERSION}" "tunnel-tui.sh --version 
 assert_rc 0 "${BASH}" "${REPO_ROOT}/tunnel-tui.sh" --help < /dev/null
 assert_rc 2 "${BASH}" "${REPO_ROOT}/tunnel-tui.sh" --invalid-option < /dev/null
 
+# 8. 回归测试：list_ssh_config_hosts 不展开 Host *，兼容 CRLF / HOST / Host=
+ORIG_HOME="${HOME:-}"
+TEST_SSH_HOME="${TEST_TMP}/ssh_home"
+mkdir -p "${TEST_SSH_HOME}/.ssh"
+printf 'Host *\r\n  ServerAliveInterval 60\r\nHOST foo\r\nHost=bar\r\nHost baz\r\nHost *.prod !bastion-old bastion\n' > "${TEST_SSH_HOME}/.ssh/config"
+export HOME="${TEST_SSH_HOME}"
+hosts_out="$(list_ssh_config_hosts | tr '\n' ' ')"
+export HOME="${ORIG_HOME}"
+assert_eq "${hosts_out}" "foo bar baz bastion " "list_ssh_config_hosts 过滤通配符且不展开当前目录"
+
+# 9. 回归测试：尾随远程命令参数、Windows 反斜杠路径、空格分隔 -o、端口边界 <= 65535
+assert_rc 0 parse_ssh_command "ssh root@1.2.3.4 ls -l" 0
+assert_eq "${SSH_DEST}" "root@1.2.3.4" "尾随 ls -l 时正确识别目标"
+assert_eq "${SSH_BASE_ARGS[*]}" "root@1.2.3.4" "尾随 ls -l 不被当作 ssh -l 参数"
+
+assert_rc 0 parse_ssh_command "ssh root@1.2.3.4 ls -la" 0
+assert_eq "${SSH_BASE_ARGS[*]}" "root@1.2.3.4" "尾随 ls -la 完整剔除"
+
+assert_rc 0 parse_ssh_command 'C:\Windows\System32\OpenSSH\ssh.exe -p 2222 root@1.2.3.4' 0
+assert_eq "${SSH_DEST}" "root@1.2.3.4" "Windows 反斜杠 ssh.exe 路径正确剥离"
+assert_eq "${SSH_BASE_ARGS[*]}" "-p 2222 root@1.2.3.4" "Windows 反斜杠 ssh.exe 参数正确"
+
+assert_rc 0 parse_ssh_command 'ssh -o "ServerAliveInterval 60" root@1.2.3.4' 0
+assert_eq "${HAS_ALIVE_INTERVAL}" "1" "识别空格分隔的 ServerAliveInterval"
+
+make_mock_bin ss 'echo "LISTEN 0 128 127.0.0.1:65535 0.0.0.0:*"'
+next_p="$(find_next_free_port 65536)"
+if (( next_p >= 1024 && next_p <= 65535 )); then
+  TEST_PASS=$((TEST_PASS + 1))
+else
+  TEST_FAIL=$((TEST_FAIL + 1))
+  printf 'FAIL: find_next_free_port 65536 超界: %s\n' "${next_p}" >&2
+fi
+
 finish_test_file "test_tunnel"

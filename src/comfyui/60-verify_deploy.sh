@@ -7,7 +7,7 @@ check_warn() { printf '%s!%s %s\n' "${C_Y}" "${C_0}" "$*"; V_WARN=$((V_WARN+1));
 check_fail() { printf '%s✗%s %s\n' "${C_R}" "${C_0}" "$*"; V_FAIL=$((V_FAIL+1)); }
 
 verify_all() {
-  local out ver cuda avail cv major
+  local out ver cuda avail cv major g_info g_name g_drv listening=0
   sync_runtime_mode
   V_OK=0; V_WARN=0; V_FAIL=0
   printf '\n%sComfyUI 终检%s\n' "${C_B}" "${C_0}"
@@ -17,9 +17,12 @@ verify_all() {
     check_warn "CPU 测试模式（无 GPU 或已显式选择）"
   else
     if gpu_driver_ready; then
+      g_info="$(gpu_name_and_driver)"
+      g_name="${g_info%%|*}"
+      g_drv="${g_info#*|}"
       cv="$(gpu_cuda_version)"; major="$(cuda_major "${cv}")"
       if [[ "${major}" =~ ^[0-9]+$ ]] && (( 10#${major} >= 13 )); then
-        check_ok "GPU $(gpu_name)；驱动 $(gpu_driver_version)；CUDA ${cv}"
+        check_ok "GPU ${g_name}；驱动 ${g_drv}；CUDA ${cv}"
       else
         check_fail "GPU CUDA ${cv:-未知} < 13.0（驱动 <580）"
       fi
@@ -75,12 +78,16 @@ verify_all() {
     check_fail "未配置开机自启"
   fi
 
-  if port_listening; then check_ok "端口 ${PORT} 正在监听"
-  else check_fail "端口 ${PORT} 未监听"; fi
+  if port_listening; then
+    listening=1
+    check_ok "端口 ${PORT} 正在监听"
+  else
+    check_fail "端口 ${PORT} 未监听"
+  fi
 
   if comfy_http_ok; then
     check_ok "ComfyUI HTTP 127.0.0.1:${PORT}/system_stats 响应正常"
-  elif port_listening; then
+  elif (( listening )); then
     check_fail "端口 ${PORT} 虽在监听，但 /system_stats 非 ComfyUI 响应（疑似端口冲突或正在初始化）"
   else
     check_fail "HTTP 127.0.0.1:${PORT} 不可访问"
@@ -248,7 +255,13 @@ do_standard_deploy() {
       warn "服务 60 秒内未响应；查看 journalctl -u ${SERVICE_NAME} -n 100"
     fi
   elif startd_configured; then
-    if startd_launch_bg; then
+    if (( AUTOSTART_CHANGED )) && [[ -n "$(comfy_running_pids)" ]]; then
+      if service_restart; then
+        log "服务已在 127.0.0.1:${PORT} 重启响应（重启容器后由 ${STARTD_FILE} 自动拉起）"
+      else
+        warn "当前会话重启未成功；请检查日志或重启实例后由 ${STARTD_FILE} 自动拉起"
+      fi
+    elif startd_launch_bg; then
       if wait_http_up; then
         log "服务已在 127.0.0.1:${PORT} 响应（重启容器后由 ${STARTD_FILE} 自动拉起）"
       else

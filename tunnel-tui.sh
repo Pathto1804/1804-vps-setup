@@ -11,8 +11,12 @@ if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )
   shopt -s inherit_errexit
 fi
 
-SCRIPT_NAME="$(basename "${BASH_SOURCE[0]}")"
+case "${BASH_SOURCE[0]}" in
+  /dev/fd/*|/proc/*/fd/*) SCRIPT_NAME="tunnel-tui.sh" ;;
+  *) SCRIPT_NAME="$(basename "${BASH_SOURCE[0]}")" ;;
+esac
 APP_VERSION="0.1.0"
+OS_LABEL=""
 
 # 本次进程内的状态；不落盘
 SSH_BIN=""
@@ -116,12 +120,13 @@ os_label() {
 }
 
 detect_ssh_bin() {
-  local found u
+  local found found_low u
   u="$(uname -s 2>/dev/null || true)"
   found="$(command -v ssh 2>/dev/null || true)"
+  found_low="$(to_lower "${found}")"
   case "${u}" in
     MINGW*|MSYS*|CYGWIN*)
-      if [[ -x "/usr/bin/ssh" && "${found}" == *"/System32/OpenSSH/"* ]]; then
+      if [[ -x "/usr/bin/ssh" && "${found_low}" == *"/system32/openssh/"* ]]; then
         SSH_BIN="/usr/bin/ssh"
         return 0
       fi
@@ -152,7 +157,7 @@ ask_yesno() {
     case "${low}" in
       y|yes) return 0 ;;
       n|no)  return 1 ;;
-      *)     printf '%s无效输入：请输入 y 或 n。\n' "${C_Y}" >&2 ;;
+      *)     printf '%s无效输入：请输入 y 或 n。%s\n' "${C_Y}" "${C_0}" >&2 ;;
     esac
   done
 }
@@ -209,7 +214,7 @@ _disp_w() {
   while (( i < ${#s} )); do
     c="${s:i:1}"
     printf -v n '%d' "'${c}"
-    (( n < 0 )) && n=$(( -n ))
+    (( n < 0 )) && n=$(( n + 256 ))
     if (( n < 128 )); then
       w=$((w+1)); i=$((i+1))
     elif (( n <= 255 )); then
@@ -351,10 +356,11 @@ check_ssh_opt_value() {
   local opt_val low
   opt_val="$1"
   low="$(to_lower "${opt_val}")"
+  low="${low#"${low%%[![:space:]]*}"}"
   case "${low}" in
-    exitonforwardfailure=*) _TMP_HAS_EXIT=1 ;;
-    serveraliveinterval=*)  _TMP_HAS_INT=1 ;;
-    serveralivecountmax=*)  _TMP_HAS_CNT=1 ;;
+    exitonforwardfailure=*|exitonforwardfailure\ *|exitonforwardfailure$'\t'*) _TMP_HAS_EXIT=1 ;;
+    serveraliveinterval=*|serveraliveinterval\ *|serveraliveinterval$'\t'*)    _TMP_HAS_INT=1 ;;
+    serveralivecountmax=*|serveralivecountmax\ *|serveralivecountmax$'\t'*)    _TMP_HAS_CNT=1 ;;
   esac
 }
 
@@ -371,7 +377,7 @@ parse_ssh_command() {
   count=${#TOK_OUT[@]}
   (( count > 0 )) || { die_action "未解析出有效参数"; return 1; }
 
-  first_low="$(to_lower "$(basename -- "${TOK_OUT[0]}")")"
+  first_low="$(to_lower "$(basename -- "$(printf '%s' "${TOK_OUT[0]}" | tr '\\' '/')")")"
   if [[ "${first_low}" == "ssh" || "${first_low}" == "ssh.exe" ]]; then
     idx=1
   fi
@@ -408,14 +414,14 @@ parse_ssh_command() {
       continue
     fi
 
-    if (( after_dd == 0 )) && [[ "${tok}" == "--" ]]; then
+    if (( after_dd == 0 )) && [[ -z "${dest}" && "${tok}" == "--" ]]; then
       after_dd=1
       parsed_args+=("--")
       idx=$((idx + 1))
       continue
     fi
 
-    if (( after_dd == 0 )) && [[ "${tok}" == -* && "${tok}" != "-" ]]; then
+    if (( after_dd == 0 )) && [[ -z "${dest}" && "${tok}" == -* && "${tok}" != "-" ]]; then
       local rest="${tok#-}" cleaned="" j rlen ch inline_val
       rlen=${#rest}
       for (( j = 0; j < rlen; j++ )); do
@@ -541,12 +547,13 @@ local_port_in_use() {
   local port="$1" out
   if command -v ss >/dev/null 2>&1; then
     out="$(ss -tln 2>/dev/null || true)"
-    grep -qE ":${port}[[:space:]]" <<< "${out}" && return 0
-    return 1
+    if [[ -n "${out}" ]]; then
+      grep -qE ":${port}([[:space:]]|$)" <<< "${out}" && return 0
+      return 1
+    fi
   fi
   if command -v lsof >/dev/null 2>&1; then
     lsof -nP -iTCP:"${port}" -sTCP:LISTEN >/dev/null 2>&1 && return 0
-    return 1
   fi
   if command -v netstat >/dev/null 2>&1; then
     out="$(netstat -an 2>/dev/null || true)"
@@ -555,41 +562,70 @@ local_port_in_use() {
   fi
   # 最后兜底：Bash 内置 TCP 探测
   if ( exec 3<>"/dev/tcp/127.0.0.1/${port}" ) 2>/dev/null; then
-    exec 3>&- 2>/dev/null || true
     return 0
   fi
   return 1
 }
 
 find_next_free_port() {
-  local p="$1" tries=0
+  local p="$((10#$1))" tries=0 snap="" kind="" fb
+  if command -v ss >/dev/null 2>&1; then
+    snap="$(ss -tln 2>/dev/null || true)"
+    [[ -n "${snap}" ]] && kind="ss"
+  elif command -v netstat >/dev/null 2>&1; then
+    snap="$(netstat -an 2>/dev/null || true)"
+    [[ -n "${snap}" ]] && kind="netstat"
+  fi
   while (( tries < 50 )); do
-    if ! local_port_in_use "${p}"; then
-      printf '%s' "${p}"
-      return 0
+    (( p > 65535 )) && p=10000
+    if [[ "${kind}" == "ss" ]]; then
+      if ! grep -qE ":${p}([[:space:]]|$)" <<< "${snap}"; then
+        printf '%s' "${p}"
+        return 0
+      fi
+    elif [[ "${kind}" == "netstat" ]]; then
+      if ! grep -qiE "[:.]${p}[[:space:]].*LISTEN" <<< "${snap}"; then
+        printf '%s' "${p}"
+        return 0
+      fi
+    else
+      if ! local_port_in_use "${p}"; then
+        printf '%s' "${p}"
+        return 0
+      fi
     fi
-    p=$((10#${p} + 1))
+    p=$((p + 1))
     tries=$((tries + 1))
   done
-  printf '%s' "$((10#$1 + 1))"
+  fb="$((10#$1 + 1))"
+  (( fb > 65535 )) && fb=10000
+  printf '%s' "${fb}"
 }
 
 # ============ 读取 ~/.ssh/config 别名（只读） ============
 list_ssh_config_hosts() {
   local cfg="${HOME:-}/.ssh/config" line rest tok
+  local -a toks=()
   [[ -f "${cfg}" ]] || return 0
   while IFS= read -r line || [[ -n "${line}" ]]; do
+    line="${line//$'\r'/}"
     line="${line%%#*}"
     line="${line#"${line%%[![:space:]]*}"}"
     case "${line}" in
-      Host\ *|host\ *|Host$'\t'*|host$'\t'*)
-        rest="${line#?ost}"
-        for tok in ${rest}; do
-          case "${tok}" in
-            *'*'*|*'?'*|'!'*) continue ;;
-            *) printf '%s\n' "${tok}" ;;
-          esac
-        done
+      [Hh][Oo][Ss][Tt][[:space:]]*|[Hh][Oo][Ss][Tt]=*)
+        rest="${line#????}"
+        rest="${rest#"${rest%%[![:space:]=]*}"}"
+        toks=()
+        IFS=$' \t' read -ra toks <<< "${rest}" || true
+        if (( ${#toks[@]} > 0 )); then
+          for tok in "${toks[@]}"; do
+            [[ -n "${tok}" ]] || continue
+            case "${tok}" in
+              *'*'*|*'?'*|'!'*) continue ;;
+              *) printf '%s\n' "${tok}" ;;
+            esac
+          done
+        fi
         ;;
     esac
   done < "${cfg}"
@@ -717,8 +753,14 @@ preflight_check() {
   printf '\n即将使用的隧道命令：\n  %s\n' "$(format_cmd_preview "${TUNNEL_CMD[@]}")"
   printf '\n[ssh -G 配置解析结果（不发起网络连接）]\n'
   if (( ${#SSH_BASE_ARGS[@]} > 0 )); then
-    g_out="$("${SSH_BIN}" -G "${SSH_BASE_ARGS[@]}" 2>&1 || true)"
-    awk '/^(hostname|port|user|identityfile) / {print "  " $0}' <<< "${g_out}"
+    local g_rc=0
+    g_out="$("${SSH_BIN}" -G "${SSH_BASE_ARGS[@]}" 2>&1)" || g_rc=$?
+    if (( g_rc != 0 )); then
+      warn "ssh -G 配置解析失败（exit ${g_rc}）："
+      printf '%s\n' "${g_out}" >&2
+    else
+      awk '/^(hostname|port|user|identityfile) / {print "  " $0}' <<< "${g_out}"
+    fi
   fi
   return 0
 }
@@ -819,7 +861,7 @@ draw_main_menu() {
   scr_clear
   ui_rule
   printf '%s 本地 SSH 隧道 TUI v%s%s %s（%s，不落盘配置）%s\n' \
-    "${C_B}" "${APP_VERSION}" "${C_0}" "${C_D}" "$(os_label)" "${C_0}"
+    "${C_B}" "${APP_VERSION}" "${C_0}" "${C_D}" "${OS_LABEL:-$(os_label)}" "${C_0}"
   ui_sep
   ui_kv "SSH 客户端" "${SSH_BIN:-$(ui_no '未找到')}"
   ui_kv "登录目标" "${SSH_DEST:-$(ui_no '未设置（选 1 或 2 输入）')}"
@@ -875,6 +917,7 @@ main() {
     esac
   fi
   require_tty
+  OS_LABEL="$(os_label)"
   detect_ssh_bin || warn "未检测到 ssh 客户端，请先安装 OpenSSH 后再启动隧道"
   while :; do
     draw_main_menu

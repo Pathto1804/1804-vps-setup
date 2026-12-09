@@ -1,13 +1,13 @@
 # ============ 主菜单 ============
 draw_main_menu() {
-  local sshp keys admin_ok=0
+  local eff sshp keys admin_ok=0
   local st_ssh st_ufw st_adm st_key st_f2b st_swap st_bbr st_ua
   local fw_s swap_s cc
-  auto_detect_admin
-  sshp="$(sshd_port)"
+  eff="$(ssh_eff)"
+  auto_detect_admin "${eff}"
+  sshp="$(sshd_port "${eff}")"
   keys="$(ak_count)"
-  fw_refresh
-  fw_s="$(fw_state)"
+  fw_s="$(fw_state_quick)"
   swap_s="$(swap_summary)"
   cc="$(bbr_cc)"
 

@@ -54,9 +54,9 @@ ask_menu() {
   while :; do
     read -rp "${prompt} [0-${max}]（回车=${zero}）: " input || die "输入中断"
     input="${input:-0}"
-    if [[ "${input}" =~ ^[0-9]+$ ]] && (( input <= max )); then
+    if [[ "${input}" =~ ^[0-9]+$ ]] && (( 10#${input} <= max )); then
       # shellcheck disable=SC2034  # 由调用方读取
-      UI_REPLY="${input}"; return 0
+      UI_REPLY="$((10#${input}))"; return 0
     fi
     warn "无效输入：请输入 0-${max}"
   done

@@ -372,10 +372,10 @@ user_do_key_del() {
   while :; do
     read -rp "删除第几行？[1-${n}]（回车=取消）: " pick || die "输入中断"
     [[ -z "${pick}" ]] && return 0
-    if [[ "${pick}" =~ ^[0-9]+$ ]] && (( pick >= 1 && pick <= n )); then break; fi
+    if [[ "${pick}" =~ ^[0-9]+$ ]] && (( 10#${pick} >= 1 && 10#${pick} <= n )); then break; fi
     warn "无效输入：请输入 1-${n}"
   done
-  del="${idx[pick - 1]}"
+  del="${idx[10#${pick} - 1]}"
   printf '将删除：%s\n' "${raw[del]}"
   if ! ask_yesno "确认删除这一行？" n; then return 0; fi
   AK_LINES=()
@@ -400,7 +400,7 @@ user_do_switch() {
       ADMIN_USER="${previous}"
       return 0
     fi
-    if ! adduser --gecos "" "${u}"; then
+    if ! add_nonroot_user "${u}"; then
       ADMIN_USER="${previous}"
       die_action "创建用户 ${u} 失败（见上方 adduser 输出）"
       return 1

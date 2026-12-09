@@ -48,8 +48,8 @@ swap_ask_option() {   # "提示" "选项1" "选项2" ... -> SWAP_ANSWER = 选中
       SWAP_ANSWER=""
       return 0
     fi
-    if [[ "${input}" =~ ^[0-9]+$ ]] && (( input >= 1 && input <= max )); then
-      SWAP_ANSWER="${opts[input - 1]}"
+    if [[ "${input}" =~ ^[0-9]+$ ]] && (( 10#${input} >= 1 && 10#${input} <= max )); then
+      SWAP_ANSWER="${opts[10#${input} - 1]}"
       return 0
     fi
     swap_warn "无效输入: ${input}（请输入 1-${max} 的编号）"
@@ -71,8 +71,8 @@ swap_ask_value() {   # "提示" "校验正则" "默认值"（默认值必填：�
 }
 
 
-swap_get_mem_mb()     { free -m | awk '/^Mem:/{print $2}'; }
-swap_get_mem_h()      { free -h | awk '/^Mem:/{print $2}'; }
+swap_get_mem_mb()     { LC_ALL=C free -m | awk '/^Mem:/{print $2}'; }
+swap_get_mem_h()      { LC_ALL=C free -h | awk '/^Mem:/{print $2}'; }
 swap_get_swappiness() { sysctl -n vm.swappiness 2>/dev/null || echo '?'; }
 
 swap_get_swappiness_default() {
@@ -204,7 +204,7 @@ swap_delete_file() {
 swap_status_line() {
   local mem swap
   mem=$(swap_get_mem_h)
-  swap=$(free -h | awk '/^Swap:/{print $2}')
+  swap=$(LC_ALL=C free -h | awk '/^Swap:/{print $2}')
   if [[ -z "${swap}" || "${swap}" == "0B" || "${swap}" == "0" ]]; then
     swap="未启用"
   fi
@@ -439,7 +439,7 @@ swap_do_delete() {
     return 0
   fi
 
-  if awk 'NR>1 && $2=="partition"' /proc/swaps | grep -q .; then
+  if awk 'NR>1 && $2=="partition"{f=1} END{exit !f}' /proc/swaps; then
     swap_info "注: 检测到 swap 分区，本程序只处理 swap 文件，不会触碰分区。"
   fi
 
@@ -489,7 +489,10 @@ swap_menu() {
       read -r swap_pick || swap_die "输入中断，退出"
       swap_pick="${swap_pick//[[:space:]]/}"
       [[ -z "${swap_pick}" ]] && swap_pick=0
-      if [[ "${swap_pick}" =~ ^[0-9]+$ ]] && (( swap_pick <= 4 )); then break; fi
+      if [[ "${swap_pick}" =~ ^[0-9]+$ ]] && (( 10#${swap_pick} <= 4 )); then
+        swap_pick="$((10#${swap_pick}))"
+        break
+      fi
       swap_warn "无效输入: ${swap_pick}（请输入 0-4 的编号）"
     done
     case "${swap_pick}" in

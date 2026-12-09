@@ -162,6 +162,10 @@ make_mock_bin chown 'echo "chown $*" >> "${CALLS_LOG}"; exit 0'
 make_mock_bin visudo 'echo "visudo $*" >> "${CALLS_LOG}"; exit 0'
 
 make_mock_bin adduser '
+if [[ "${1:-}" == "--help" ]]; then
+  echo "Usage: adduser [--comment COMMENT]"
+  exit 0
+fi
 echo "adduser $*" >> "${CALLS_LOG}"
 u="${@: -1}"
 mkdir -p "${FAKE_HOME}/${u}"

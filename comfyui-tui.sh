@@ -182,7 +182,7 @@ _disp_w() {
   while (( i < ${#s} )); do
     c="${s:i:1}"
     printf -v n '%d' "'${c}"
-    (( n < 0 )) && n=$(( -n ))
+    (( n < 0 )) && n=$(( n + 256 ))
     if (( n < 128 )); then
       w=$((w+1)); i=$((i+1))
     elif (( n <= 255 )); then
@@ -219,9 +219,16 @@ pkg_installed() {
   [[ "${st}" == *"install ok installed"* ]]
 }
 missing_pkgs() {
-  local p
+  local out pkg st p
+  local -A installed=()
+  (( $# > 0 )) || return 0
+  out="$(dpkg-query -W -f='${Package}\t${Status}\n' "$@" 2>/dev/null || true)"
+  while IFS=$'\t' read -r pkg st; do
+    [[ -n "${pkg}" ]] || continue
+    [[ "${st}" == *"install ok installed"* ]] && installed["${pkg}"]=1
+  done <<< "${out}"
   for p in "$@"; do
-    pkg_installed "${p}" || printf '%s ' "${p}"
+    [[ -n "${installed[${p}]:-}" ]] || printf '%s ' "${p}"
   done
 }
 run_with_timeout() {
@@ -323,16 +330,16 @@ install_base_packages() {
 }
 
 base_missing_summary() {
-  local miss n
-  local -a pkgs=()
+  local miss
+  local -a pkgs=() miss_arr=()
   read -r -a pkgs <<< "${COMFY_BASE}"
   miss="$(missing_pkgs "${pkgs[@]}")"
   if [[ -z "${miss}" ]]; then
     printf '已满足'
     return 0
   fi
-  n="$(wc -w <<< "${miss}")"
-  printf '缺 %s 项' "${n}"
+  read -r -a miss_arr <<< "${miss}"
+  printf '缺 %s 项' "${#miss_arr[@]}"
 }
 
 # ============ 状态探测 ============
@@ -347,6 +354,19 @@ gpu_hardware_present() {
 gpu_driver_ready() {
   command -v nvidia-smi >/dev/null 2>&1 || return 1
   run_with_timeout 5 nvidia-smi -L >/dev/null 2>&1
+}
+gpu_name_and_driver() {
+  local out line
+  out="$(run_with_timeout 5 nvidia-smi --query-gpu=name,driver_version --format=csv,noheader 2>/dev/null || true)"
+  line="${out%%$'\n'*}"
+  line="${line//$'\r'/}"
+  if [[ "${line}" == *", "* ]]; then
+    printf '%s|%s' "${line%, *}" "${line##*, }"
+  elif [[ -n "${line}" ]]; then
+    printf '%s|' "${line}"
+  else
+    printf '|'
+  fi
 }
 gpu_name() {
   local out
@@ -399,26 +419,30 @@ port_listening() {
 }
 
 fw_installed() { command -v ufw >/dev/null 2>&1; }
-fw_raw() { ufw status 2>/dev/null || true; }
-fw_added() { ufw show added 2>/dev/null || true; }
+fw_raw() { LC_ALL=C ufw status 2>/dev/null || true; }
+fw_added() { LC_ALL=C ufw show added 2>/dev/null || true; }
 fw_active() {
   local out
   out="$(fw_raw)"
   [[ "${out}" == Status:\ active* ]]
 }
-fw_has_port() {
-  local out added
-  fw_installed || return 1
-  out="$(fw_raw)"
+fw_has_port_from_raw() {
+  local out="$1" added
   if [[ "${out}" == Status:\ active* ]]; then
     awk -v p="${PORT}" '
-      ($1 == p "/tcp" || $1 == p) && ($2 == "ALLOW" || $2 == "LIMIT") { found=1; exit }
+      ($1 == p "/tcp" || $1 == p) && ($2 == "ALLOW" || $2 == "LIMIT") && $3 != "OUT" && $3 != "FWD" { found=1; exit }
       END { exit !found }
     ' <<< "${out}"
   else
     added="$(fw_added)"
     grep -qE "^ufw (allow|limit) (${PORT}(/tcp)?|from .* to any port ${PORT}( proto tcp)?)\$" <<< "${added}"
   fi
+}
+fw_has_port() {
+  local out
+  fw_installed || return 1
+  out="$(fw_raw)"
+  fw_has_port_from_raw "${out}"
 }
 
 systemd_present() {
@@ -646,7 +670,7 @@ discover_conda_bin() {
 discover_native_context() {
   local d py cbin envline cfg_port
   cfg_port="$(parse_config_port || true)"
-  [[ -n "${cfg_port}" ]] && PORT="${cfg_port}"
+  PORT="${cfg_port:-8188}"
   (( CUSTOM_TARGET_SET )) && return 0
 
   # 1. ComfyUI 目录探测：已配置服务 -> 默认路径 -> 常见数据盘路径
@@ -675,9 +699,7 @@ discover_native_context() {
   if [[ -n "${cbin}" ]]; then
     CONDA_BIN="${cbin}"
     MINIFORGE_DIR="$(dirname "$(dirname "${CONDA_BIN}")")"
-    if [[ -x "${MINIFORGE_DIR}/bin/mamba" ]]; then
-      MAMBA_BIN="${MINIFORGE_DIR}/bin/mamba"
-    fi
+    MAMBA_BIN="${MINIFORGE_DIR}/bin/mamba"
   fi
 
   # 3. Python 解释器探测：已配置服务 -> miniforge 默认 env -> ComfyUI/venv -> 已注册 conda env
@@ -721,7 +743,12 @@ env_ok() {
   [[ -x "${ENV_PY}" ]] && env_py --version >/dev/null 2>&1
 }
 env_python_version() {
-  if env_ok; then env_py --version 2>&1; else printf '未创建/未选择'; fi
+  local out
+  if [[ -x "${ENV_PY}" ]] && out="$(env_py --version 2>&1)"; then
+    printf '%s' "${out}"
+  else
+    printf '未创建/未选择'
+  fi
 }
 comfy_present() { [[ -f "${COMFY_DIR}/main.py" ]]; }
 comfy_git_ok() { [[ -d "${COMFY_DIR}/.git" ]]; }
@@ -744,6 +771,18 @@ pip_version() {
   local pkg="$1"
   [[ -x "${ENV_PY}" ]] || return 0
   HOME="${ROOT_HOME}" run_with_timeout 20 "${ENV_PY}" -c "import importlib.metadata as m; print(m.version('${pkg}'))" 2>/dev/null || true
+}
+pip_versions_triple() {
+  local p1="$1" p2="$2" p3="$3"
+  [[ -x "${ENV_PY}" ]] || { printf '||'; return 0; }
+  HOME="${ROOT_HOME}" run_with_timeout 20 "${ENV_PY}" -c "
+import importlib.metadata as m, sys
+out = []
+for p in sys.argv[1:]:
+    try: out.append(m.version(p))
+    except Exception: out.append('')
+print('|'.join(out))
+" "${p1}" "${p2}" "${p3}" 2>/dev/null || printf '||'
 }
 
 manager_installed() {
@@ -828,9 +867,9 @@ ask_menu() {
   while :; do
     read -rp "${prompt} [0-${max}]（回车=${zero}）: " input || die "输入中断"
     input="${input:-0}"
-    if [[ "${input}" =~ ^[0-9]+$ ]] && (( input <= max )); then
+    if [[ "${input}" =~ ^[0-9]+$ ]] && (( 10#${input} <= max )); then
       # shellcheck disable=SC2034  # 由调用方读取
-      UI_REPLY="${input}"; return 0
+      UI_REPLY="$((10#${input}))"; return 0
     fi
     warn "无效输入：请输入 0-${max}"
   done
@@ -849,8 +888,8 @@ backup_file() {
     stamp="$(date +%Y%m%d-%H%M%S)"
     dir="${BK_ROOT}/${stamp}"
     if [[ "${dir}" != "${newest}" ]]; then
-      mkdir -p "${dir}"
-      mv "${newest}/${base}" "${dir}/${base}"
+      mkdir -p "${dir}" || return 1
+      mv "${newest}/${base}" "${dir}/${base}" || return 1
       # 只在原目录已空时移除，绝不删掉同目录里的其他备份
       rmdir -- "${newest}" 2>/dev/null || true
     fi
@@ -861,8 +900,8 @@ backup_file() {
   fi
   stamp="$(date +%Y%m%d-%H%M%S)"
   dir="${BK_ROOT}/${stamp}"
-  mkdir -p "${dir}"
-  cp -a "${path}" "${dir}/"
+  mkdir -p "${dir}" || return 1
+  cp -a "${path}" "${dir}/" || return 1
   bk_prune
   printf '%s已备份 %s -> %s/%s\n' "${C_G}" "${path}" "${dir}" "${C_0}" >&2
   printf '%s' "${dir}"
@@ -911,19 +950,23 @@ driver_dpkg_owner() {
 }
 
 driver_installed_pkg() {
-  local out pkg ver st first_driver=""
-  out="$(dpkg-query -W -f='${Package}\t${Version}\t${Status}\n' 'nvidia-open' 'cuda-drivers' 'nvidia-driver-*' 2>/dev/null || true)"
+  local out pkg ver st exact_pkg="" branch_pkg="" first_driver=""
+  out="$(dpkg-query -W -f='${Package}\t${Version}\t${Status}\n' \
+    'nvidia-open' 'nvidia-open-*' 'cuda-drivers' 'cuda-drivers-*' 'nvidia-driver-*' 2>/dev/null || true)"
   while IFS=$'\t' read -r pkg ver st; do
     [[ "${st}" == *"install ok installed"* ]] || continue
     if [[ "${pkg}" == "nvidia-open" || "${pkg}" == "cuda-drivers" ]]; then
-      printf '%s' "${pkg}"
-      return 0
+      exact_pkg="${pkg}"
+      break
     fi
-    if [[ -z "${first_driver}" && "${pkg}" =~ ^nvidia-driver-[0-9]+(-open)?$ ]]; then
+    if [[ -z "${branch_pkg}" && "${pkg}" =~ ^(nvidia-open|cuda-drivers)-[0-9]+$ ]]; then
+      branch_pkg="${pkg}"
+    fi
+    if [[ -z "${first_driver}" && "${pkg}" =~ ^nvidia-driver-[0-9]+(-server)?(-open)?$ ]]; then
       first_driver="${pkg}"
     fi
   done <<< "${out}"
-  printf '%s' "${first_driver}"
+  printf '%s' "${exact_pkg:-${branch_pkg:-${first_driver}}}"
 }
 
 apt_pkg_policy() {
@@ -1079,6 +1122,10 @@ driver_install_path_a() {
   local avail_branches
   avail_branches="$(awk '$1>=580{printf "%s ", $1}' <<< "${branches}")"
   target_branch="$(ask_input_def "Ubuntu 系统源目标大版本（可用 >=580：${avail_branches}）" v_driver_branch "${max}")" || return 1
+  if (( 10#${target_branch} < 580 )); then
+    die_action "v1 要求驱动 >=580，拒绝安装分支 ${target_branch}"
+    return 1
+  fi
   pkg="nvidia-driver-${target_branch}${suffix}"
   pol="$(apt_pkg_policy "${pkg}")"
   inst="${pol%%|*}"
@@ -1112,7 +1159,7 @@ driver_install_path_b() {
   printf '  1) nvidia-open  （开源内核模块，Turing+ 推荐） 当前: %-16s 候选: %s\n' "${pol_open%%|*}" "${pol_open#*|}"
   printf '  2) cuda-drivers （官方闭源/全兼容稳定版）        当前: %-16s 候选: %s\n' "${pol_cuda%%|*}" "${pol_cuda#*|}"
   printf '  3) 指定驱动大版本号（如 580 / 590）\n\n'
-  if [[ "${cur_pkg}" == "cuda-drivers" ]]; then def="2"; fi
+  if [[ "${cur_pkg}" == cuda-drivers* ]]; then def="2"; fi
   mode="$(ask_input_def "选择安装/升级方式" v_choice_three "${def}")" || return 1
   case "${mode}" in
     1) pkg="nvidia-open" ;;
@@ -1181,11 +1228,13 @@ cuda_toolkit_install() {
   inst="${pol%%|*}"
   cand="${pol#*|}"
   printf '  cuda-toolkit 当前：%s -> 候选：%s\n' "${inst:-未安装}" "${cand:-未知}"
+  local -a apt_flags=(-y)
   if [[ -n "${inst}" && "${inst}" == "${cand}" ]]; then
     log "cuda-toolkit 已是最新（${inst}）"
     if ! ask_yesno "仍重装 cuda-toolkit？" n; then return 0; fi
+    apt_flags+=(--reinstall)
   fi
-  if ! apt_run install -y cuda-toolkit; then
+  if ! apt_run install "${apt_flags[@]}" cuda-toolkit; then
     die_action "cuda-toolkit 安装失败"
     return 1
   fi
@@ -1235,13 +1284,15 @@ detect_or_install_driver() {
       fi
       driver_install_action || return 1
       (( DRIVER_CHANGED )) && return 2
-      return 0
+      die_action "未安装或升级驱动，当前仍不满足 >=580 / CUDA 13 要求，已中止"
+      return 1
     fi
     warn "检测到 NVIDIA 硬件，但 nvidia-smi 不可用（驱动未安装或未加载）"
     if ask_yesno "现在安装驱动？安装后必须重启" y; then
       driver_install_action || return 1
       (( DRIVER_CHANGED )) && return 2
-      return 0
+      die_action "未安装驱动，当前无可用 GPU 驱动，已中止"
+      return 1
     fi
     if ask_yesno "不装驱动，改用 CPU 测试模式继续？" n; then
       CPU_MODE=1
@@ -1414,7 +1465,11 @@ env_create() {
     ENV_PY="${ENV_DIR}/bin/python"
     sync_env_bin
     CUSTOM_TARGET_SET=1
-    if [[ -d "${ENV_DIR}" ]] && ! env_py_minor_ok; then
+    if env_py_minor_ok; then
+      log "已切换到现有 conda 环境：$(env_python_version)"
+      return 0
+    fi
+    if [[ -d "${ENV_DIR}" ]]; then
       HOME="${ROOT_HOME}" "${CONDA_BIN}" env remove -n "${CONDA_ENV_NAME}" -y || {
         die_action "清理旧 ${CONDA_ENV_NAME} 环境失败"; return 1;
       }
@@ -2072,7 +2127,7 @@ comfy_running_pids() {
   for p in /proc/[0-9]*; do
     [[ "${p##*/}" != "$$" && -r "${p}/cmdline" ]] || continue
     argv=()
-    mapfile -d '' -t argv < "${p}/cmdline" 2>/dev/null || continue
+    mapfile -d '' -t argv 2>/dev/null < "${p}/cmdline" || continue
     (( ${#argv[@]} >= 2 )) || continue
     exe_base="${argv[0]##*/}"
     [[ "${exe_base}" == "python" || "${exe_base}" == "python3" || "${exe_base}" =~ ^python3\.[0-9]+$ ]] || continue
@@ -2312,7 +2367,7 @@ check_warn() { printf '%s!%s %s\n' "${C_Y}" "${C_0}" "$*"; V_WARN=$((V_WARN+1));
 check_fail() { printf '%s✗%s %s\n' "${C_R}" "${C_0}" "$*"; V_FAIL=$((V_FAIL+1)); }
 
 verify_all() {
-  local out ver cuda avail cv major
+  local out ver cuda avail cv major g_info g_name g_drv listening=0
   sync_runtime_mode
   V_OK=0; V_WARN=0; V_FAIL=0
   printf '\n%sComfyUI 终检%s\n' "${C_B}" "${C_0}"
@@ -2322,9 +2377,12 @@ verify_all() {
     check_warn "CPU 测试模式（无 GPU 或已显式选择）"
   else
     if gpu_driver_ready; then
+      g_info="$(gpu_name_and_driver)"
+      g_name="${g_info%%|*}"
+      g_drv="${g_info#*|}"
       cv="$(gpu_cuda_version)"; major="$(cuda_major "${cv}")"
       if [[ "${major}" =~ ^[0-9]+$ ]] && (( 10#${major} >= 13 )); then
-        check_ok "GPU $(gpu_name)；驱动 $(gpu_driver_version)；CUDA ${cv}"
+        check_ok "GPU ${g_name}；驱动 ${g_drv}；CUDA ${cv}"
       else
         check_fail "GPU CUDA ${cv:-未知} < 13.0（驱动 <580）"
       fi
@@ -2380,12 +2438,16 @@ verify_all() {
     check_fail "未配置开机自启"
   fi
 
-  if port_listening; then check_ok "端口 ${PORT} 正在监听"
-  else check_fail "端口 ${PORT} 未监听"; fi
+  if port_listening; then
+    listening=1
+    check_ok "端口 ${PORT} 正在监听"
+  else
+    check_fail "端口 ${PORT} 未监听"
+  fi
 
   if comfy_http_ok; then
     check_ok "ComfyUI HTTP 127.0.0.1:${PORT}/system_stats 响应正常"
-  elif port_listening; then
+  elif (( listening )); then
     check_fail "端口 ${PORT} 虽在监听，但 /system_stats 非 ComfyUI 响应（疑似端口冲突或正在初始化）"
   else
     check_fail "HTTP 127.0.0.1:${PORT} 不可访问"
@@ -2553,7 +2615,13 @@ do_standard_deploy() {
       warn "服务 60 秒内未响应；查看 journalctl -u ${SERVICE_NAME} -n 100"
     fi
   elif startd_configured; then
-    if startd_launch_bg; then
+    if (( AUTOSTART_CHANGED )) && [[ -n "$(comfy_running_pids)" ]]; then
+      if service_restart; then
+        log "服务已在 127.0.0.1:${PORT} 重启响应（重启容器后由 ${STARTD_FILE} 自动拉起）"
+      else
+        warn "当前会话重启未成功；请检查日志或重启实例后由 ${STARTD_FILE} 自动拉起"
+      fi
+    elif startd_launch_bg; then
       if wait_http_up; then
         log "服务已在 127.0.0.1:${PORT} 响应（重启容器后由 ${STARTD_FILE} 自动拉起）"
       else
@@ -2609,9 +2677,11 @@ status_menu() {
     printf '未安装\n'
   fi
   printf '\n[PyTorch]\n'
-  printf 'torch：%s\n' "$(pip_version torch)"
-  printf 'torchvision：%s\n' "$(pip_version torchvision)"
-  printf 'comfyui_manager：%s\n' "$(pip_version comfyui_manager)"
+  local v_torch v_tv v_mgr
+  IFS='|' read -r v_torch v_tv v_mgr <<< "$(pip_versions_triple torch torchvision comfyui_manager)"
+  printf 'torch：%s\n' "${v_torch}"
+  printf 'torchvision：%s\n' "${v_tv}"
+  printf 'comfyui_manager：%s\n' "${v_mgr}"
   printf '\n[服务 / 端口 / 防火墙]\n'
   if unit_exists && systemd_present; then
     systemctl status "${SERVICE_NAME}" --no-pager 2>&1 || true
@@ -2728,15 +2798,18 @@ mirror_check_all() {
 
 # ============ 菜单：GPU 驱动 ============
 gpu_menu() {
-  local reply
+  local reply g_info g_name g_drv
   while :; do
     scr_clear
     ui_rule
     printf '%s GPU 驱动与 CUDA%s\n' "${C_B}" "${C_0}"
     ui_sep
     if gpu_hardware_present; then
-      ui_kv "GPU" "$(gpu_name)"
-      ui_kv "驱动" "$(gpu_driver_version)"
+      g_info="$(gpu_name_and_driver)"
+      g_name="${g_info%%|*}"
+      g_drv="${g_info#*|}"
+      ui_kv "GPU" "${g_name}"
+      ui_kv "驱动" "${g_drv}"
       ui_kv "驱动包" "$(driver_flavor_label)"
       ui_kv "CUDA" "$(gpu_cuda_version)"
     else
@@ -2816,7 +2889,7 @@ env_menu() {
 
 env_show() {
   if miniforge_ok; then
-    "${CONDA_BIN}" env list 2>&1 || true
+    HOME="${ROOT_HOME}" "${CONDA_BIN}" env list 2>&1 || true
   else
     printf 'Miniforge/conda 未安装\n'
   fi
@@ -2825,18 +2898,19 @@ env_show() {
 
 # ============ 菜单：ComfyUI / PyTorch ============
 comfy_menu() {
-  local reply
+  local reply v_torch v_tv v_mgr
   while :; do
     scr_clear
     ui_rule
     printf '%s ComfyUI 与 PyTorch%s\n' "${C_B}" "${C_0}"
     ui_sep
+    IFS='|' read -r v_torch v_tv v_mgr <<< "$(pip_versions_triple torch torchvision comfyui_manager)"
     ui_kv "目录" "${COMFY_DIR}"
     ui_kv "ComfyUI" "$(comfy_summary)"
     ui_kv "Python" "$(env_python_version)"
-    ui_kv "torch" "$(pip_version torch)"
-    ui_kv "torchvision" "$(pip_version torchvision)"
-    ui_kv "Manager" "$(pip_version comfyui_manager)"
+    ui_kv "torch" "${v_torch}"
+    ui_kv "torchvision" "${v_tv}"
+    ui_kv "Manager" "${v_mgr}"
     ui_sep
     ui_item 1 "克隆 / 更新 ComfyUI"
     ui_item 2 "配置 pip 阿里镜像"
@@ -2863,12 +2937,14 @@ comfy_menu() {
 }
 
 comfy_versions() {
+  local v_torch v_tv v_mgr
+  IFS='|' read -r v_torch v_tv v_mgr <<< "$(pip_versions_triple torch torchvision comfyui_manager)"
   printf '目录：%s\n' "${COMFY_DIR}"
   printf 'ComfyUI：%s\n' "$(comfy_summary)"
   printf 'Python：%s (%s)\n' "$(env_python_version)" "${ENV_PY}"
-  printf 'torch：%s\n' "$(pip_version torch)"
-  printf 'torchvision：%s\n' "$(pip_version torchvision)"
-  printf 'comfyui_manager：%s\n' "$(pip_version comfyui_manager)"
+  printf 'torch：%s\n' "${v_torch}"
+  printf 'torchvision：%s\n' "${v_tv}"
+  printf 'comfyui_manager：%s\n' "${v_mgr}"
   page_wait "按回车返回…"
 }
 
@@ -2885,8 +2961,18 @@ comfy_update() {
   fi
   after="$(git -C "${COMFY_DIR}" rev-parse --short HEAD 2>/dev/null || true)"
   log "ComfyUI：${before} -> ${after:-未知}"
-  requirements_install || return 1
-  service_restart || return 1
+  if ! requirements_install; then
+    if [[ -n "${before}" && "${before}" != "${after}" ]]; then
+      warn "依赖安装失败；可回滚代码：git -C ${COMFY_DIR} checkout ${before}"
+    fi
+    return 1
+  fi
+  if ! service_restart; then
+    if [[ -n "${before}" && "${before}" != "${after}" ]]; then
+      warn "服务重启失败；可回滚：git -C ${COMFY_DIR} checkout ${before} 后重装 requirements 并重启"
+    fi
+    return 1
+  fi
   warn "若服务异常，可回滚：git -C ${COMFY_DIR} checkout ${before} 后重装 requirements 并重启"
   return 0
 }
@@ -3143,7 +3229,7 @@ write_manager_security_level() {
   if [[ -f "${cfg}" ]]; then
     backup_file "${cfg}" >/dev/null || true
   fi
-  tmp="$(mktemp)" || { die_action "创建临时文件失败"; return 1; }
+  tmp="${TMPD}/manager-config.ini.new"
   if [[ -f "${cfg}" ]]; then
     if ! awk -v lvl="${level}" '
       BEGIN { done=0; in_def=0; has_def=0 }
@@ -3155,7 +3241,8 @@ write_manager_security_level() {
         in_def=0; print; next
       }
       /^[[:space:]]*security_level[[:space:]]*=/ {
-        if (!done) { print "security_level = " lvl; done=1; next }
+        if (!done) { print "security_level = " lvl; done=1 }
+        next
       }
       { print }
       END {
@@ -3243,15 +3330,28 @@ manager_security_action() {
 
 # ============ 菜单：访问方式 ============
 access_menu() {
-  local reply
+  local reply ufw_out ufw_st ufw_port_st
   while :; do
     scr_clear
     ui_rule
     printf '%s 远程访问与防火墙%s\n' "${C_B}" "${C_0}"
     ui_sep
     ui_kv "当前方式" "$(current_access_mode)"
-    ui_kv "UFW" "$(fw_active && printf 'active' || printf 'inactive/未安装')"
-    ui_kv "${PORT}" "$(if fw_has_port; then fw_active && printf '已放行' || printf '已预写（UFW 未启用）'; else printf '未放行'; fi)"
+    if fw_installed; then
+      ufw_out="$(fw_raw)"
+      if [[ "${ufw_out}" == Status:\ active* ]]; then
+        ufw_st="active"
+        if fw_has_port_from_raw "${ufw_out}"; then ufw_port_st="已放行"; else ufw_port_st="未放行"; fi
+      else
+        ufw_st="inactive/未安装"
+        if fw_has_port_from_raw "${ufw_out}"; then ufw_port_st="已预写（UFW 未启用）"; else ufw_port_st="未放行"; fi
+      fi
+    else
+      ufw_st="inactive/未安装"
+      ufw_port_st="未放行"
+    fi
+    ui_kv "UFW" "${ufw_st}"
+    ui_kv "${PORT}" "${ufw_port_st}"
     ui_kv "Manager安全" "$(manager_security_summary)"
     ui_sep
     printf '  %s默认监听 0.0.0.0:%s，无鉴权；公网直连风险自负。%s\n' "${C_Y}" "${PORT}" "${C_0}"
@@ -3298,7 +3398,7 @@ apply_access_mode() {
   elif env_ok && comfy_present; then
     if ask_yesno "尚未配置开机自启，现在按 ${ACCESS_MODE} 模式写入自启配置？" y; then
       autostart_write || return 1
-      if startd_configured; then
+      if ! systemd_present && startd_configured; then
         startd_launch_bg || return 1
         wait_http_up || warn "服务 60 秒内未响应；查看 ${STARTD_LOG_FILE}"
       fi
@@ -3391,6 +3491,10 @@ autostart_menu() {
 
 toggle_cpu_mode() {
   if config_has_cpu; then
+    if ! gpu_hardware_present; then
+      die_action "未检测到 NVIDIA GPU，无法切换为 GPU 启动参数"
+      return 1
+    fi
     CPU_MODE=0
     log "切换为 GPU 启动参数"
   else
@@ -3477,8 +3581,12 @@ show_logs() {
 
 # ============ 主菜单 ============
 gpu_header() {
+  local g_info g_name g_drv
   if gpu_driver_ready; then
-    printf '%s / %s / CUDA %s' "$(gpu_name)" "$(gpu_driver_version)" "$(gpu_cuda_version)"
+    g_info="$(gpu_name_and_driver)"
+    g_name="${g_info%%|*}"
+    g_drv="${g_info#*|}"
+    printf '%s / %s / CUDA %s' "${g_name}" "${g_drv}" "$(gpu_cuda_version)"
   elif gpu_hardware_present; then
     printf '%s' "$(ui_no '有 GPU，驱动未就绪 ⚠')"
   else
@@ -3487,6 +3595,7 @@ gpu_header() {
 }
 
 service_header() {
+  local mode="${1:-$(current_access_mode)}"
   if unit_exists && systemd_present; then
     if service_active; then
       printf '%s' "$(ui_yes 'active')"
@@ -3494,12 +3603,12 @@ service_header() {
       printf '%s' "$(ui_no 'inactive ⚠')"
     fi
     if service_enabled; then printf ' / enabled'; fi
-    printf ' / %s' "$(current_access_mode)"
+    printf ' / %s' "${mode}"
   elif startd_configured; then
     if [[ -n "$(comfy_running_pids)" ]] || comfy_http_ok; then
-      printf '%s / %s' "$(ui_yes '/start.d active')" "$(current_access_mode)"
+      printf '%s / %s' "$(ui_yes '/start.d active')" "${mode}"
     else
-      printf '%s / %s' "$(ui_no '/start.d 未运行')" "$(current_access_mode)"
+      printf '%s / %s' "$(ui_no '/start.d 未运行')" "${mode}"
     fi
   elif startd_exists && [[ -f "${STARTD_FILE}" ]]; then
     printf '%s' "$(ui_no '/start.d 缺少执行权限 ⚠')"
@@ -3509,20 +3618,24 @@ service_header() {
 }
 
 fw_header() {
+  local out
   if ! fw_installed; then
     printf '%s' "$(ui_no '未安装')"
     return 0
   fi
-  if fw_active; then
-    if fw_has_port; then printf '%s' "$(ui_yes "active / ${PORT} 已放行")"
+  out="$(fw_raw)"
+  if [[ "${out}" == Status:\ active* ]]; then
+    if fw_has_port_from_raw "${out}"; then printf '%s' "$(ui_yes "active / ${PORT} 已放行")"
     else printf '%s' "$(ui_no "active / ${PORT} 未放行 ⚠")"; fi
   else
-    if fw_has_port; then printf '%s' "$(ui_no "inactive（已预写 ${PORT}）")"
+    if fw_has_port_from_raw "${out}"; then printf '%s' "$(ui_no "inactive（已预写 ${PORT}）")"
     else printf '%s' "$(ui_no 'inactive')"; fi
   fi
 }
 
 draw_main_menu() {
+  local mode
+  mode="$(current_access_mode)"
   scr_clear
   ui_rule
   printf '%s ComfyUI 部署 TUI v%s%s %s（原生状态，无项目私有配置）%s\n' \
@@ -3534,8 +3647,8 @@ draw_main_menu() {
   ui_kv "Python" "$(env_python_version)"
   ui_kv "ComfyUI" "$(comfy_summary)"
   ui_kv "PyTorch" "$(pip_version torch)"
-  ui_kv "服务" "$(service_header)"
-  ui_kv "访问" "$(current_access_mode):${PORT}"
+  ui_kv "服务" "$(service_header "${mode}")"
+  ui_kv "访问" "${mode}:${PORT}"
   ui_kv "UFW" "$(fw_header)"
   ui_sep
   ui_item 0 "ComfyUI 标准部署（按顺序引导全流程）"

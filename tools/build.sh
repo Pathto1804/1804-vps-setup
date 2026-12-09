@@ -7,6 +7,9 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MODE="build"
+BUILD_TMP=""
+trap 'if [[ -n "${BUILD_TMP}" ]]; then rm -f -- "${BUILD_TMP}"; fi' EXIT
+
 if [[ "${1:-}" == "--check" ]]; then
   MODE="check"
 elif [[ -n "${1:-}" ]]; then
@@ -17,22 +20,27 @@ fi
 assemble_target() {
   local out_file="$1"
   shift
-  local tmp
-  tmp="$(mktemp)"
+  local part
+  local -a parts_abs=()
   for part in "$@"; do
-    cat "${ROOT}/${part}" >> "${tmp}"
+    parts_abs+=("${ROOT}/${part}")
   done
+  BUILD_TMP="$(mktemp "${ROOT}/.${out_file}.XXXXXX")"
+  cat "${parts_abs[@]}" > "${BUILD_TMP}"
   if [[ "${MODE}" == "check" ]]; then
-    if [[ ! -f "${ROOT}/${out_file}" ]] || ! cmp -s "${tmp}" "${ROOT}/${out_file}"; then
-      rm -f -- "${tmp}"
+    if [[ ! -f "${ROOT}/${out_file}" ]] || ! cmp -s "${BUILD_TMP}" "${ROOT}/${out_file}"; then
+      rm -f -- "${BUILD_TMP}"
+      BUILD_TMP=""
       printf '❌ %s 与 src/ 构建产物不一致；请运行 bash tools/build.sh 重新生成\n' "${out_file}" >&2
       return 1
     fi
-    rm -f -- "${tmp}"
+    rm -f -- "${BUILD_TMP}"
+    BUILD_TMP=""
     return 0
   fi
-  mv -f -- "${tmp}" "${ROOT}/${out_file}"
-  chmod +x "${ROOT}/${out_file}"
+  mv -f -- "${BUILD_TMP}" "${ROOT}/${out_file}"
+  BUILD_TMP=""
+  chmod 0755 "${ROOT}/${out_file}"
   printf '已生成 %s\n' "${out_file}"
 }
 

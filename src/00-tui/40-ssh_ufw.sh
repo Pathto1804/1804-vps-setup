@@ -100,8 +100,18 @@ ufw_precheck() {   # ufw_precheck <当前端口> <目标端口>：UFW active 时
   return 0
 }
 
+ssh_harden_restore_hard() {
+  local existed="$1" bak="$2"
+  if (( existed )) && [[ -n "${bak}" && -f "${bak}/01-hardening.conf" ]]; then
+    cp -a "${bak}/01-hardening.conf" "${HARD}" 2>/dev/null || true
+  elif (( ! existed )); then
+    rm -f -- "${HARD}"
+  fi
+}
+
 ssh_harden() {   # ssh_harden <目标端口>：写 drop-in + 双闸门；成功 0，拒绝 1
   local target="$1" cur actual listening ports migration=0 HARDEN_ALLOWUSERS="" eff_now login_hint_user gate1_prompt
+  local hard_existed=0 prev_bak="" port_listening=1
   [[ -f "${SSHD_CFG}" ]] || { die_action "未找到 ${SSHD_CFG}"; return 1; }
   grep -qiE '^[[:space:]]*Include[[:space:]]' "${SSHD_CFG}" || \
     { die_action "需先在 sshd_config 启用 Include drop-in（本流程依赖 drop-in 覆盖）"; return 1; }
@@ -127,7 +137,11 @@ ssh_harden() {   # ssh_harden <目标端口>：写 drop-in + 双闸门；成功 
   printf -v desired 'Port %s\nPermitRootLogin no\nPasswordAuthentication no\nPubkeyAuthentication yes\nAllowUsers %s\nMaxAuthTries 3' \
     "${target}" "${HARDEN_ALLOWUSERS}"
   eff_now="$(ssh_eff)"
-  if [[ -f "${HARD}" ]] && [[ "$(cat "${HARD}")" == "${desired}" ]] \
+  if command -v ss >/dev/null 2>&1; then
+    ports="$(ss_listen_ports)"
+    grep -qE "[:.]${target}$" <<<"${ports}" || port_listening=0
+  fi
+  if (( port_listening )) && [[ -f "${HARD}" ]] && [[ "$(cat "${HARD}")" == "${desired}" ]] \
      && grep -qx 'passwordauthentication no' <<<"${eff_now}" \
      && grep -qx 'permitrootlogin no' <<<"${eff_now}" \
      && grep -qx "port ${target}" <<<"${eff_now}" \
@@ -138,22 +152,28 @@ ssh_harden() {   # ssh_harden <目标端口>：写 drop-in + 双闸门；成功 
   fi
   do_scan_dropins
 
-  backup_file "${HARD}" >/dev/null || true
+  if [[ -f "${HARD}" ]]; then
+    hard_existed=1
+    prev_bak="$(backup_file "${HARD}")" || true
+  fi
   if ! printf '%s\n' "${desired}" > "${HARD}"; then
+    ssh_harden_restore_hard "${hard_existed}" "${prev_bak}"
     die_action "写入 ${HARD} 失败"
     return 1
   fi
 
-  # sshd -t 语法校验（失败即退出，防止坏配置压死 ssh）
+  # sshd -t 语法校验（失败即还原并退出，防止坏配置压死 ssh）
   if ! sshd -t; then
-    die_action "sshd -t 校验失败。请检查 ${HARD}；可用备份还原：${BK_ROOT}/"
+    ssh_harden_restore_hard "${hard_existed}" "${prev_bak}"
+    die_action "sshd -t 校验失败，已还原 ${HARD}。可用备份目录核查：${BK_ROOT}/"
     return 1
   fi
 
   # sshd -T 验证实际生效值
   actual="$(sshd_port)"
   if [[ "${actual}" != "${target}" ]]; then
-    die_action "sshd -T 实际端口 ${actual:-未知} != 期望 ${target}"
+    ssh_harden_restore_hard "${hard_existed}" "${prev_bak}"
+    die_action "sshd -T 实际端口 ${actual:-未知} != 期望 ${target}（已还原 ${HARD}）"
     warn "多半是 ${SSHD_D}/ 下的覆盖文件抢了优先权（先出现者优先）；请检查后重试"
     return 1
   fi
@@ -166,7 +186,8 @@ ssh_harden() {   # ssh_harden <目标端口>：写 drop-in + 双闸门；成功 
     gate1_prompt="已用新终端验证过 ${HARDEN_ALLOWUSERS%%@*} 的密钥登录吗？"
   fi
   if ! ask_yesno "${gate1_prompt}" n; then
-    warn "先验证密钥登录再加固。本程序尚未 reload ssh，当前 ssh 配置未变，可安全返回"
+    ssh_harden_restore_hard "${hard_existed}" "${prev_bak}"
+    warn "先验证密钥登录再加固。已还原 ${HARD} 且未 reload ssh，当前 ssh 配置未变，可安全返回"
     return 1
   fi
 
@@ -218,9 +239,11 @@ ssh_harden() {   # ssh_harden <目标端口>：写 drop-in + 双闸门；成功 
   if (( migration == 1 )) && command -v ufw >/dev/null 2>&1; then
     fw_refresh
     if [[ "$(fw_state)" == "active" ]] && fw_has_rule "${cur}/tcp"; then
-      # || true：删不存在的规则时 ufw 返回 1，不该因此把整个流程判失败
-      ufw delete allow "${cur}/tcp" || warn "删除 ${cur}/tcp 规则失败，请手动执行：ufw delete allow ${cur}/tcp"
-      log "已移除 ${cur}/tcp 临时放行规则（ufw）"
+      if ufw delete allow "${cur}/tcp"; then
+        log "已移除 ${cur}/tcp 临时放行规则（ufw）"
+      else
+        warn "删除 ${cur}/tcp 规则失败，请手动执行：ufw delete allow ${cur}/tcp"
+      fi
     fi
   fi
   printf '\n'
@@ -373,7 +396,10 @@ fw_do_delete() {
   while :; do
     read -rp "删除第几条？[1-${count}]（回车=返回）: " num || die "输入中断"
     [[ -z "${num}" ]] && return 0
-    if [[ "${num}" =~ ^[0-9]+$ ]] && (( num >= 1 )) && (( num <= count )); then break; fi
+    if [[ "${num}" =~ ^[0-9]+$ ]] && (( 10#${num} >= 1 )) && (( 10#${num} <= count )); then
+      num="$((10#${num}))"
+      break
+    fi
     warn "无效输入：请输入 1-${count}"
   done
   rule="$(fw_rule_line "${num}")"
@@ -385,9 +411,11 @@ fw_do_delete() {
     warn "这是当前 SSH 端口的放行规则：删除会立刻断开当前连接，若没有其他端口可用就是锁死"
   fi
   if ask_yesno "确认删除这条规则？" n; then
-    # || true：编号可能已被并发改动，ufw 拒绝删除时不该中断脚本
-    ufw --force delete "${num}" || warn "删除编号 ${num} 失败（列表可能已变化），请重开菜单核对"
-    log "已删除编号 ${num}"
+    if ufw --force delete "${num}"; then
+      log "已删除编号 ${num}"
+    else
+      warn "删除编号 ${num} 失败（列表可能已变化），请重开菜单核对"
+    fi
     fw_refresh
   fi
   return 0
@@ -528,30 +556,32 @@ fw_do_restore() {
   while :; do
     read -rp "恢复第几份？[1-${#backs[@]}]（回车=返回）: " pick || die "输入中断"
     [[ -z "${pick}" ]] && return 0
-    if [[ "${pick}" =~ ^[0-9]+$ ]] && (( pick >= 1 )) && (( pick <= ${#backs[@]} )); then break; fi
+    if [[ "${pick}" =~ ^[0-9]+$ ]] && (( 10#${pick} >= 1 )) && (( 10#${pick} <= ${#backs[@]} )); then break; fi
     warn "无效输入：请输入 1-${#backs[@]}"
   done
-  d="${backs[$((pick - 1))]}"
+  d="${backs[$((10#${pick} - 1))]}"
   printf '将用 %s01-hardening.conf 覆盖 %s，内容：\n' "${d}" "${HARD}"
   cat "${d}01-hardening.conf"
   if ! ask_yesno "确认恢复？" n; then return 0; fi
-  prev="$(backup_file "${HARD}")"
+  cur="$(sshd_port)"
+  prev="$(backup_file "${HARD}")" || true
   if ! cp -a "${d}01-hardening.conf" "${HARD}"; then
     die_action "复制备份文件到 ${HARD} 失败"
     return 0
   fi
   if ! sshd -t; then
     warn "恢复后的文件语法校验失败，已还原恢复前的版本"
-    if [[ -n "${prev}" ]]; then cp -a "${prev}/01-hardening.conf" "${HARD}"; fi
+    if [[ -n "${prev}" ]]; then cp -a "${prev}/01-hardening.conf" "${HARD}"; else rm -f -- "${HARD}"; fi
     return 0
   fi
   log "已恢复 ${HARD}"
 
-  # 铁律：端口变了要先确保 ufw 放行，再重启 sshd
+  # 铁律：先确保 ufw 放行目标端口，再重启 sshd
   newport="$(awk '/^[Pp]ort[[:space:]]/ {p=$2} END{print p}' "${HARD}" | tr -d '\r')" || true
-  cur="$(sshd_port)"
-  if [[ -n "${newport}" && "${newport}" != "${cur}" ]]; then
-    log "备份文件指定端口 ${newport}（当前 sshd 生效端口 ${cur}）"
+  if [[ -n "${newport}" ]]; then
+    if [[ "${newport}" != "${cur}" ]]; then
+      log "备份文件指定端口 ${newport}（原 sshd 生效端口 ${cur:-未知}）"
+    fi
     if command -v ufw >/dev/null 2>&1; then
       fw_refresh
       if [[ "$(fw_state)" == "active" ]] && ! fw_has_rule "${newport}/tcp"; then
@@ -587,11 +617,12 @@ fw_menu() {
   while :; do
     fw_refresh
     fw_s="$(fw_state)"
-    sshp="$(sshd_port)"
     eff="$(ssh_eff)"
+    sshp="$(sshd_port "${eff}")"
     e_root="$(eff_val "${eff}" permitrootlogin)"
     e_pwd="$(eff_val "${eff}" passwordauthentication)"
-    e_users="$(eff_val "${eff}" allowusers)"
+    e_users="$(sshd_allowusers_raw "${eff}")"
+    [[ -n "${e_users}" ]] || e_users="未限制"
     e_tries="$(eff_val "${eff}" maxauthtries)"
     hard_users=""
     [[ -f "${HARD}" ]] && hard_users="$(sed -n 's/^AllowUsers[[:space:]]\+//p' "${HARD}" | tr -d '\r')"

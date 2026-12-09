@@ -63,4 +63,77 @@ else
   printf 'FAIL: 00-tui.sh 应包含 run_swap_menu\n' >&2
 fi
 
+# 4. fw_has_rule 校验动作与方向（拒绝 DENY / REJECT / ALLOW OUT / (v6)，放行 ALLOW / LIMIT）
+make_mock_bin ufw '
+case "${1:-} ${2:-}" in
+  "status numbered")
+    cat <<EOF
+Status: active
+
+     To                         Action      From
+     --                         ------      ----
+[ 1] 2222/tcp                   DENY IN     Anywhere
+[ 2] 2223/tcp                   REJECT IN   Anywhere
+[ 3] 2224/tcp                   ALLOW OUT   Anywhere
+[ 4] 2225/tcp (v6)              ALLOW IN    Anywhere (v6)
+[ 5] 2226/tcp                   ALLOW IN    Anywhere
+[ 6] 2227/tcp                   LIMIT IN    Anywhere
+EOF
+    ;;
+  "status verbose")
+    cat <<EOF
+Status: active
+Logging: on (low)
+Default: deny (incoming), allow (outgoing), disabled (routed)
+New profiles: skip
+
+To                         Action      From
+--                         ------      ----
+2222/tcp                   DENY IN     Anywhere
+2223/tcp                   REJECT IN   Anywhere
+2224/tcp                   ALLOW OUT   Anywhere
+2225/tcp (v6)              ALLOW IN    Anywhere (v6)
+2226/tcp                   ALLOW IN    Anywhere
+2227/tcp                   LIMIT IN    Anywhere
+EOF
+    ;;
+esac
+'
+fw_refresh
+assert_rc 1 fw_has_rule "2222/tcp"
+assert_rc 1 fw_has_rule "2223/tcp"
+assert_rc 1 fw_has_rule "2224/tcp"
+assert_rc 1 fw_has_rule "2225/tcp"
+assert_rc 0 fw_has_rule "2226/tcp"
+assert_rc 0 fw_has_rule "2227/tcp"
+
+# 5. v_posint 拒绝 0；jail_val 限定在 [sshd] 段；ua_enabled 忽略 // 注释；ask_menu 兼容 08/01
+assert_rc 1 v_posint "0"
+assert_rc 0 v_posint "60"
+
+JAIL="${TEST_TMP}/jail.local"
+cat > "${JAIL}" <<'EOF'
+[sshd]
+port = 22222
+maxretry = 5
+
+[nginx-http-auth]
+port = http,https
+maxretry = 9
+EOF
+assert_eq "$(jail_val port)" "22222" "jail_val 仅读取 [sshd] 段 port"
+assert_eq "$(jail_val maxretry)" "5" "jail_val 仅读取 [sshd] 段 maxretry"
+
+UA_FILE="${TEST_TMP}/20auto-upgrades"
+cat > "${UA_FILE}" <<'EOF'
+// APT::Periodic::Update-Package-Lists "1";
+// APT::Periodic::Unattended-Upgrade "1";
+EOF
+assert_rc 1 ua_enabled
+
+ask_menu "选择" 9 <<< "08" >/dev/null 2>&1
+assert_eq "${UI_REPLY}" "8" "ask_menu 输入 08 不触发八进制报错并归一为 8"
+ask_menu "选择" 9 <<< "01" >/dev/null 2>&1
+assert_eq "${UI_REPLY}" "1" "ask_menu 输入 01 归一为 1"
+
 finish_test_file "test_00_tui_legacy"

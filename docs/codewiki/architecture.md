@@ -12,6 +12,8 @@ docs/tutorial.md      基础脚本手动等价教程
 comfyui-docs/         ComfyUI 脚本知识（README + 两份指南 + codewiki/）
 tools/build.sh        从 src/ 拼装生成根目录单文件入口（支持 --check 一致性校验）
 tools/sync_check.sh   三入口、版本号与构建产物一致性自检
+tools/install_hooks.sh 安装本地 Git hooks（pre-push）
+tools/hooks/pre-push  推送前拦截直推 main 并运行校验门禁
 .github/workflows/    CI 多环境门禁（ci.yml）与 Tag Release 流水线（release.yml）
 ```
 
@@ -19,7 +21,7 @@ tools/sync_check.sh   三入口、版本号与构建产物一致性自检
 
 ## 核心机制：单文件交付 + 源码模块化 + 原生状态
 
-`00-tui.sh` 与 `comfyui-tui.sh` 是**两个并列的用户入口**，交付侧各自单文件 raw 拉取即可运行：不 `source` 仓库内任何文件，所需函数全部内联。源码层按 [ADR-0005](../adr/0005-modular-source-build.md) 拆分为 `src/lib/` 与各自模块目录，由 [`tools/build.sh`](../../tools/build.sh) 拼装生成。启动只做三件事——环境前置检查（root / TTY / 发行版）、状态探测、绘制主菜单；**不装软件、不初始化系统、不写文件**。`comfyui-tui.sh` 的机制见 [`comfyui-docs/codewiki/architecture.md`](../../comfyui-docs/codewiki/architecture.md)。
+`00-tui.sh` 与 `comfyui-tui.sh` 是**两个服务端构建入口**（与本地客户端入口 `tunnel-tui.sh` 并列），交付侧各自单文件 raw 拉取即可运行：不 `source` 仓库内任何文件，所需函数全部内联。源码层按 [ADR-0005](../adr/0005-modular-source-build.md) 拆分为 `src/lib/` 与各自模块目录，由 [`tools/build.sh`](../../tools/build.sh) 拼装生成；`tunnel-tui.sh` 按 [ADR-0006](../adr/0006-local-tunnel-entry.md) 为兼容 macOS Bash 3.2+ 独立直接维护。启动只做环境前置检查、状态探测与绘制主菜单；**不装软件、不初始化系统、不写文件**。`comfyui-tui.sh` 的机制见 [`comfyui-docs/codewiki/architecture.md`](../../comfyui-docs/codewiki/architecture.md)。
 
 ```mermaid
 graph TD
@@ -98,8 +100,8 @@ graph TD
 | 进程启动 | root + TTY + Debian/Ubuntu | `die`，退出码 1 |
 | 菜单 4 移出 sudo 组 | 目标用户不得是 `AllowUsers` 中唯一的非 root 管理员 | 硬拦截拒绝移出 |
 | 菜单 4 删除普通用户 | 仅限 UID 1000–59999；非当前操作用户（`SUDO_USER`/`logname`/`who`）；非 `AllowUsers` 唯一非 root；`sshd -T` 失败时全机可登录普通用户 > 1 | 三道 fail-closed 硬拦截拒绝删除 |
-| 菜单 5 加固 | `sshd_config` 已启用 `Include` drop-in；`ADMIN_USER` 存在且 UID 非 0 | 拒绝写 `AllowUsers` |
-| 菜单 5 加固 | ufw active + 目标端口已放行 + 迁移期旧端口仍放行 | 拒绝改 sshd |
+| 菜单 5 加固 | `sshd_config` 已启用 `Include` drop-in；有效多用户 `AllowUsers`（>=2）可确认沿用，否则 `ADMIN_USER` 存在且 UID 非 0 | 拒绝写 `AllowUsers` |
+| 菜单 5 加固 | UFW `active` 时强制目标端口与迁移期旧端口已放行；UFW 未安装/`inactive` 时警告并要求显式确认外部防火墙 | 拒绝改 sshd |
 | 菜单 5 / 标准初始化第 5 步 | 启用 ufw 前必须能在规则里看到目标端口 | 拒绝 enable |
 | 菜单 6 应用 | `sshd -T` 可读且 jail 端口与之一致 | **拒绝写 jail.local**（fail closed） |
 | 菜单 3 设置时区 | 输入值必须在 `timedatectl list-timezones` 中；`/etc/localtime` 备份可确认 | 拒绝修改 |
@@ -120,8 +122,8 @@ graph TD
 
 ## 基础脚本的交互形态：单入口 TUI
 
-- 主菜单顶部是实时状态，每次绘制前重新读取；宽屏（`>= 78` 列且左列不挤占右列）排成 4 行 × 2 列紧凑双栏仪表盘，否则自动回退单列；菜单项按「系统准备」「安全与访问」「调优与排障」三组轻量呈现（不改 `0`–`9` 编号与交互语义）。
-- `00-tui.sh` 专属现代 TUI 渲染原语放在 `src/00-tui/05-ui.sh`（独立于共享 `src/lib/ui_screen.sh`，保持 `comfyui-tui.sh` 零受影响），遵循[渲染降级契约](terms.md)（标准 16 色与 `NO_COLOR`/`TERM` 剥离、UTF-8/ASCII 自动降级、开放式无右边框区块、`[56, 88]` 宽度钳位）。
+- 主菜单顶部是实时状态，每次绘制前重新读取；宽屏（`>= 78` 列且左列不挤占右列）排成 4 行 × 2 列紧凑双栏仪表盘，否则自动回退单列；操作菜单顶部突出 `[0]`，下方平铺 `1`–`9` 连续排列（无分组标题行，保证 80×24 一屏完整显示）。
+- `00-tui.sh` 专属现代 TUI 渲染原语放在 `src/00-tui/05-ui.sh`（独立于共享 `src/lib/ui_screen.sh`，保持 `comfyui-tui.sh` 零受影响），遵循[渲染降级契约](terms.md)（标准 16 色与 `NO_COLOR`/`TERM` 剥离、纯 7-bit ASCII 框线/徽章/进度条、开放式无右边框区块、`[56, 88]` 宽度钳位）。
 - 主菜单：`0`–`9` 选功能、`q` 退出；空输入原地重问（**不会**映射成 `0`）；非法输入原地重问。
 - 子菜单：`0` 或空回车返回主菜单。
 - **进入任何编号都只是打开状态页/子菜单，不自动执行写操作**，必须再显式选动作。

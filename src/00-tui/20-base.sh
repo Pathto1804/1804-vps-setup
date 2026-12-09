@@ -12,13 +12,13 @@ apt_install_pkgs() {   # apt_install_pkgs <pkg...>: 缺索引或安装失败时�
     log "检测到本地 apt 索引为空，先刷新索引"
     apt_update_index || return 1
   fi
-  if DEBIAN_FRONTEND=noninteractive apt-get install -y "$@"; then
+  if DEBIAN_FRONTEND=noninteractive apt-get install -y -- "$@"; then
     return 0
   fi
   if (( ! APT_UPDATED )); then
     warn "安装失败，尝试先刷新 apt 索引后重试"
     apt_update_index || return 1
-    DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" && return 0
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -- "$@" && return 0
   fi
   return 1
 }
@@ -110,7 +110,8 @@ base_do_update() {
 }
 
 base_do_extra() {
-  local sel miss
+  local sel miss p
+  local -a sel_pkgs=() valid_pkgs=() miss_arr=()
   read -rp "额外工具（空格分隔；none=不装）（回车=默认 ${TOOLS_EXTRA_DEFAULT}）: " sel || die "输入中断"
   sel="${sel:-${TOOLS_EXTRA_DEFAULT}}"
   [[ "${sel}" == "none" ]] && sel=""
@@ -118,14 +119,27 @@ base_do_extra() {
     log "未选择额外工具"
     return 0
   fi
-  miss="$(missing_pkgs ${sel})"
+  read -ra sel_pkgs <<< "${sel}"
+  for p in "${sel_pkgs[@]}"; do
+    [[ -n "${p}" ]] || continue
+    if [[ ! "${p}" =~ ^[a-z0-9][a-z0-9+.:-]+$ ]]; then
+      die_action "非法包名：${p}"
+      return 1
+    fi
+    valid_pkgs+=("${p}")
+  done
+  if (( ${#valid_pkgs[@]} == 0 )); then
+    log "未选择额外工具"
+    return 0
+  fi
+  miss="$(missing_pkgs "${valid_pkgs[@]}")"
   if [[ -z "${miss}" ]]; then
     log "所选工具已全部安装（已满足）"
     return 0
   fi
+  read -ra miss_arr <<< "${miss}"
   log "安装：${miss}"
-  # shellcheck disable=SC2086
-  if ! apt_install_pkgs ${miss}; then
+  if ! apt_install_pkgs "${miss_arr[@]}"; then
     die_action "安装失败：${miss}（检查网络/源后重试）"
     return 1
   fi
@@ -194,15 +208,21 @@ base_do_clean() {
 }
 
 base_menu() {
-  local n miss extra_state ok_m no_m st_pend st_miss st_ua st_reb
+  local n miss all_miss extra_state ok_m no_m st_pend st_miss st_ua st_reb
   while :; do
     n="$(apt_pending_count)"
-    miss="$(missing_pkgs ${BASE})"
+    # shellcheck disable=SC2086
+    all_miss=" $(missing_pkgs ${BASE} ${TOOLS_EXTRA_DEFAULT}) "
+    miss=""
     extra_state=""
     if (( UI_UTF8 )); then ok_m="✓"; no_m="✗"; else ok_m="+"; no_m="-"; fi
     local p
+    for p in ${BASE}; do
+      [[ "${all_miss}" == *" ${p} "* ]] && miss+="${p} "
+    done
+    miss="${miss% }"
     for p in ${TOOLS_EXTRA_DEFAULT}; do
-      if pkg_installed "${p}"; then extra_state+="${p}${ok_m} "; else extra_state+="${p}${no_m} "; fi
+      if [[ "${all_miss}" == *" ${p} "* ]]; then extra_state+="${p}${no_m} "; else extra_state+="${p}${ok_m} "; fi
     done
     if [[ "${n}" -eq 0 ]]; then st_pend="$(ui_badge ok "无（已是最新）")"
     else st_pend="$(ui_badge warn "${n} 项待升级/移除")"; fi
