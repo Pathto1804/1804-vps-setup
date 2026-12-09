@@ -71,7 +71,7 @@ draw_main_menu() {
   fi
 
   scr_clear
-  ui_box_top "1804 VPS Setup TUI v${APP_VERSION}" "原生状态 · 无私有配置 · Debian/Ubuntu 运维工具箱"
+  ui_banner "${APP_VERSION}" "原生状态 · 无私有配置 · Debian/Ubuntu 运维工具箱"
   ui_box_sec "系统状态"
   ui_box_kv2_grid 10 \
     "SSH 端口" "${st_ssh}"  "UFW"      "${st_ufw}" \
@@ -80,15 +80,12 @@ draw_main_menu() {
     "BBR"      "${st_bbr}"  "自动更新" "${st_ua}"
   ui_box_sec "操作菜单"
   ui_box_item_primary 0 "标准初始化（按顺序引导全流程）"
-  ui_box_group "系统准备"
   ui_box_item 1 "系统换源（LinuxMirrors 第三方脚本）"
   ui_box_item 2 "系统更新与基础工具"
   ui_box_item 3 "时区"
-  ui_box_group "安全与访问"
   ui_box_item 4 "用户、密码、sudo 和密钥"
   ui_box_item 5 "UFW 与 SSH"
   ui_box_item 6 "fail2ban"
-  ui_box_group "调优与排障"
   ui_box_item 7 "Swap"
   ui_box_item 8 "网络与 BBR"
   ui_box_item 9 "终检与报告 / 排障"
