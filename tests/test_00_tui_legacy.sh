@@ -136,4 +136,9 @@ assert_eq "${UI_REPLY}" "8" "ask_menu 输入 08 不触发八进制报错并归�
 ask_menu "选择" 9 <<< "01" >/dev/null 2>&1
 assert_eq "${UI_REPLY}" "1" "ask_menu 输入 01 归一为 1"
 
+assert_rc 1 v_ssh_port "022222"
+assert_rc 0 v_ssh_port "22222"
+assert_rc 1 v_ports_list "80,08080"
+assert_rc 0 v_ports_list "80,8080"
+
 finish_test_file "test_00_tui_legacy"

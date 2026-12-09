@@ -311,6 +311,10 @@ fw_prepare_for_ssh() {   # fw_prepare_for_ssh <当前端口> <目标端口>
     die_action "ufw 中未见 ${target}/tcp 放行规则，拒绝启用（防锁死）。请检查 ufw 输出后重试"
     return 1
   fi
+  if [[ "${cur}" != "${target}" ]] && ! fw_has_rule "${cur}/tcp"; then
+    die_action "ufw 中未见迁移期旧端口 ${cur}/tcp 放行规则，拒绝启用（防锁死）。请检查 ufw 输出后重试"
+    return 1
+  fi
   if [[ "$(fw_state)" != "active" ]]; then
     ufw --force enable || { die_action "启用 ufw 失败"; return 1; }
     log "UFW 已启用（默认拒绝入站：仅上述端口可达）"

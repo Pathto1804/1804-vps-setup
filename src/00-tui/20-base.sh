@@ -31,7 +31,7 @@ install_missing_base() {
     return 0
   fi
   printf '缺少必要包：%s\n' "${miss}"
-  if ! ask_yesno "确认安装以上必要包？" n; then
+  if ! ask_yesno "确认安装以上必要包？" y; then
     log "已取消安装必要包"
     return 1
   fi

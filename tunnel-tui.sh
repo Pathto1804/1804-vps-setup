@@ -604,7 +604,7 @@ find_next_free_port() {
 
 # ============ 读取 ~/.ssh/config 别名（只读） ============
 list_ssh_config_hosts() {
-  local cfg="${HOME:-}/.ssh/config" line rest tok
+  local cfg="${HOME:-}/.ssh/config" line rest tok seen=" "
   local -a toks=()
   [[ -f "${cfg}" ]] || return 0
   while IFS= read -r line || [[ -n "${line}" ]]; do
@@ -622,8 +622,12 @@ list_ssh_config_hosts() {
             [[ -n "${tok}" ]] || continue
             case "${tok}" in
               *'*'*|*'?'*|'!'*) continue ;;
-              *) printf '%s\n' "${tok}" ;;
             esac
+            case "${seen}" in
+              *" ${tok} "*) continue ;;
+            esac
+            seen+="${tok} "
+            printf '%s\n' "${tok}"
           done
         fi
         ;;

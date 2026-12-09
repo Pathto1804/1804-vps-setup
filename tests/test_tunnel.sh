@@ -65,7 +65,7 @@ assert_rc 2 "${BASH}" "${REPO_ROOT}/tunnel-tui.sh" --invalid-option < /dev/null
 ORIG_HOME="${HOME:-}"
 TEST_SSH_HOME="${TEST_TMP}/ssh_home"
 mkdir -p "${TEST_SSH_HOME}/.ssh"
-printf 'Host *\r\n  ServerAliveInterval 60\r\nHOST foo\r\nHost=bar\r\nHost baz\r\nHost *.prod !bastion-old bastion\n' > "${TEST_SSH_HOME}/.ssh/config"
+printf 'Host *\r\n  ServerAliveInterval 60\r\nHOST foo\r\nHost=bar\r\nHost baz\r\nHost foo\r\nHost *.prod !bastion-old bastion\n' > "${TEST_SSH_HOME}/.ssh/config"
 export HOME="${TEST_SSH_HOME}"
 hosts_out="$(list_ssh_config_hosts | tr '\n' ' ')"
 export HOME="${ORIG_HOME}"

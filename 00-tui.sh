@@ -443,7 +443,7 @@ require_distro() {
 # ============ 公共校验器：合法返回 0，非法打印原因返回 1 ============
 v_ssh_port() {
   local p="$1"
-  [[ "${p}" =~ ^[0-9]+$ ]]           || { printf '端口须为数字\n' >&2; return 1; }
+  [[ "${p}" =~ ^[1-9][0-9]*$ ]]           || { printf '端口须为正整数且不含前导零\n' >&2; return 1; }
   (( 10#${p} >= 1024 && 10#${p} <= 65535 )) || { printf '端口需在 1024-65535\n' >&2; return 1; }
   [[ "$((10#${p}))" != "22" && "$((10#${p}))" != "2222" ]] || { printf '避开常用端口 22/2222\n' >&2; return 1; }
   return 0
@@ -459,7 +459,7 @@ v_ports_list() {
   IFS=', ' read -ra _ps <<< "${s}"
   for p in "${_ps[@]}"; do
     [[ -n "${p}" ]] || continue
-    [[ "${p}" =~ ^[0-9]+$ ]] && (( 10#${p} >= 1 && 10#${p} <= 65535 )) || { printf '端口列表含非法项：%s\n' "${p}" >&2; return 1; }
+    [[ "${p}" =~ ^[1-9][0-9]*$ ]] && (( 10#${p} >= 1 && 10#${p} <= 65535 )) || { printf '端口列表含非法项：%s\n' "${p}" >&2; return 1; }
   done
   return 0
 }
@@ -1650,7 +1650,7 @@ install_missing_base() {
     return 0
   fi
   printf '缺少必要包：%s\n' "${miss}"
-  if ! ask_yesno "确认安装以上必要包？" n; then
+  if ! ask_yesno "确认安装以上必要包？" y; then
     log "已取消安装必要包"
     return 1
   fi
@@ -3008,6 +3008,10 @@ fw_prepare_for_ssh() {   # fw_prepare_for_ssh <当前端口> <目标端口>
   # 顺序不能反：若规则真缺失，先 enable 会当场切断当前 SSH 会话，报错信息都送不到用户手里
   if ! fw_has_rule "${target}/tcp"; then
     die_action "ufw 中未见 ${target}/tcp 放行规则，拒绝启用（防锁死）。请检查 ufw 输出后重试"
+    return 1
+  fi
+  if [[ "${cur}" != "${target}" ]] && ! fw_has_rule "${cur}/tcp"; then
+    die_action "ufw 中未见迁移期旧端口 ${cur}/tcp 放行规则，拒绝启用（防锁死）。请检查 ufw 输出后重试"
     return 1
   fi
   if [[ "$(fw_state)" != "active" ]]; then
