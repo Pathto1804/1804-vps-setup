@@ -82,7 +82,7 @@ draw_main_menu() {
   ui_box_item_primary 0 "标准初始化（按顺序引导全流程）"
   ui_box_item 1 "系统换源（LinuxMirrors 第三方脚本）"
   ui_box_item 2 "系统更新与基础工具"
-  ui_box_item 3 "时区"
+  ui_box_item 3 "主机名、时区与时间同步"
   ui_box_item 4 "用户、密码、sudo 和密钥"
   ui_box_item 5 "UFW 与 SSH"
   ui_box_item 6 "fail2ban"

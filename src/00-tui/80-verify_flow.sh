@@ -269,12 +269,196 @@ run_cron_audit() {
   return 0
 }
 
+run_proc_oom() {
+  printf '%s── 进程资源 Top 与 OOM Killer 排查（只读） ──%s\n' "${C_B}" "${C_0}"
+
+  printf '\n%s[内存占用 Top 10 进程（ps --sort=-%%mem）]%s\n' "${C_D}" "${C_0}"
+  _print_indented_block "$(diag_top_mem)"
+
+  printf '\n%s[CPU 占用 Top 10 进程（ps --sort=-%%cpu）]%s\n' "${C_D}" "${C_0}"
+  _print_indented_block "$(diag_top_cpu)"
+
+  printf '\n%s[内核 OOM Killer 记录（journalctl -k / dmesg）]%s\n' "${C_D}" "${C_0}"
+  _print_indented_block "$(diag_oom_events)"
+
+  printf '\n  %s提示：若服务无故退出且存在 OOM 记录，可回主菜单 7 检查或扩容 Swap。%s\n' "${C_D}" "${C_0}"
+  return 0
+}
+
+bk_restore_hint() {
+  local bak_file="$1" live_file="$2" base
+  base="$(basename "${bak_file}")"
+  printf '\n'
+  if [[ "${base}" == "authorized_keys" ]]; then
+    printf '  %s提示：%sauthorized_keys 属用户级文件，无法仅凭文件名确定所属账号（如 /home/<用户>/.ssh/authorized_keys 或 /root/.ssh/authorized_keys）。\n' "${C_Y}" "${C_0}"
+    printf '  人工恢复参考：cp -a %q /home/<用户>/.ssh/authorized_keys && chmod 600 /home/<用户>/.ssh/authorized_keys\n' "${bak_file}"
+    return 0
+  fi
+  if [[ -z "${live_file}" ]]; then
+    printf '  %s提示：%s未匹配到固定系统路径（若为 sudoers 片段请恢复至 %s/<用户> 并执行 chmod 0440 && visudo -c）。\n' "${C_Y}" "${C_0}" "${SUDOERS_D_DIR}"
+    printf '  人工恢复参考：cp -a %q <目标路径>\n' "${bak_file}"
+    return 0
+  fi
+  printf '  %s人工恢复命令（本中心只读，不自动写盘）：%s\n' "${C_D}" "${C_0}"
+  printf '    cp -a %q %q\n' "${bak_file}" "${live_file}"
+  case "${base}" in
+    01-hardening.conf)
+      printf '  后续校验：sshd -t && systemctl reload ssh（或使用主菜单 5 -> 9 恢复）\n'
+      ;;
+    jail.local)
+      printf '  后续校验：fail2ban-client -t && systemctl restart fail2ban\n'
+      ;;
+    fstab|fstab.[0-9]*)
+      printf '  后续校验：findmnt --verify\n'
+      ;;
+    99-swappiness.conf)
+      printf '  后续应用：sysctl -p %q\n' "${live_file}"
+      ;;
+    99-limit.conf)
+      printf '  后续应用：systemctl restart systemd-journald\n'
+      ;;
+    *)
+      if [[ "${live_file}" == "${SUDOERS_D_DIR}/"* ]]; then
+        printf '  后续校验：chmod 0440 %q && visudo -c\n' "${live_file}"
+      fi
+      ;;
+  esac
+}
+
+bk_inspect_file() {
+  local bak_file="$1" mode="${2:-diff}"
+  local live_file bak_link live_link diff_out="" diff_rc=0
+  [[ -e "${bak_file}" || -L "${bak_file}" ]] || { warn "备份文件不存在：${bak_file}"; return 1; }
+  live_file="$(bk_target_path "${bak_file}")"
+
+  printf '\n  备份文件：%s\n' "${bak_file}"
+  printf '  目标路径：%s\n' "${live_file:-未知（需人工确认所属路径）}"
+
+  if [[ -L "${bak_file}" ]]; then
+    bak_link="$(readlink "${bak_file}" 2>/dev/null || printf '未知')"
+    printf '  备份内容（符号链接）：-> %s\n' "${bak_link}"
+    if [[ -n "${live_file}" ]]; then
+      if [[ -L "${live_file}" ]]; then
+        live_link="$(readlink "${live_file}" 2>/dev/null || printf '未知')"
+        printf '  当前系统（符号链接）：-> %s\n' "${live_link}"
+        if [[ "${bak_link}" == "${live_link}" ]]; then
+          printf '  对比结果：符号链接目标一致（无差异）\n'
+        else
+          printf '  对比结果：符号链接目标不同\n'
+        fi
+      elif [[ -e "${live_file}" ]]; then
+        printf '  当前系统：存在常规文件或目录（非符号链接）\n'
+      else
+        printf '  当前系统文件不存在（%s）\n' "${live_file}"
+      fi
+    fi
+    bk_restore_hint "${bak_file}" "${live_file}"
+    return 0
+  fi
+
+  if [[ "${mode}" == "full" ]]; then
+    printf '\n%s[备份文件完整内容]%s\n' "${C_D}" "${C_0}"
+    cat "${bak_file}" 2>/dev/null || warn "读取备份文件失败：${bak_file}"
+    bk_restore_hint "${bak_file}" "${live_file}"
+    return 0
+  fi
+
+  if [[ -z "${live_file}" ]]; then
+    printf '\n%s[无法自动定位系统目标路径，以下展示备份文件内容]%s\n' "${C_D}" "${C_0}"
+    cat "${bak_file}" 2>/dev/null || warn "读取备份文件失败：${bak_file}"
+  elif [[ ! -e "${live_file}" && ! -L "${live_file}" ]]; then
+    printf '\n%s[当前系统对应文件不存在，以下展示备份文件内容]%s\n' "${C_D}" "${C_0}"
+    cat "${bak_file}" 2>/dev/null || warn "读取备份文件失败：${bak_file}"
+  elif ! command -v diff >/dev/null 2>&1; then
+    warn "未安装 diff 命令，以下展示备份文件内容"
+    cat "${bak_file}" 2>/dev/null || warn "读取备份文件失败：${bak_file}"
+  else
+    diff_out="$(LC_ALL=C diff -u "${bak_file}" "${live_file}" 2>&1)" || diff_rc=$?
+    if (( diff_rc == 0 )); then
+      printf '\n  对比结果：备份与当前系统文件完全一致（无差异）\n'
+    elif (( diff_rc == 1 )); then
+      printf '\n%s[unified diff: 备份 (-) vs 当前系统 (+)]%s\n' "${C_D}" "${C_0}"
+      printf '%s\n' "${diff_out}"
+    else
+      warn "diff 对比返回异常（exit ${diff_rc}），以下展示输出与备份文件内容"
+      [[ -n "${diff_out}" ]] && _print_indented_block "${diff_out}"
+      cat "${bak_file}" 2>/dev/null || true
+    fi
+  fi
+  bk_restore_hint "${bak_file}" "${live_file}"
+  return 0
+}
+
+run_backup_browser() {
+  local -a dirs=() files=()
+  local d f fname fnames tgt dir_pick dir file_pick file mode_pick i
+  printf '%s── 备份浏览与差异对比中心（只读） ──%s\n' "${C_B}" "${C_0}"
+  mapfile -t dirs < <(bk_list_dirs)
+  if (( ${#dirs[@]} == 0 )); then
+    log "暂无有效备份快照（目录 ${BK_ROOT} 不存在或无 YYYYmmdd-HHMMSS 备份）"
+    return 0
+  fi
+
+  while :; do
+    printf '\n可用备份快照（新 -> 旧，目录：%s）：\n' "${BK_ROOT}"
+    i=1
+    for d in "${dirs[@]}"; do
+      fnames=""
+      while IFS= read -r fname; do
+        [[ -n "${fname}" ]] || continue
+        fnames+="${fnames:+, }$(basename "${fname}")"
+      done < <(bk_list_files "${d}")
+      printf '  %d) %s  [%s]\n' "${i}" "$(basename "${d}")" "${fnames:-空目录}"
+      i=$((i + 1))
+    done
+    ask_menu "选择备份时间戳" "${#dirs[@]}" "返回"
+    dir_pick="${UI_REPLY}"
+    [[ "${dir_pick}" == "0" ]] && return 0
+    dir="${dirs[$((dir_pick - 1))]}"
+
+    while :; do
+      mapfile -t files < <(bk_list_files "${dir}")
+      if (( ${#files[@]} == 0 )); then
+        warn "该备份目录为空：$(basename "${dir}")"
+        break
+      fi
+      printf '\n备份目录 %s 中的文件：\n' "$(basename "${dir}")"
+      i=1
+      for f in "${files[@]}"; do
+        tgt="$(bk_target_path "${f}")"
+        printf '  %d) %s -> %s\n' "${i}" "$(basename "${f}")" "${tgt:-需人工确认目标路径}"
+        i=$((i + 1))
+      done
+      ask_menu "选择文件" "${#files[@]}" "返回快照列表"
+      file_pick="${UI_REPLY}"
+      [[ "${file_pick}" == "0" ]] && break
+      file="${files[$((file_pick - 1))]}"
+
+      while :; do
+        printf '\n已选文件：%s\n' "${file}"
+        ui_item 1 "与当前系统配置对比（diff -u + 人工恢复命令）"
+        ui_item 2 "查看备份文件完整内容（+ 人工恢复命令）"
+        ui_quit "返回文件列表"
+        ask_menu "选择操作" 2 "返回文件列表"
+        mode_pick="${UI_REPLY}"
+        case "${mode_pick}" in
+          0) break ;;
+          1) bk_inspect_file "${file}" "diff" ;;
+          2) bk_inspect_file "${file}" "full" ;;
+        esac
+      done
+    done
+  done
+}
+
 verify_menu() {
-  local r_state sshp fw_s st_ssh st_fw
+  local r_state sshp fw_s st_ssh st_fw st_bk
+  local -a bk_dirs=()
   while :; do
     fw_refresh
     fw_s="$(fw_state)"
     sshp="$(sshd_port)"
+    mapfile -t bk_dirs < <(bk_list_dirs)
     if [[ -f "${REPORT}" ]]; then
       r_state="$(ui_badge ok "已存在（$(date -r "${REPORT}" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || printf '时间未知')）")"
     else
@@ -287,6 +471,8 @@ verify_menu() {
       未安装) st_fw="$(ui_badge none "未安装")" ;;
       *)      st_fw="$(ui_badge warn "${fw_s}")" ;;
     esac
+    if (( ${#bk_dirs[@]} > 0 )); then st_bk="$(ui_badge ok "${#bk_dirs[@]} 份")"
+    else st_bk="$(ui_badge none "0 份")"; fi
 
     scr_clear
     ui_box_top "终检与报告 / 排障"
@@ -295,6 +481,7 @@ verify_menu() {
     ui_box_kv "报告状态" "${r_state}"
     ui_box_kv "SSH 端口" "${st_ssh}"
     ui_box_kv "UFW"      "${st_fw}"
+    ui_box_kv "备份快照" "${st_bk}"
     ui_box_sec "操作"
     ui_box_item 1 "运行终检并生成报告（只读检查）"
     ui_box_item 2 "查看当前报告"
@@ -303,9 +490,11 @@ verify_menu() {
     ui_box_item 5 "按服务名查看近期日志（journalctl，只读）"
     ui_box_item 6 "磁盘大目录定位（ncdu / du，只读）"
     ui_box_item 7 "定时任务总览（timers / cron，只读）"
+    ui_box_item 8 "进程资源 Top 与 OOM 排查（只读）"
+    ui_box_item 9 "备份浏览与差异对比中心（只读）"
     ui_box_quit
     ui_box_end
-    ask_menu "选择操作" 7
+    ask_menu "选择操作" 9
     case "${UI_REPLY}" in
       0) return 0 ;;
       1) act run_verify || true ;;
@@ -317,6 +506,8 @@ verify_menu() {
       5) act run_unit_journal || true ;;
       6) act run_disk_scan || true ;;
       7) act run_cron_audit || true ;;
+      8) act run_proc_oom || true ;;
+      9) act run_backup_browser || true ;;
     esac
     page_wait "按回车返回终检菜单…"
   done
@@ -436,11 +627,198 @@ timezone_do_set() {
   log "时区已设置为 ${tz}（复查通过）；原值备份位于 ${backup_dir}"
 }
 
+hostname_sync_hosts() {
+  local new_h="$1" short_h entry hosts_dir tmp backup_dir=""
+  short_h="${new_h%%.*}"
+  if [[ "${short_h}" != "${new_h}" ]]; then
+    entry="127.0.1.1 ${new_h} ${short_h}"
+  else
+    entry="127.0.1.1 ${new_h}"
+  fi
+
+  hosts_dir="$(dirname "${HOSTS_FILE}")"
+  if ! mkdir -p "${hosts_dir}"; then
+    die_action "无法创建目录 ${hosts_dir}"
+    return 1
+  fi
+  if [[ -e "${HOSTS_FILE}" ]]; then
+    backup_dir="$(backup_file "${HOSTS_FILE}")" || {
+      die_action "备份 ${HOSTS_FILE} 失败，未修改 hosts"
+      return 1
+    }
+    if [[ -z "${backup_dir}" || ! -e "${backup_dir}/$(basename "${HOSTS_FILE}")" ]]; then
+      die_action "未能确认 ${HOSTS_FILE} 备份，未修改 hosts"
+      return 1
+    fi
+  fi
+
+  tmp="${HOSTS_FILE}.tmp.$$"
+  if [[ -f "${HOSTS_FILE}" ]]; then
+    if ! awk -v entry="${entry}" '
+      {
+        sub(/\r$/, "")
+        if (!replaced && $0 ~ /^[[:space:]]*127\.0\.1\.1([[:space:]]|$)/) {
+          print entry
+          replaced = 1
+          next
+        }
+        print $0
+      }
+      END {
+        if (!replaced) print entry
+      }
+    ' "${HOSTS_FILE}" > "${tmp}"; then
+      rm -f -- "${tmp}"
+      die_action "生成临时 hosts 文件失败"
+      return 1
+    fi
+  else
+    if ! printf '127.0.0.1 localhost\n%s\n' "${entry}" > "${tmp}"; then
+      rm -f -- "${tmp}"
+      die_action "生成临时 hosts 文件失败"
+      return 1
+    fi
+  fi
+
+  if ! chmod 644 "${tmp}" || ! mv -f "${tmp}" "${HOSTS_FILE}"; then
+    rm -f -- "${tmp}"
+    die_action "替换 ${HOSTS_FILE} 失败"
+    return 1
+  fi
+  log "已同步 ${HOSTS_FILE}（${entry}）"
+  return 0
+}
+
+hostname_do_set() {
+  local cur new_h after h_dir tmp
+  cur="$(sys_hostname)"
+  printf '当前主机名：%s\n' "${cur}"
+  new_h="$(ask_input_opt "输入新主机名（RFC 1123，如 vps-01 或 node.example.com）" v_hostname_opt "取消")" \
+    || { die_action "输入中断"; return 1; }
+  if [[ -z "${new_h}" ]]; then
+    log "已取消主机名修改"
+    return 0
+  fi
+  if [[ "${new_h}" == "${cur}" ]]; then
+    log "主机名已是 ${new_h}，未修改"
+    return 0
+  fi
+  if ! ask_yesno "确认将主机名从 ${cur} 改为 ${new_h}（并同步更新 ${HOSTS_FILE}）？" n; then
+    log "已取消主机名修改"
+    return 0
+  fi
+
+  if command -v hostnamectl >/dev/null 2>&1 && systemd_present; then
+    if ! hostnamectl set-hostname "${new_h}"; then
+      die_action "hostnamectl set-hostname ${new_h} 失败"
+      return 1
+    fi
+  else
+    warn "未检测到运行中的 systemd 或 hostnamectl，使用降级方式更新 ${HOSTNAME_FILE}"
+    h_dir="$(dirname "${HOSTNAME_FILE}")"
+    if ! mkdir -p "${h_dir}"; then
+      die_action "无法创建目录 ${h_dir}"
+      return 1
+    fi
+    if [[ -e "${HOSTNAME_FILE}" ]]; then
+      backup_file "${HOSTNAME_FILE}" >/dev/null || {
+        die_action "备份 ${HOSTNAME_FILE} 失败，未修改主机名"
+        return 1
+      }
+    fi
+    tmp="${HOSTNAME_FILE}.tmp.$$"
+    if ! printf '%s\n' "${new_h}" > "${tmp}" || ! chmod 644 "${tmp}" || ! mv -f "${tmp}" "${HOSTNAME_FILE}"; then
+      rm -f -- "${tmp}"
+      die_action "写入 ${HOSTNAME_FILE} 失败"
+      return 1
+    fi
+    if command -v hostname >/dev/null 2>&1; then
+      hostname "${new_h}" 2>/dev/null || warn "当前环境无法直接调用 hostname 更新运行态（重启后生效）"
+    fi
+  fi
+
+  hostname_sync_hosts "${new_h}" || return 1
+
+  after="$(sys_hostname)"
+  if [[ "${after}" == "${new_h}" ]]; then
+    log "主机名已设置为 ${new_h}（复查通过）"
+  else
+    warn "主机名配置已写入并同步 ${HOSTS_FILE}，但当前探测返回 ${after}（预期 ${new_h}；容器环境或当前会话可能需重连生效）"
+  fi
+  return 0
+}
+
+ntp_do_repair() {
+  local svc="" st_out="" tries=0 rc=0
+  if ntp_active; then
+    log "NTP 时间同步已是 active（已满足，未修改）"
+    return 0
+  fi
+  if ! command -v timedatectl >/dev/null 2>&1 || ! command -v systemctl >/dev/null 2>&1 || ! systemd_present; then
+    warn "未检测到运行中的 systemd 或 timedatectl，无法通过 systemd 启用 NTP（容器环境通常共享宿主机时钟）"
+    return 0
+  fi
+
+  svc="$(ntp_detect_service)"
+  if [[ -n "${svc}" ]]; then
+    log "检测到现有时间同步服务：${svc}"
+    if ! ask_yesno "确认启用 ${svc} 并开启 NTP 时间同步？" y; then
+      log "已取消 NTP 修复"
+      return 0
+    fi
+    if ! systemctl enable --now "${svc}"; then
+      warn "systemctl enable --now ${svc} 返回异常，继续尝试 timedatectl set-ntp true"
+    fi
+    timedatectl set-ntp true 2>/dev/null || rc=$?
+    if (( rc != 0 )) && [[ "${svc}" == "systemd-timesyncd" ]]; then
+      die_action "启用 NTP 时间同步失败（timedatectl set-ntp true 失败）"
+      return 1
+    fi
+  else
+    warn "未检测到已安装的 chrony 或 systemd-timesyncd 服务"
+    if ! ask_yesno "是否安装 systemd-timesyncd 并开启 NTP 时间同步？" n; then
+      log "已取消安装，未修改 NTP 配置"
+      return 0
+    fi
+    apt_install_pkgs systemd-timesyncd || { die_action "安装 systemd-timesyncd 失败"; return 1; }
+    svc="systemd-timesyncd"
+    systemctl enable --now systemd-timesyncd || true
+    if ! timedatectl set-ntp true; then
+      die_action "启用 NTP 时间同步失败（timedatectl set-ntp true 失败）"
+      return 1
+    fi
+  fi
+
+  while (( tries < 2 )); do
+    if ntp_active; then
+      log "NTP 时间同步已启用（active，服务：${svc}）"
+      return 0
+    fi
+    (( tries == 0 )) && sleep 1
+    tries=$((tries + 1))
+  done
+
+  warn "已尝试启用 NTP（${svc}），但 timedatectl 仍显示 NTP 未 active"
+  st_out="$(LC_ALL=C timedatectl status 2>/dev/null || true)"
+  if [[ -n "${st_out}" ]]; then
+    _print_indented_block "${st_out//$'\r'/}"
+  fi
+  warn "可能原因：容器环境（LXC/OpenVZ）禁止修改系统时钟、UDP 123 出站被拦截，或服务尚未同步完成。"
+  warn "排查建议：systemctl status ${svc} && timedatectl timesync-status"
+  return 1
+}
+
 
 timezone_menu() {
-  local current st_tz st_ntp
+  local current hostn st_host st_tz st_ntp
   while :; do
+    hostn="$(sys_hostname)"
     current="$(cur_tz)"
+    if [[ "${hostn}" == "不可用" || -z "${hostn}" ]]; then
+      st_host="$(ui_badge warn "${hostn:-不可用}")"
+    else
+      st_host="$(ui_badge ok "${hostn}")"
+    fi
     if [[ "${current}" == "未知" || -z "${current}" ]]; then
       st_tz="$(ui_badge warn "${current:-未知}")"
     else
@@ -452,20 +830,25 @@ timezone_menu() {
       st_ntp="$(ui_badge warn "未 active")"
     fi
     scr_clear
-    ui_box_top "时区"
+    ui_box_top "主机名、时区与时间同步"
     ui_box_sec "当前状态"
+    ui_box_kv "主机名"   "${st_host}"
     ui_box_kv "当前时区" "${st_tz}"
     ui_box_kv "NTP"      "${st_ntp}"
     ui_box_sec "操作"
     ui_box_item 1 "修改时区（从常用时区中选择）"
+    ui_box_item 2 "修改主机名（同步更新 hosts 映射）"
+    ui_box_item 3 "启用 / 修复 NTP 时间同步"
     ui_box_quit
     ui_box_end
-    ask_menu "选择操作" 1
+    ask_menu "选择操作" 3
     case "${UI_REPLY}" in
       0) return 0 ;;
-      1) act timezone_do_set ;;
+      1) act timezone_do_set || true ;;
+      2) act hostname_do_set || true ;;
+      3) act ntp_do_repair || true ;;
     esac
-    page_wait "按回车返回时区菜单…"
+    page_wait "按回车返回主机名与时间菜单…"
   done
 }
 

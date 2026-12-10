@@ -207,8 +207,118 @@ base_do_clean() {
   return 0
 }
 
+base_do_journald_limit() {
+  local cur_lim cur_use choice new_lim="" conf_dir tmp
+  if ! command -v journalctl >/dev/null 2>&1 || ! command -v systemctl >/dev/null 2>&1 || ! systemd_present; then
+    warn "未检测到运行中的 systemd 或 journalctl，跳过 journald 日志上限配置"
+    return 0
+  fi
+
+  cur_lim="$(journald_limit_val)"
+  cur_use="$(journald_disk_usage)"
+  printf '配置文件：%s\n' "${JOURNALD_LIMIT_CONF}"
+  if [[ -n "${cur_lim}" ]]; then
+    printf '当前上限：SystemMaxUse=%s（当前占用：%s）\n' "${cur_lim}" "${cur_use}"
+  else
+    printf '当前上限：未配置（使用系统默认；当前占用：%s）\n' "${cur_use}"
+  fi
+
+  ui_item 1 "设为 100M（小盘 VPS 推荐）"
+  ui_item 2 "设为 200M"
+  ui_item 3 "设为 500M"
+  ui_item 4 "自定义上限（如 50M、1G，最低 16M）"
+  ui_item 5 "移除上限配置（恢复系统默认）"
+  ui_quit "返回系统更新菜单"
+  ask_menu "选择日志上限操作" 5 "返回系统更新菜单"
+  choice="${UI_REPLY}"
+  case "${choice}" in
+    0) return 0 ;;
+    1) new_lim="100M" ;;
+    2) new_lim="200M" ;;
+    3) new_lim="500M" ;;
+    4)
+      new_lim="$(ask_input_opt "输入 SystemMaxUse（如 50M、200M、1G，最低 16M）" v_journal_size_opt "取消")" \
+        || { die_action "输入中断"; return 1; }
+      if [[ -z "${new_lim}" ]]; then
+        log "已取消设置 journald 日志上限"
+        return 0
+      fi
+      new_lim="${new_lim^^}"
+      ;;
+    5)
+      if [[ ! -e "${JOURNALD_LIMIT_CONF}" ]]; then
+        log "未找到 ${JOURNALD_LIMIT_CONF}，当前已是系统默认"
+        return 0
+      fi
+      if ! ask_yesno "确认移除 ${JOURNALD_LIMIT_CONF} 并重启 systemd-journald 恢复默认？" n; then
+        log "已取消移除"
+        return 0
+      fi
+      backup_file "${JOURNALD_LIMIT_CONF}" >/dev/null || {
+        die_action "备份 ${JOURNALD_LIMIT_CONF} 失败，已中止移除"
+        return 1
+      }
+      if ! rm -f -- "${JOURNALD_LIMIT_CONF}"; then
+        die_action "移除 ${JOURNALD_LIMIT_CONF} 失败"
+        return 1
+      fi
+      if ! systemctl restart systemd-journald; then
+        die_action "重启 systemd-journald 失败；请检查 systemctl status systemd-journald"
+        return 1
+      fi
+      if [[ -n "$(journald_limit_val)" ]]; then
+        die_action "移除后复查仍检测到上限配置（${JOURNALD_LIMIT_CONF}）"
+        return 1
+      fi
+      log "已移除 ${JOURNALD_LIMIT_CONF} 并重启 systemd-journald，已恢复系统默认"
+      return 0
+      ;;
+  esac
+
+  if [[ "${cur_lim}" == "${new_lim}" ]]; then
+    log "journald 日志上限已是 ${new_lim}（已满足，未改动）"
+    return 0
+  fi
+  if ! ask_yesno "确认将 journald SystemMaxUse 设为 ${new_lim} 并重启 systemd-journald？" y; then
+    log "已取消设置 journald 日志上限"
+    return 0
+  fi
+
+  conf_dir="$(dirname "${JOURNALD_LIMIT_CONF}")"
+  if ! mkdir -p "${conf_dir}"; then
+    die_action "无法创建目录 ${conf_dir}"
+    return 1
+  fi
+  if [[ -e "${JOURNALD_LIMIT_CONF}" ]]; then
+    backup_file "${JOURNALD_LIMIT_CONF}" >/dev/null || {
+      die_action "备份 ${JOURNALD_LIMIT_CONF} 失败，已中止写入"
+      return 1
+    }
+  fi
+
+  tmp="${JOURNALD_LIMIT_CONF}.tmp.$$"
+  if ! printf '[Journal]\nSystemMaxUse=%s\n' "${new_lim}" > "${tmp}" \
+     || ! chmod 644 "${tmp}" \
+     || ! mv -f "${tmp}" "${JOURNALD_LIMIT_CONF}"; then
+    rm -f -- "${tmp}"
+    die_action "写入 ${JOURNALD_LIMIT_CONF} 失败"
+    return 1
+  fi
+
+  if ! systemctl restart systemd-journald; then
+    die_action "重启 systemd-journald 失败；请手动排查：systemctl status systemd-journald"
+    return 1
+  fi
+  if [[ "$(journald_limit_val)" != "${new_lim}" ]]; then
+    die_action "写入后复查 ${JOURNALD_LIMIT_CONF} 失败（当前值：$(journald_limit_val)）"
+    return 1
+  fi
+  log "已将 journald SystemMaxUse 设为 ${new_lim}（${JOURNALD_LIMIT_CONF}，当前占用：$(journald_disk_usage)）"
+  return 0
+}
+
 base_menu() {
-  local n miss all_miss extra_state ok_m no_m st_pend st_miss st_ua st_reb
+  local n miss all_miss extra_state ok_m no_m st_pend st_miss st_ua st_reb j_lim j_use st_jrn
   while :; do
     n="$(apt_pending_count)"
     # shellcheck disable=SC2086
@@ -232,6 +342,17 @@ base_menu() {
     else st_ua="$(ui_badge none "未启用")"; fi
     if [[ -f /var/run/reboot-required ]]; then st_reb="$(ui_badge warn "需要重启")"
     else st_reb="$(ui_badge ok "无")"; fi
+    if ! command -v journalctl >/dev/null 2>&1 || ! systemd_present; then
+      st_jrn="$(ui_badge none "非 systemd 环境")"
+    else
+      j_lim="$(journald_limit_val)"
+      j_use="$(journald_disk_usage)"
+      if [[ -n "${j_lim}" ]]; then
+        st_jrn="$(ui_badge ok "SystemMaxUse=${j_lim}（占用 ${j_use}）")"
+      else
+        st_jrn="$(ui_badge none "未限制（占用 ${j_use}）")"
+      fi
+    fi
 
     scr_clear
     ui_box_top "系统更新与基础工具"
@@ -240,6 +361,7 @@ base_menu() {
     ui_box_kv "必要包"   "${st_miss}"
     ui_box_kv "可选工具" "${extra_state:-$(ui_badge none "无")}"
     ui_box_kv "自动更新" "${st_ua}"
+    ui_box_kv "日志上限" "${st_jrn}"
     ui_box_kv "重启标记" "${st_reb}"
     ui_box_sec "操作"
     ui_box_item 1 "刷新索引并升级系统"
@@ -247,9 +369,10 @@ base_menu() {
     ui_box_item 3 "选择并安装可选工具"
     ui_box_item 4 "启用自动安全更新"
     ui_box_item 5 "系统安全清理"
+    ui_box_item 6 "配置 systemd-journald 日志上限"
     ui_box_quit
     ui_box_end
-    ask_menu "选择操作" 5
+    ask_menu "选择操作" 6
     case "${UI_REPLY}" in
       0) return 0 ;;
       1) act base_do_update ;;
@@ -257,6 +380,7 @@ base_menu() {
       3) act base_do_extra ;;
       4) act ua_enable ;;
       5) act base_do_clean ;;
+      6) act base_do_journald_limit || true ;;
     esac
     page_wait "按回车返回系统更新菜单…"
   done

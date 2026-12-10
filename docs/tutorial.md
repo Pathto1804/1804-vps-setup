@@ -87,7 +87,7 @@ apt install -y sudo ca-certificates curl wget gnupg ufw fail2ban \
 
 一条装齐（必要项 + 常用实用工具）。脚本菜单 `2` 和标准初始化第 2 步发现必要包缺失时，会先显示缺失列表并确认；回答否不安装，标准初始化会停止后续步骤。其中 `needrestart` 补上“自动更新后重启受影响服务”这一环（缺它则 libc/openssl 补丁装了不生效）——装完之后在有终端的 apt 里（含第 11 步的 docker 一键脚本）会多问一句要重启哪些服务，答 `i` 立即重启、`l` 只看清单；`ncdu`/`mtr-tiny`/`bind9-dnsutils` 是磁盘、链路、DNS 三件套。tcpdump/strace/sysstat 等有提权面或需额外启用的诊断类仍不预装，用到再装。需要 Debian 12 / 13（验收基线 Debian 12；Debian 11 与 Ubuntu 20.04+ 理论可用但未验证——更老的系统没有 `bind9-dnsutils`）。
 
-### 系统安全清理（可选，对应菜单 `2` 项 `5`）
+### 系统安全清理与 journald 日志上限（可选，对应菜单 `2` 项 `5`、`6`）
 
 ```bash
 apt-get -s autoremove                          # 先预览待移除的孤立包，确认无误再清理
@@ -97,15 +97,24 @@ journalctl --disk-usage                        # systemd 环境可选瘦身
 journalctl --vacuum-time=7d --vacuum-size=100M
 ```
 
+若需长期限制 `systemd-journald` 日志占用（对应菜单 `2` 项 `6`），使用独立 drop-in（不直接改 `/etc/systemd/journald.conf`）：
+
+```bash
+mkdir -p /etc/systemd/journald.conf.d
+printf '[Journal]\nSystemMaxUse=200M\n' > /etc/systemd/journald.conf.d/99-limit.conf
+systemctl restart systemd-journald
+```
+
 ## 3. 系统基础配置
 
 ```bash
-hostnamectl set-hostname <主机名>            # 可选，保持厂商默认可跳过
+hostnamectl set-hostname <主机名>            # 可选，同时在 /etc/hosts 同步 127.0.1.1 <主机名> 避免 sudo 解析告警
 timedatectl list-timezones                      # 查看有效时区名称
 timedatectl set-timezone <时区>                 # 例如 Asia/Shanghai
+timedatectl set-ntp true                        # 若 NTP 未激活且无 chrony，可先启用 systemd-timesyncd 后开启
 ```
 
-手动教程仍可使用 `timedatectl set-timezone <时区>` 输入完整名称；脚本主菜单 `3` 不再要求输入完整时区，只提供 `Asia/Shanghai（推荐）`、`UTC`、`Asia/Tokyo`、`Asia/Singapore`、`Europe/London`、`America/New_York` 六个选项。两条路径都要求 NTP service 为 active，脚本不自动修改 NTP。
+手动教程仍可使用 `timedatectl set-timezone <时区>` 输入完整名称；脚本主菜单 `3`（「主机名、时区与时间同步」）修改时区只提供 `Asia/Shanghai（推荐）`、`UTC`、`Asia/Tokyo`、`Asia/Singapore`、`Europe/London`、`America/New_York` 六个选项，并另外提供主机名修改（RFC 1123 校验 + `/etc/hosts` 备份并同步 `127.0.1.1`）与用户显式确认的手动 NTP 修复。标准初始化第 `3` 步仍只检查时区与 NTP、不自动修改 NTP 或主机名。
 
 ## 4. 创建管理员用户 + 公钥
 脚本版进入菜单 `4` 或标准初始化第 4 步时，会先列出 UID 1000–59999 且 shell 可登录的现有用户，按字典序排列；`0` 固定为创建新用户，已有用户从 `1` 开始。选择 `0` 后再输入用户名并确认创建。
@@ -206,13 +215,13 @@ ufw delete allow <当前端口>/tcp              # 旧端口确认无用后删
 
 ## 7. fail2ban
 
-> 脚本版在 `00-tui.sh` 菜单 `6`：安装与写配置由 `1` 触发，`2` 看详情，`3` 改参数，`4` 封禁/解封。这一节保留手动等价做法，便于理解每步在干什么。
+> 脚本版在 `00-tui.sh` 菜单 `6`：安装与写配置由 `1` 触发，`2` 看详情，`3` 改参数（自动保留已有 `ignoreip`），`4` 封禁/解封（支持 IPv4 与 IPv6），`5` 管理 `ignoreip` 白名单。这一节保留手动等价做法，便于理解每步在干什么。
 
 ```bash
 nano /etc/fail2ban/jail.local
 ```
 
-写入下面内容。`port` 必须写**新端口**——不写的话它只盯着 22，等于白装。`backend = systemd` 照抄就行（新版系统必须这么写才工作）：
+写入下面内容。`port` 必须写**新端口**——不写的话它只盯着 22，等于白装。`backend = systemd` 照抄就行（新版系统必须这么写才工作）；如需将个人固定 IP 或跳板机加入免封禁白名单，可附带 `ignoreip` 行（建议保留 `127.0.0.1/8 ::1` 回环）：
 
 ```
 [sshd]
@@ -222,6 +231,7 @@ backend = systemd
 bantime = 86400
 findtime = 600
 maxretry = 3
+ignoreip = 127.0.0.1/8 ::1 <可选白名单IP或CIDR>
 ```
 
 ```bash
@@ -340,6 +350,15 @@ df -h /
 hostname; grep PRETTY_NAME /etc/os-release; uname -rm; nproc
 cat /proc/loadavg; cat /proc/uptime; free -m; df -h
 ip -br addr; cat /proc/net/dev; ss -tulnp
+```
+
+如需排查内存/CPU 占用 Top 进程、内核 OOM Killer 记录或人工对比 `/root/vps-init-backups/` 历史备份（对应脚本菜单 `9` 项 `8`、`9`）：
+
+```bash
+ps -eo pid,user,%mem,%cpu,rss,comm --sort=-%mem | head -n 11
+ps -eo pid,user,%cpu,%mem,time,comm --sort=-%cpu | head -n 11
+journalctl -k -n 500 --no-pager | grep -iE 'Out of memory|Killed process|oom-killer' || dmesg -T | grep -iE 'Out of memory|Killed process|oom-killer'
+ls -1rd /root/vps-init-backups/[0-9]*-* && diff -u /root/vps-init-backups/<时间戳>/01-hardening.conf /etc/ssh/sshd_config.d/01-hardening.conf
 ```
 
 ## 13. 归档

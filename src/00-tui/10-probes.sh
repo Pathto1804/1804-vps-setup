@@ -31,16 +31,98 @@ v_ports_list() {
   return 0
 }
 v_posint() { [[ "$1" =~ ^[1-9][0-9]*$ ]] || { printf '须为正整数\n' >&2; return 1; }; }
-v_ip() {
-  # 仅 IPv4（a.b.c.d）；fail2ban 的 banip/unbanip 也接受 IPv6，本脚本不处理
+v_ipv4() {
   local ip="$1" IFS=. parts p
-  [[ "${ip}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || { printf 'IP 格式须为 a.b.c.d\n' >&2; return 1; }
+  [[ "${ip}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
   IFS=. read -r -a parts <<< "${ip}"
   for p in "${parts[@]}"; do
-    (( 10#${p} <= 255 )) || { printf 'IP 每段须在 0-255\n' >&2; return 1; }
+    [[ "${p}" =~ ^(0|[1-9][0-9]{0,2})$ ]] && (( 10#${p} <= 255 )) || return 1
   done
   return 0
 }
+v_ipv6() {
+  local ip="$1" left right rest g count=0 has_v4=0
+  local -a lparts=() rparts=() all_parts=()
+  [[ -n "${ip}" && "${ip}" == *:* ]] || return 1
+  [[ "${ip}" =~ ^[0-9A-Fa-f:.]+$ ]] || return 1
+  [[ "${ip}" != *:::* ]] || return 1
+  if [[ "${ip}" == :* && "${ip}" != ::* ]]; then return 1; fi
+  if [[ "${ip}" == *: && "${ip}" != *:: ]]; then return 1; fi
+
+  if [[ "${ip}" == *::* ]]; then
+    left="${ip%%::*}"
+    rest="${ip#*::}"
+    [[ "${rest}" != *::* ]] || return 1
+    right="${rest}"
+    [[ "${left}" != *.* ]] || return 1
+    if [[ -n "${left}" ]]; then
+      IFS=: read -r -a lparts <<< "${left}"
+    fi
+    if [[ -n "${right}" ]]; then
+      IFS=: read -r -a rparts <<< "${right}"
+    fi
+    if (( ${#rparts[@]} > 0 )) && [[ "${rparts[$(( ${#rparts[@]} - 1 ))]}" == *.* ]]; then
+      v_ipv4 "${rparts[$(( ${#rparts[@]} - 1 ))]}" || return 1
+      unset 'rparts[$(( ${#rparts[@]} - 1 ))]'
+      has_v4=1
+    fi
+    all_parts=("${lparts[@]}" "${rparts[@]}")
+    for g in "${all_parts[@]}"; do
+      [[ "${g}" =~ ^[0-9A-Fa-f]{1,4}$ ]] || return 1
+    done
+    count=$(( ${#all_parts[@]} + (has_v4 ? 2 : 0) ))
+    (( count <= 7 )) || return 1
+    return 0
+  fi
+
+  IFS=: read -r -a all_parts <<< "${ip}"
+  if (( ${#all_parts[@]} > 0 )) && [[ "${all_parts[$(( ${#all_parts[@]} - 1 ))]}" == *.* ]]; then
+    v_ipv4 "${all_parts[$(( ${#all_parts[@]} - 1 ))]}" || return 1
+    unset 'all_parts[$(( ${#all_parts[@]} - 1 ))]'
+    has_v4=1
+  fi
+  for g in "${all_parts[@]}"; do
+    [[ "${g}" =~ ^[0-9A-Fa-f]{1,4}$ ]] || return 1
+  done
+  count=$(( ${#all_parts[@]} + (has_v4 ? 2 : 0) ))
+  (( count == 8 )) || return 1
+  return 0
+}
+v_ip() {
+  local ip="$1"
+  if v_ipv4 "${ip}" || v_ipv6 "${ip}"; then
+    return 0
+  fi
+  printf 'IP 格式不合法（须为有效 IPv4 如 1.2.3.4 或 IPv6 如 2001:db8::1）\n' >&2
+  return 1
+}
+v_ip_or_cidr() {
+  local entry="$1" addr mask
+  [[ -n "${entry}" ]] || { printf '地址不能为空\n' >&2; return 1; }
+  if [[ "${entry}" == */* ]]; then
+    addr="${entry%%/*}"
+    mask="${entry#*/}"
+    [[ "${mask}" != */* ]] || { printf 'CIDR 格式非法（仅允许一个 /）：%s\n' "${entry}" >&2; return 1; }
+    [[ "${mask}" =~ ^(0|[1-9][0-9]*)$ ]] || { printf 'CIDR 掩码须为非负整数：%s\n' "${mask}" >&2; return 1; }
+    if v_ipv4 "${addr}"; then
+      (( 10#${mask} >= 0 && 10#${mask} <= 32 )) && return 0
+      printf 'IPv4 CIDR 掩码须在 0-32：%s\n' "${entry}" >&2
+      return 1
+    elif v_ipv6 "${addr}"; then
+      (( 10#${mask} >= 0 && 10#${mask} <= 128 )) && return 0
+      printf 'IPv6 CIDR 掩码须在 0-128：%s\n' "${entry}" >&2
+      return 1
+    fi
+    printf 'CIDR 地址部分不合法：%s\n' "${entry}" >&2
+    return 1
+  fi
+  if v_ipv4 "${entry}" || v_ipv6 "${entry}"; then
+    return 0
+  fi
+  printf '地址格式不合法（须为有效 IPv4/IPv6 或 CIDR，如 1.2.3.4、10.0.0.0/8、2001:db8::/32）\n' >&2
+  return 1
+}
+v_ip_or_cidr_opt() { [[ -z "$1" ]] && return 0; v_ip_or_cidr "$1"; }
 v_pubkey() {
   local line
   while IFS= read -r line; do
@@ -63,6 +145,36 @@ v_scan_path() {
   [[ -d "${p}" ]] || { printf '目录不存在：%s\n' "${p}" >&2; return 1; }
   return 0
 }
+v_hostname() {
+  local h="$1"
+  [[ -n "${h}" ]] || { printf '主机名不能为空\n' >&2; return 1; }
+  (( ${#h} <= 64 )) || { printf '主机名总长度不能超过 64 个字符\n' >&2; return 1; }
+  [[ "${h}" =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(\.([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*$ ]] || {
+    printf '主机名不合法（遵循 RFC 1123：仅允许字母、数字、连字符和点分标签，禁止首尾连字符、下划线与空格）\n' >&2
+    return 1
+  }
+  return 0
+}
+v_hostname_opt() { [[ -z "$1" ]] && return 0; v_hostname "$1"; }
+v_journal_size() {
+  local s="$1" unit num
+  [[ "${s}" =~ ^[1-9][0-9]*[MGmg]$ ]] || {
+    printf '容量格式须为正整数加 M 或 G（如 100M、200M、1G）\n' >&2
+    return 1
+  }
+  unit="${s: -1}"
+  num="${s%?}"
+  case "${unit}" in
+    M|m)
+      (( 10#${num} >= 16 )) || { printf '容量不能低于 16M（避免 journal 无法轮转）\n' >&2; return 1; }
+      ;;
+    G|g)
+      (( 10#${num} >= 1 && 10#${num} <= 1024 )) || { printf 'G 单位容量需在 1G-1024G 之间\n' >&2; return 1; }
+      ;;
+  esac
+  return 0
+}
+v_journal_size_opt() { [[ -z "$1" ]] && return 0; v_journal_size "$1"; }
 
 # ============ 状态探测：sshd ============
 ssh_eff() {   # sshd -T 全量输出；失败输出空串
@@ -598,6 +710,15 @@ f2b_param() {   # f2b_param <键> <默认值>：jail.local 有值优先，否则
   if [[ -n "${v}" ]]; then printf '%s' "${v}"; else printf '%s' "$2"; fi
 }
 
+f2b_ignoreip_tokens() {   # 从 jail.local [sshd] 提取 ignoreip 条目（每行一个）
+  local raw tok
+  raw="$(jail_val ignoreip)"
+  raw="${raw//,/ }"
+  for tok in ${raw}; do
+    [[ -n "${tok}" ]] && printf '%s\n' "${tok}"
+  done
+}
+
 # ============ 状态探测：其他 ============
 swap_active() { [[ -n "$(swapon --show 2>/dev/null)" ]]; }
 swap_summary() {
@@ -658,6 +779,53 @@ ntp_active() {
   local out
   out="$(LC_ALL=C timedatectl 2>/dev/null)" || true
   grep -q 'NTP service: active' <<<"${out}"
+}
+ntp_detect_service() {
+  local svc
+  command -v systemctl >/dev/null 2>&1 || return 0
+  for svc in chrony chronyd ntpsec ntp systemd-timesyncd; do
+    if systemctl is-active --quiet "${svc}" 2>/dev/null \
+       || systemctl is-enabled "${svc}" >/dev/null 2>&1 \
+       || systemctl cat "${svc}" >/dev/null 2>&1; then
+      printf '%s' "${svc}"
+      return 0
+    fi
+  done
+  return 0
+}
+journald_limit_val() {
+  local v=""
+  [[ -f "${JOURNALD_LIMIT_CONF}" ]] || { printf ''; return 0; }
+  v="$(awk '
+    /^[[:space:]]*\[/ {
+      sec = $0
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", sec)
+      in_sec = (sec == "[Journal]")
+      next
+    }
+    in_sec && $0 ~ /^[[:space:]]*[^#;[:space:]]+[[:space:]]*=/ {
+      pos = index($0, "=")
+      key = substr($0, 1, pos - 1)
+      val = substr($0, pos + 1)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", val)
+      if (key == "SystemMaxUse") v = val
+    }
+    END { print v }
+  ' "${JOURNALD_LIMIT_CONF}" 2>/dev/null | tr -d '\r')" || true
+  printf '%s' "${v}"
+}
+journald_disk_usage() {
+  local out="" u=""
+  if ! command -v journalctl >/dev/null 2>&1 || ! systemd_present; then
+    printf '不可用'
+    return 0
+  fi
+  out="$(LC_ALL=C journalctl --disk-usage 2>/dev/null)" || true
+  out="${out//$'\r'/}"
+  [[ -n "${out}" ]] || { printf '不可用'; return 0; }
+  u="$(awk '{for(i=1;i<=NF;i++) if($i=="up" && i<NF && u=="") u=$(i+1)} END{print u}' <<<"${out}")" || true
+  printf '%s' "${u:-${out%%$'\n'*}}"
 }
 cur_tz() {
   local out
@@ -1046,6 +1214,140 @@ diag_cron_d() {
     fi
   done <<< "${files}"
   printf '%s' "${out%$'\n'}"
+}
+
+diag_top_mem() {
+  local out=""
+  command -v ps >/dev/null 2>&1 || { printf '不可用（缺少 ps 命令）'; return 0; }
+  out="$(LC_ALL=C ps -eo pid,user,%mem,%cpu,rss,comm --sort=-%mem 2>/dev/null)" || true
+  out="${out//$'\r'/}"
+  if [[ -z "${out}" ]]; then
+    out="$(LC_ALL=C ps -eo pid,user,%mem,%cpu,comm 2>/dev/null)" || true
+    out="${out//$'\r'/}"
+  fi
+  if [[ -z "${out}" ]]; then
+    out="$(LC_ALL=C ps aux 2>/dev/null)" || true
+    out="${out//$'\r'/}"
+  fi
+  if [[ -z "${out}" ]]; then
+    printf '不可用（ps 查询失败或无输出）'
+    return 0
+  fi
+  awk 'NR <= 11 { print }' <<<"${out}"
+}
+
+diag_top_cpu() {
+  local out=""
+  command -v ps >/dev/null 2>&1 || { printf '不可用（缺少 ps 命令）'; return 0; }
+  out="$(LC_ALL=C ps -eo pid,user,%cpu,%mem,time,comm --sort=-%cpu 2>/dev/null)" || true
+  out="${out//$'\r'/}"
+  if [[ -z "${out}" ]]; then
+    out="$(LC_ALL=C ps -eo pid,user,%cpu,%mem,comm 2>/dev/null)" || true
+    out="${out//$'\r'/}"
+  fi
+  if [[ -z "${out}" ]]; then
+    out="$(LC_ALL=C ps aux 2>/dev/null)" || true
+    out="${out//$'\r'/}"
+  fi
+  if [[ -z "${out}" ]]; then
+    printf '不可用（ps 查询失败或无输出）'
+    return 0
+  fi
+  awk 'NR <= 11 { print }' <<<"${out}"
+}
+
+diag_oom_events() {
+  local raw="" matched="" rc=0
+  if command -v journalctl >/dev/null 2>&1 && systemd_present; then
+    raw="$(LC_ALL=C journalctl -k -n 500 --no-pager 2>/dev/null)" || rc=$?
+    raw="${raw//$'\r'/}"
+    if (( rc == 0 )) && [[ -n "${raw}" ]]; then
+      matched="$(grep -iE 'Out of memory|Killed process|oom-killer|invoked oom-killer|oom_reaper' <<<"${raw}" || true)"
+      if [[ -n "${matched}" ]]; then
+        awk '{a[NR]=$0} END{s=NR-19; if(s<1) s=1; for(i=s;i<=NR;i++) print a[i]}' <<<"${matched}"
+      else
+        printf '近期无 OOM Killer 记录（来源：journalctl -k）'
+      fi
+      return 0
+    fi
+  fi
+  if command -v dmesg >/dev/null 2>&1; then
+    rc=0
+    raw="$(LC_ALL=C dmesg -T 2>/dev/null)" || rc=$?
+    if (( rc != 0 )) || [[ -z "${raw}" ]]; then
+      rc=0
+      raw="$(LC_ALL=C dmesg 2>/dev/null)" || rc=$?
+    fi
+    raw="${raw//$'\r'/}"
+    if (( rc != 0 )) && [[ -z "${raw}" ]]; then
+      printf '不可用（dmesg 无权限或查询失败）'
+      return 0
+    fi
+    if [[ -z "${raw}" ]]; then
+      printf '无内核环形缓冲区记录（来源：dmesg）'
+      return 0
+    fi
+    matched="$(grep -iE 'Out of memory|Killed process|oom-killer|invoked oom-killer|oom_reaper' <<<"${raw}" || true)"
+    if [[ -n "${matched}" ]]; then
+      awk '{a[NR]=$0} END{s=NR-19; if(s<1) s=1; for(i=s;i<=NR;i++) print a[i]}' <<<"${matched}"
+    else
+      printf '近期无 OOM Killer 记录（来源：dmesg）'
+    fi
+    return 0
+  fi
+  printf '不可用（缺少 journalctl 与 dmesg）'
+  return 0
+}
+
+# ============ 状态探测：只读备份中心（菜单 9） ============
+HOSTS_FILE="${HOSTS_FILE:-/etc/hosts}"
+HOSTNAME_FILE="${HOSTNAME_FILE:-/etc/hostname}"
+LOCALTIME_FILE="${LOCALTIME_FILE:-/etc/localtime}"
+JOURNALD_LIMIT_CONF="${JOURNALD_LIMIT_CONF:-/etc/systemd/journald.conf.d/99-limit.conf}"
+
+bk_list_dirs() {
+  local d name
+  local -a valid=()
+  [[ -d "${BK_ROOT}" ]] || return 0
+  while IFS= read -r d; do
+    [[ -n "${d}" ]] || continue
+    name="$(basename "${d}")"
+    [[ "${name}" =~ ^[0-9]{8}-[0-9]{6}$ ]] || continue
+    valid+=("${d}")
+  done < <(find "${BK_ROOT}" -mindepth 1 -maxdepth 1 -type d 2>/dev/null || true)
+  (( ${#valid[@]} > 0 )) || return 0
+  printf '%s\n' "${valid[@]}" | LC_ALL=C sort -r
+}
+
+bk_list_files() {
+  local dir="$1"
+  [[ -d "${dir}" ]] || return 0
+  find "${dir}" -mindepth 1 -maxdepth 1 \( -type f -o -type l \) 2>/dev/null | LC_ALL=C sort || true
+}
+
+bk_target_path() {
+  local bak_file="$1" base
+  base="$(basename "${bak_file}")"
+  case "${base}" in
+    01-hardening.conf) printf '%s' "${HARD}" ;;
+    sshd_config)       printf '%s' "${SSHD_CFG}" ;;
+    jail.local)        printf '%s' "${JAIL}" ;;
+    20auto-upgrades)   printf '%s' "${UA_FILE}" ;;
+    fstab|fstab.[0-9]*) printf '%s' "${SWAP_FSTAB:-/etc/fstab}" ;;
+    99-swappiness.conf) printf '%s' "${SWAP_SYSCTL_CONF:-/etc/sysctl.d/99-swappiness.conf}" ;;
+    gai.conf)          printf '%s' "${GAI_CONF:-/etc/gai.conf}" ;;
+    localtime)         printf '%s' "${LOCALTIME_FILE:-/etc/localtime}" ;;
+    hosts)             printf '%s' "${HOSTS_FILE:-/etc/hosts}" ;;
+    99-limit.conf)     printf '%s' "${JOURNALD_LIMIT_CONF:-/etc/systemd/journald.conf.d/99-limit.conf}" ;;
+    authorized_keys)   printf '' ;;
+    *)
+      if [[ -e "${SUDOERS_D_DIR}/${base}" ]] || { v_user "${base}" >/dev/null 2>&1 && grep -qE 'NOPASSWD:|ALL=\(ALL\)' "${bak_file}" 2>/dev/null; }; then
+        printf '%s/%s' "${SUDOERS_D_DIR}" "${base}"
+      else
+        printf ''
+      fi
+      ;;
+  esac
 }
 
 # ============ 交互原语（显示层） ============
