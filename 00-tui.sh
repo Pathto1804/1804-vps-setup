@@ -25,8 +25,8 @@ BBR_CONF="/etc/sysctl.d/99-bbr.conf"
 GAI_CONF="/etc/gai.conf"
 APT_CACHE_DIR="/var/cache/apt/archives"
 
-BASE="sudo ca-certificates curl wget gnupg ufw fail2ban unattended-upgrades vim nano unzip htop needrestart ncdu mtr-tiny bind9-dnsutils"
-TOOLS_EXTRA_DEFAULT="jq tmux lsof rsync zip"
+BASE="sudo ca-certificates curl gnupg ufw fail2ban unattended-upgrades needrestart iproute2 procps iputils-ping cron tzdata nano"
+TOOLS_EXTRA_DEFAULT="git wget vim tmux htop ncdu rsync lsof unzip zip xz-utils less jq"
 LINUXMIRRORS_URL="https://linuxmirrors.cn/main.sh"
 LINUXMIRRORS_DOCKER_URL="https://linuxmirrors.cn/docker.sh"
 
