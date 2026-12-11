@@ -13,7 +13,7 @@ bash tests/run.sh                                     # 隔离打桩与 CLI 元�
 # 真机验收：Snapshot 保护的 VPS 上走全流程（改标准初始化或 UFW/SSH 行为时必须）
 ```
 
-`.github/workflows/ci.yml` 在每次提交/PR 自动跑通上述检查、macOS Bash 3.2 回归与 Debian 12 容器包名冒烟；推送 `v*.*.*` Tag 时由 `.github/workflows/release.yml` 校验版本并发布附带 `SHA256SUMS` 的 Release。
+`.github/workflows/ci.yml` 在每次提交/PR 自动跑通 Ubuntu 环境上述检查与 Debian 12 容器包名冒烟；推送 `v*.*.*` Tag 时由 `.github/workflows/release.yml` 校验版本并发布附带 `SHA256SUMS` 的 Release。
 
 ## 改动类型与必须动作
 

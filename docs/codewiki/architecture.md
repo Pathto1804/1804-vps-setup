@@ -140,4 +140,4 @@ graph TD
 4. 三个脚本都不得引用 `.vps-init.conf`、`.comfyui-tui.conf` 或 `.tunnel-tui.conf`（防止私有状态被重新引入）
 5. 两套文档树存在，且 `tools/build.sh --check` 确认根目录产物与 `src/` 字节一致
 
-语法、ShellCheck、隔离打桩测试、macOS Bash 3.2 兼容及 Debian 12 包名冒烟由 `tests/run.sh` 与 `.github/workflows/ci.yml` 覆盖；真机双闸门与驱动链路仍需人工真机验收（见 [development.md](development.md)）。
+语法、ShellCheck、隔离打桩测试与 Debian 12 包名冒烟由 `tests/run.sh` 与 `.github/workflows/ci.yml`（Ubuntu + Debian 12）覆盖；真机双闸门与驱动链路仍需人工真机验收（见 [development.md](development.md)）。
