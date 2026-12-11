@@ -291,12 +291,12 @@ systemctl enable --now apt-daily.timer apt-daily-upgrade.timer
 
 **装包不等于启用**：`unattended-upgrades` 装完时 `20auto-upgrades` 两行默认是 `"0"`（关闭），Ubuntu 无人值守镜像可能预置为 `"1"`、Debian 需自己开。之后安全补丁系统自己装（升级哪些源由 `50unattended-upgrades` 决定，默认含 security），你不用管。脚本流程里 `00-tui.sh` 菜单 `0` 第 2 步已自动写入并启用，这一步只是复核。
 
-## 11. Docker（提示）
+## 11. Docker（可选：菜单 2 项 7 或手动拉起）
 
-这次初始化不装 Docker。以后要装，用 [linuxmirrors](https://linuxmirrors.cn) 的一键脚本（装 Docker Engine 全家桶 + 配置镜像加速，国内服务器尤其合适）：
+标准初始化默认不自动安装 Docker。需要安装 Docker 或仅更换镜像加速器时，可在 `00-tui.sh` 主菜单 `2` → 项 `7` 确认免责声明后受控拉起（默认附加 `--close-firewall false` 并在执行后自动复查 UFW 与 SSH 端口规则），也可以直接手动运行 [linuxmirrors](https://linuxmirrors.cn) 的一键脚本（装 Docker Engine 全家桶 + 配置镜像加速，国内服务器尤其合适）：
 
 ```bash
-bash <(curl -fsSL https://linuxmirrors.cn/docker.sh)
+bash <(curl -fsSL https://linuxmirrors.cn/docker.sh) --close-firewall false
 ```
 
 运行后按提示操作：

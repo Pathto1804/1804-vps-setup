@@ -522,34 +522,7 @@ mirror_instructions() {
 }
 
 mirror_execute_linuxmirrors() {
-  local tmp rc=0
-  if ! command -v curl >/dev/null 2>&1; then
-    warn "缺少 curl 命令，无法自动拉取换源脚本"
-    if ! ask_yesno "现在安装 curl？" y; then
-      die_action "已取消（请先安装 curl 或手动换源）"
-      return 1
-    fi
-    apt_update_index || return 1
-    if ! DEBIAN_FRONTEND=noninteractive apt-get install -y curl; then
-      die_action "安装 curl 失败"
-      return 1
-    fi
-  fi
-  tmp="$(mktemp /tmp/linuxmirrors.XXXXXX.sh)" || { die_action "创建临时脚本失败"; return 1; }
-  log "拉取 ${LINUXMIRRORS_URL}"
-  if ! curl -fsSL -o "${tmp}" "${LINUXMIRRORS_URL}" || [[ ! -s "${tmp}" ]]; then
-    rm -f -- "${tmp}"
-    die_action "下载换源脚本失败（检查网络或手动执行上方命令）"
-    return 1
-  fi
-  bash "${tmp}" || rc=$?
-  rm -f -- "${tmp}"
-  if (( rc != 0 )); then
-    die_action "换源脚本退出异常（exit ${rc}）"
-    return 1
-  fi
-  log "系统换源脚本执行完成"
-  return 0
+  exec_linuxmirrors_script "换源" "${LINUXMIRRORS_URL}"
 }
 
 mirror_info_menu() {
@@ -935,7 +908,7 @@ do_standard_init() {
     log "有效时区与 NTP 已满足"
   else
     printf '  NTP： %s\n' "$(ui_no '未激活 ⚠')"
-    warn "本程序不修改 NTP。请在另一个终端处理并检查 timedatectl；时区菜单只修改时区。"
+    warn "本程序不修改 NTP。可回主菜单 3（项 3）启用修复，或在另一个终端处理并检查 timedatectl。"
     scr_pause "完成后按回车重新检测（Ctrl-C 中止）…"
     if ! ntp_active; then
       flow_abort "NTP 仍未 active，未继续后续步骤"
@@ -1029,9 +1002,17 @@ do_standard_init() {
   else
     log "authorized_keys 已有 $(ak_count) 把公钥（已满足）"
   fi
+  local cur_eff cur_au
+  cur_eff="$(ssh_eff)"
   if ssh_root_only_allowusers; then
     flow_abort "sshd 有效 AllowUsers 仅允许 root；当前策略阻止 ${ADMIN_USER} 登录，未进行 SSH 加固"
     printf '  请先确保非 root 用户 %s 在现有 AllowUsers 规则中获准登录，保留当前 root 会话，验证该用户的密钥登录后再重跑。\n' "${ADMIN_USER}"
+    return 1
+  fi
+  if [[ -n "${cur_eff}" ]] && ssh_allowusers_has_directive "${cur_eff}" && ! user_in_allowusers "${ADMIN_USER}" "${cur_eff}"; then
+    cur_au="$(sshd_allowusers_raw "${cur_eff}")"
+    flow_abort "sshd 有效 AllowUsers（${cur_au}）未包含 ${ADMIN_USER}；该用户无法通过第 4 步 SSH 密钥登录验证"
+    printf '  请重跑并在第 4 步选择白名单内已有用户，或先在现有 AllowUsers 中放行 %s 并验证登录后再继续。\n' "${ADMIN_USER}"
     return 1
   fi
   cur="$(sshd_port)"
@@ -1121,9 +1102,10 @@ do_standard_init() {
   step_banner 9 "自动更新复核、Docker 提示与终检"
   if ua_enabled; then log "自动安全更新：已启用（已满足）"; else warn "自动安全更新未启用：可回主菜单 2 启用"; fi
   printf '\n'
-  printf '  %sDocker（仅提示，本程序不安装）：%s\n' "${C_D}" "${C_0}"
-  printf '    bash <(curl -fsSL https://linuxmirrors.cn/docker.sh)\n'
-  printf '    该脚本会问"是否关闭防火墙"——%s必须选否%s，否则前面配好的 ufw 会被关掉。\n' "${C_Y}" "${C_0}"
+  printf '  %sDocker（可选，标准初始化不自动安装）：%s\n' "${C_D}" "${C_0}"
+  printf '    需要时可返回主菜单 2 → 项 7 受控拉起，或手动执行：\n'
+  printf '      bash <(curl -fsSL %s) --close-firewall false\n' "${LINUXMIRRORS_DOCKER_URL}"
+  printf '    若交互询问"是否关闭防火墙"——%s必须选否%s，否则前面配好的 ufw 会被关掉。\n' "${C_Y}" "${C_0}"
   printf '    docker 组权限等价于 root，与"禁 root 登录"的目标冲突，知情即可。\n'
   printf '\n'
   if run_verify; then

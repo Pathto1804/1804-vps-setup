@@ -169,15 +169,25 @@ ssh_harden() {   # ssh_harden <目标端口>：写 drop-in + 双闸门；成功 
     return 1
   fi
 
-  # sshd -T 验证实际生效值
-  actual="$(sshd_port)"
+  # sshd -T 验证实际生效值（端口、禁密码、禁 root 登录）
+  local eff_after pwd_after root_after
+  eff_after="$(ssh_eff)"
+  actual="$(sshd_port "${eff_after}")"
   if [[ "${actual}" != "${target}" ]]; then
     ssh_harden_restore_hard "${hard_existed}" "${prev_bak}"
     die_action "sshd -T 实际端口 ${actual:-未知} != 期望 ${target}（已还原 ${HARD}）"
-    warn "多半是 ${SSHD_D}/ 下的覆盖文件抢了优先权（先出现者优先）；请检查后重试"
+    warn "多半是 ${SSHD_D}/ 下的覆盖文件或 ${SSHD_CFG} 前置指令抢了优先权（先出现者优先）；请检查后重试"
     return 1
   fi
-  log "sshd -T 确认：端口 ${actual}、debug 通过"
+  pwd_after="$(eff_val "${eff_after}" passwordauthentication)"
+  root_after="$(eff_val "${eff_after}" permitrootlogin)"
+  if [[ "${pwd_after}" != "no" || "${root_after}" != "no" ]]; then
+    ssh_harden_restore_hard "${hard_existed}" "${prev_bak}"
+    die_action "sshd -T 生效策略未达标（PasswordAuthentication=${pwd_after}，PermitRootLogin=${root_after}，已还原 ${HARD}）"
+    warn "多半是 ${SSHD_D}/ 中排序在 01- 之前的配置或 ${SSHD_CFG} 在 Include 之前已设置同名指令（先出现者优先）；请检查后重试"
+    return 1
+  fi
+  log "sshd -T 确认：端口 ${actual}、禁密码/禁 root 生效、debug 通过"
 
   # 闸门一：密钥登录验证（铁律 2）
   if [[ "${HARDEN_ALLOWUSERS}" == *" "* ]]; then

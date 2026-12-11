@@ -70,6 +70,7 @@ graph TD
 | 自动更新与 journald 上限 | `/etc/apt/apt.conf.d/20auto-upgrades` + `apt-daily*.timer`、`/etc/systemd/journald.conf.d/99-limit.conf` + `journalctl --disk-usage` |
 | 已装包 | `dpkg-query -W -f='${Status}'` |
 | 待升级事务 | `apt-get -s full-upgrade` 的 `Inst`/`Remv` 行 |
+| Docker 状态（菜单 2） | `docker --version` + `systemctl is-active docker`（非 systemd 降级 `docker info`） |
 
 用户输入的偏好（可选工具清单、jail 参数、目标端口）**只存在于本次 Bash 进程**，不跨进程保存。服务所需的原生配置文件仍照旧创建与修改——它们是服务的持久状态，不是本项目的缓存。
 
@@ -107,7 +108,7 @@ graph TD
 | 菜单 6 应用 / 修改参数 / 白名单 | `sshd -T` 可读且 jail 端口与之一致 | **拒绝写 jail.local**（fail closed） |
 | 菜单 3 设置时区 | 输入值必须在 `timedatectl list-timezones` 中；`/etc/localtime` 备份可确认 | 拒绝修改 |
 | 标准初始化第 3 步 | 当前时区是系统列出的有效值且 NTP active | 中止剩余步骤 |
-| 标准初始化第 4 步 | 管理员 UID 非 0；`authorized_keys` 非空且用户确认公钥登录与 `sudo -v` 可用 | 中止剩余步骤；有效 `AllowUsers` 仅允许 root 时不改 SSH |
+| 标准初始化第 4 步 | 管理员 UID 非 0；`authorized_keys` 非空且用户确认公钥登录与 `sudo -v` 可用 | 中止剩余步骤；有效 `AllowUsers` 仅允许 root 或未包含当前管理员时不改 SSH |
 | 标准初始化第 5 步 | 两道闸门 | 中止，不继续 fail2ban |
 | 标准初始化第 6 步 | jail 就绪且端口一致 | 中止剩余步骤 |
 

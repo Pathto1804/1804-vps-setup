@@ -174,4 +174,179 @@ else
   printf 'FAIL: 切换 /etc/gai.conf 绝不应调用 sysctl，实际调用：\n%s\n' "$(cat "${SYSCTL_LOG}")" >&2
 fi
 
+# ============ 3. 菜单 2 项 7：Docker 受控第三方脚本 ============
+export TMPDIR="${TEST_TMP}"
+DOCKER_STUB_LOG="${TEST_TMP}/docker_stub.log"
+CURL_STUB_LOG="${TEST_TMP}/curl_stub.log"
+export DOCKER_STUB_LOG CURL_STUB_LOG
+
+# 3a. docker_state 探针：未安装 / systemd 运行中 / systemd 未运行 / 非 systemd
+SAVED_PATH_DOC="${PATH}"
+NARROW_DOC_BIN="${TEST_TMP}/narrow_doc_bin"
+mkdir -p "${NARROW_DOC_BIN}"
+for tool in bash awk sed grep tr cat mkdir mv rm chmod cp cmp find sort tail head wc basename dirname mktemp; do
+  tool_path="$(command -v "${tool}" 2>/dev/null || true)"
+  if [[ -n "${tool_path}" ]]; then
+    printf '#!/bin/sh\nexec "%s" "$@"\n' "${tool_path}" > "${NARROW_DOC_BIN}/${tool}"
+    chmod +x "${NARROW_DOC_BIN}/${tool}"
+  fi
+done
+export PATH="${MOCK_BIN}:${NARROW_DOC_BIN}"
+rm -f -- "${MOCK_BIN}/docker"
+assert_eq "$(docker_state)" "未安装" "未安装 docker 时 docker_state 返回未安装"
+export PATH="${SAVED_PATH_DOC}"
+
+make_mock_bin docker '
+if [[ "${1:-}" == "--version" ]]; then
+  echo "Docker version 28.0.1, build 123456"
+  exit 0
+fi
+if [[ "${1:-}" == "info" ]]; then
+  exit 1
+fi
+exit 0
+'
+systemd_present() { return 0; }
+make_mock_bin systemctl '
+if [[ "${1:-}" == "is-active" && "${2:-}" == "docker" ]]; then
+  echo "active"
+  exit 0
+fi
+exit 0
+'
+assert_eq "$(docker_state)" "已安装（28.0.1，运行中）" "systemd active 时 docker_state 识别版本与运行状态"
+
+make_mock_bin systemctl '
+if [[ "${1:-}" == "is-active" && "${2:-}" == "docker" ]]; then
+  echo "inactive"
+  exit 3
+fi
+exit 0
+'
+assert_eq "$(docker_state)" "已安装（28.0.1，inactive）" "systemd inactive 时 docker_state 识别未运行状态"
+
+systemd_present() { return 1; }
+assert_eq "$(docker_state)" "已安装（28.0.1，非 systemd/未运行）" "非 systemd 且 docker info 失败时降级提示"
+
+# 3b. 默认取消（选 0 或选 1 后回车默认 n）均不触发 curl 下载
+: > "${CURL_STUB_LOG}"
+: > "${DOCKER_STUB_LOG}"
+make_mock_bin sshd 'echo "port 23456"'
+make_mock_bin ufw '
+if [[ "${1:-}" == "status" && "${2:-}" == "verbose" ]]; then
+  printf "Status: active\nDefault: deny (incoming), allow (outgoing), disabled (routed)\n23456/tcp ALLOW IN Anywhere\n"
+  exit 0
+fi
+if [[ "${1:-}" == "status" && "${2:-}" == "numbered" ]]; then
+  printf "Status: active\n[ 1] 23456/tcp ALLOW IN Anywhere\n"
+  exit 0
+fi
+if [[ "${1:-}" == "status" ]]; then
+  printf "Status: active\n"
+  exit 0
+fi
+exit 0
+'
+make_mock_bin curl '
+echo "$*" >> "${CURL_STUB_LOG}"
+out=""
+while (( $# > 0 )); do
+  if [[ "$1" == "-o" ]]; then
+    out="$2"
+    shift 2
+    continue
+  fi
+  shift
+done
+cat > "${out}" <<'\''INNER'\''
+#!/usr/bin/env bash
+echo "RUN_ARGS:$*" >> "${DOCKER_STUB_LOG}"
+INNER
+exit 0
+'
+
+assert_rc 0 act base_do_docker <<< $'0\n'
+assert_rc 0 act base_do_docker <<< $'1\n\n'
+if [[ ! -s "${CURL_STUB_LOG}" && ! -s "${DOCKER_STUB_LOG}" ]]; then
+  TEST_PASS=$((TEST_PASS + 1))
+else
+  TEST_FAIL=$((TEST_FAIL + 1))
+  printf 'FAIL: 选 0 或默认回车 n 不应触发下载与执行\n' >&2
+fi
+
+# 3c. 安装模式（1 + y）：透传 --close-firewall false，UFW 复查通过且无临时脚本残留
+: > "${CURL_STUB_LOG}"
+: > "${DOCKER_STUB_LOG}"
+assert_rc 0 act base_do_docker <<< $'1\ny\n'
+assert_rc 0 grep -qF -- "-fsSL" "${CURL_STUB_LOG}"
+assert_rc 0 grep -qF -- "${LINUXMIRRORS_DOCKER_URL}" "${CURL_STUB_LOG}"
+assert_rc 0 grep -qxF -- "RUN_ARGS:--close-firewall false" "${DOCKER_STUB_LOG}"
+leftover_tmp="$(find "${TEST_TMP}" -maxdepth 1 -name 'linuxmirrors.*.sh' 2>/dev/null || true)"
+assert_eq "${leftover_tmp}" "" "exec_linuxmirrors_script 执行后应清理临时脚本"
+
+# 3d. 仅配置镜像加速器（2 + y）：透传 --only-registry
+: > "${CURL_STUB_LOG}"
+: > "${DOCKER_STUB_LOG}"
+assert_rc 0 act base_do_docker <<< $'2\ny\n'
+assert_rc 0 grep -qxF -- "RUN_ARGS:--only-registry" "${DOCKER_STUB_LOG}"
+
+# 3e. mirror_execute_linuxmirrors 共用执行器：拉取 LINUXMIRRORS_URL 且无额外参数
+: > "${CURL_STUB_LOG}"
+: > "${DOCKER_STUB_LOG}"
+assert_rc 0 act mirror_execute_linuxmirrors
+assert_rc 0 grep -qF -- "${LINUXMIRRORS_URL}" "${CURL_STUB_LOG}"
+assert_rc 0 grep -qxF -- "RUN_ARGS:" "${DOCKER_STUB_LOG}"
+
+# 3f. curl 下载失败：返回 1 并清理临时文件
+make_mock_bin curl 'exit 22'
+assert_rc 1 act base_do_docker <<< $'1\ny\n'
+leftover_tmp="$(find "${TEST_TMP}" -maxdepth 1 -name 'linuxmirrors.*.sh' 2>/dev/null || true)"
+assert_eq "${leftover_tmp}" "" "curl 失败时应清理临时脚本"
+
+# 3g. 事后 UFW 复查：若执行前 active 执行后被第三方脚本关闭，必须告警并返回 1
+UFW_STATE_FILE="${TEST_TMP}/ufw_state_flag"
+printf 'active\n' > "${UFW_STATE_FILE}"
+export UFW_STATE_FILE
+make_mock_bin ufw '
+st="$(cat "${UFW_STATE_FILE}")"
+if [[ "${1:-}" == "status" && "${2:-}" == "verbose" ]]; then
+  if [[ "${st}" == "active" ]]; then
+    printf "Status: active\n23456/tcp ALLOW IN Anywhere\n"
+  else
+    printf "Status: %s\n" "${st}"
+  fi
+  exit 0
+fi
+if [[ "${1:-}" == "status" && "${2:-}" == "numbered" ]]; then
+  printf "Status: %s\n" "${st}"
+  exit 0
+fi
+if [[ "${1:-}" == "status" ]]; then
+  printf "Status: %s\n" "${st}"
+  exit 0
+fi
+exit 0
+'
+make_mock_bin curl '
+out=""
+while (( $# > 0 )); do
+  if [[ "$1" == "-o" ]]; then out="$2"; shift 2; continue; fi
+  shift
+done
+cat > "${out}" <<'\''INNER'\''
+#!/usr/bin/env bash
+printf "inactive\n" > "${UFW_STATE_FILE}"
+INNER
+exit 0
+'
+rc=0
+ufw_drop_out="$(act base_do_docker <<< $'1\ny\n' 2>&1)" || rc=$?
+assert_eq "${rc}" "1" "第三方脚本意外关闭 UFW 时 base_do_docker 应返回 1"
+if [[ "${ufw_drop_out}" == *"安全告警"* && "${ufw_drop_out}" == *"ufw allow 23456/tcp"* ]]; then
+  TEST_PASS=$((TEST_PASS + 1))
+else
+  TEST_FAIL=$((TEST_FAIL + 1))
+  printf 'FAIL: UFW 被关闭时应输出恢复告警，实际：\n%s\n' "${ufw_drop_out}" >&2
+fi
+
 finish_test_file "test_ops_extras"

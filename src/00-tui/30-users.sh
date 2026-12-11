@@ -99,10 +99,10 @@ user_do_password() {   # 标准初始化第 4 步直接调用：为 ADMIN_USER �
   need_admin || return 1
   ui_item 1 "自己输入（转发 passwd）"
   ui_item 2 "生成随机密码（22 位，仅显示一次）"
-  ui_quit
-  ask_menu "选择" 2
+  ui_quit "取消"
+  ask_menu "选择" 2 "取消"
   op="${UI_REPLY}"
-  [[ "${op}" == "0" ]] && return 0
+  [[ "${op}" == "0" ]] && { warn "已取消设置密码"; return 1; }
   if [[ "${op}" == "2" ]]; then
     _user_pw_random "${ADMIN_USER}"
   else
@@ -328,6 +328,7 @@ user_do_key_add() {
   need_admin || return 1
   printf '粘贴公钥（每行一个，输入空行结束）：\n'
   while IFS= read -r line; do
+    line="${line%$'\r'}"
     [[ -z "${line}" ]] && break
     if ! v_pubkey "${line}" >/dev/null 2>&1; then
       warn "跳过非法公钥行：${line:0:40}"

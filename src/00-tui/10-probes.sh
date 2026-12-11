@@ -864,6 +864,35 @@ apt_pending_count() {
   printf '%s' "${n:-0}"
 }
 
+# ============ 状态探测：Docker ============
+docker_state() {
+  local ver="" svc=""
+  if ! command -v docker >/dev/null 2>&1; then
+    printf '未安装'
+    return 0
+  fi
+  ver="$(docker --version 2>/dev/null | tr -d '\r')" || true
+  ver="$(sed -n 's/^Docker version \([^,]*\).*/\1/p' <<<"${ver}" || true)"
+  ver="${ver%%$'\n'*}"
+  if command -v systemctl >/dev/null 2>&1 && systemd_present; then
+    svc="$(systemctl is-active docker 2>/dev/null | tr -d '\r')" || true
+    svc="${svc%%$'\n'*}"
+    if [[ "${svc}" == "active" ]]; then
+      printf '已安装（%s，运行中）' "${ver:-版本未知}"
+    elif [[ -n "${svc}" ]]; then
+      printf '已安装（%s，%s）' "${ver:-版本未知}" "${svc}"
+    else
+      printf '已安装（%s，状态未知）' "${ver:-版本未知}"
+    fi
+  else
+    if docker info >/dev/null 2>&1; then
+      printf '已安装（%s，运行中）' "${ver:-版本未知}"
+    else
+      printf '已安装（%s，非 systemd/未运行）' "${ver:-版本未知}"
+    fi
+  fi
+}
+
 # ============ 状态探测：本机只读概览 ============
 OS_RELEASE_FILE="${OS_RELEASE_FILE:-/etc/os-release}"
 PROC_CPUINFO="${PROC_CPUINFO:-/proc/cpuinfo}"
