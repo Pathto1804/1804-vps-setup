@@ -6,21 +6,7 @@
 
 ## 主菜单
 
-顶部状态行实时读取：GPU/驱动/CUDA、磁盘可用 GB、Conda、Python 环境、ComfyUI（commit 或非 Git 目录）、torch 版本、服务、访问方式、UFW。
-
-| 编号 | 功能 |
-|---|---|
-| `0` | ComfyUI 标准部署 |
-| `1` | 环境与依赖检查 |
-| `2` | 基础工具与镜像 |
-| `3` | GPU 驱动与 CUDA |
-| `4` | Miniforge 与 Python 环境 |
-| `5` | ComfyUI 与 PyTorch |
-| `6` | 模型目录与下载 |
-| `7` | 远程访问与防火墙 |
-| `8` | 开机自启 |
-| `9` | 终检与维护 |
-| `q` | 退出 |
+顶部状态行实时读取 GPU/驱动/CUDA、磁盘可用 GB、Conda、Python 环境、ComfyUI 状态、torch 版本、服务、访问方式与 UFW；完整菜单编号见 [`comfyui-docs/README.md`](../README.md#主菜单) 与根 [`README.md`](../../README.md)。
 
 ## `0` ComfyUI 标准部署
 

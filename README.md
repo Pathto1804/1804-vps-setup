@@ -4,16 +4,12 @@ Debian/Ubuntu 个人 VPS 的交互式 TUI 工具集，包含三个独立、单�
 
 ## 快速开始
 
-服务器脚本（`00-tui.sh`、`comfyui-tui.sh`）均要求 `root`（`sudo -i`）和交互终端，运行前先在云平台创建 Snapshot；本地隧道脚本（`tunnel-tui.sh`）直接在**你自己的本地电脑**（Linux / macOS / WSL / Windows Git Bash，无需 root）执行：
+服务器脚本（`00-tui.sh`、`comfyui-tui.sh`）均要求 `root`（`sudo -i`，勿套用 `sudo bash <(...)` 以免 `/dev/fd/63` 失效）和交互终端，运行前先在云平台创建 Snapshot；本地隧道脚本（`tunnel-tui.sh`）直接在**本地电脑**（Linux / macOS / WSL / Windows Git Bash，无需 root）执行：
 
 ```bash
 sudo -i
-
-# 1. 基础安全初始化与运维（在服务器上运行）
-bash <(curl -fsSL https://raw.githubusercontent.com/Pathto1804/1804-vps-setup/main/00-tui.sh)
-
-# 2. ComfyUI 部署（在服务器上运行）
-bash <(curl -fsSL https://raw.githubusercontent.com/Pathto1804/1804-vps-setup/main/comfyui-tui.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/Pathto1804/1804-vps-setup/main/00-tui.sh)        # 基础初始化与运维
+bash <(curl -fsSL https://raw.githubusercontent.com/Pathto1804/1804-vps-setup/main/comfyui-tui.sh)   # ComfyUI 部署
 ```
 
 本地电脑创建 SSH 隧道（无需 `sudo`）：
@@ -22,16 +18,11 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Pathto1804/1804-vps-setup/ma
 bash <(curl -fsSL https://raw.githubusercontent.com/Pathto1804/1804-vps-setup/main/tunnel-tui.sh)
 ```
 
-国内拉取失败时，可使用加速链接：
+国内拉取失败可换用代理前缀（`ghproxy.net/`、`ghfast.top/`、`gh-proxy.com/`、`gh.llkk.cc/`、`gh.ddlc.top/`）或 jsDelivr（`https://cdn.jsdelivr.net/gh/Pathto1804/1804-vps-setup@main/<脚本名>`），也可本地下载后 `scp` 上传执行；代理节点由第三方托管，重要环境请用下方 Tag/SHA256 校验：
 
 ```bash
-# 1. 基础安全初始化与运维（国内加速）
 bash <(curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/Pathto1804/1804-vps-setup/main/00-tui.sh)
-
-# 2. ComfyUI 部署（国内加速）
 bash <(curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/Pathto1804/1804-vps-setup/main/comfyui-tui.sh)
-
-# 3. 本地 SSH 隧道（国内加速，在本地 Git Bash / WSL / macOS / Linux 运行）
 bash <(curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/Pathto1804/1804-vps-setup/main/tunnel-tui.sh)
 ```
 
@@ -70,7 +61,7 @@ bash <(curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/Pathto18
 2. 密钥登录和 `sudo -v` 先于关闭密码认证。
 3. 新端口验证成功、云平台安全组修改完成后，才删除旧端口规则。
 
-详细操作见[详细使用说明](docs/guide.md)与[手动教程](docs/tutorial.md)。
+写配置前均备份至 `/root/vps-init-backups/<时间戳>/`（默认保留 20 份），详见[手动教程与排障](docs/tutorial.md)。
 
 ---
 
@@ -99,7 +90,7 @@ bash <(curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/Pathto18
 <!-- 与 comfyui-tui.sh 的 COMFY_BASE 保持一致；tools/sync_check.sh 会比对 -->
 ComfyUI 基础包：`git curl wget vim build-essential tmux htop ca-certificates ffmpeg libgl1 libglib2.0-0 aria2 nvtop ncdu pciutils iproute2`
 
-详细说明见 [ComfyUI 文档](comfyui-docs/README.md)、[部署指南](comfyui-docs/deployment-guide.md) 与 [CPU 测试指南](comfyui-docs/cpu-test-guide.md)。
+详细说明见 [ComfyUI 文档](comfyui-docs/README.md) 与 [部署指南（含 CPU 无卡测试）](comfyui-docs/deployment-guide.md)。
 
 ---
 

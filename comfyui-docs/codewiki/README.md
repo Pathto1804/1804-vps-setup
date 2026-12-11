@@ -24,8 +24,5 @@
 
 ## 维护规则
 
-1. 脚本行为、菜单、默认参数、前置自检任一变化，同批更新 `features.md` 与本目录 `README.md`、根 `README.md`。
-2. 共享术语只改 `docs/codewiki/terms.md`；这里不重复定义。
-3. 架构取舍先写 ADR（`docs/adr/`），再回填 `architecture.md` 结论。
-4. 不记录会话过程、临时调试输出、待办清单和单机环境细节。
+遵循根 `AGENTS.md`「CodeWiki 维护原则」：行为/参数变更须同批更新 `features.md`、`comfyui-docs/README.md` 与根 `README.md`；共享术语仅维护于 `docs/codewiki/terms.md`；新取舍先写 `docs/adr/` 再回填 `architecture.md`。
 5. 改脚本后必须 `bash -n` + `shellcheck -S warning` + `tools/sync_check.sh`。

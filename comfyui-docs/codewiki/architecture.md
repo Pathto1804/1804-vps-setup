@@ -69,4 +69,4 @@ graph TD
 
 ## 自动检查的边界
 
-`tools/sync_check.sh` 检查：三个入口（`00-tui.sh`、`comfyui-tui.sh`、`tunnel-tui.sh`）存在、旧步骤脚本不复活、两个服务端脚本（`00-tui.sh`、`comfyui-tui.sh`）都有 `shopt -s inherit_errexit`、三端 `APP_VERSION` 一致、不得引用私有状态文件、`COMFY_BASE` 与根 `README.md` 及 `comfyui-docs/README.md` 的 ComfyUI 包清单一致，并调用 `tools/build.sh --check` 校验根目录交付文件与 `src/` 拼装产物字节一致。语法、ShellCheck 与隔离打桩行为测试（`tests/run.sh`）由本地校验及 `.github/workflows/ci.yml` 覆盖。
+结构与包清单一致性由 [`tools/sync_check.sh`](../../tools/sync_check.sh) 统一校验（三入口存在性、退役脚本禁止、`inherit_errexit` 与 `APP_VERSION` 一致性、`COMFY_BASE` 与两份 README 一致性、私有状态文件禁止、`tools/build.sh --check`）；语法、`shellcheck` 与隔离打桩测试由 `sync_check --full` / `.github/workflows/ci.yml` 覆盖。

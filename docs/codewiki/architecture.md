@@ -2,22 +2,7 @@
 
 ## 仓库布局
 
-```
-/                     三个入口：00-tui.sh + comfyui-tui.sh + tunnel-tui.sh；README.md；AGENTS.md；LICENSE；仓库配置
-src/                  模块化源码（src/lib/ 共享原语 + src/00-tui/ + src/comfyui/）
-tests/                隔离打桩与 CLI 回归测试（tests/run.sh + tests/lib/ + tests/test_*.sh）
-docs/adr/             决策记录（0006 本地隧道；0005 源码模块化与构建；0004 ComfyUI 入口；0003 单入口与原生状态）
-docs/codewiki/        基础脚本知识（本目录）
-docs/tutorial.md      基础脚本手动等价教程
-comfyui-docs/         ComfyUI 脚本知识（README + 两份指南 + codewiki/）
-tools/build.sh        从 src/ 拼装生成根目录单文件入口（支持 --check 一致性校验）
-tools/sync_check.sh   三入口、版本号与构建产物一致性自检
-tools/install_hooks.sh 安装本地 Git hooks（pre-push）
-tools/hooks/pre-push  推送前拦截直推 main 并运行校验门禁
-.github/workflows/    CI 多环境门禁（ci.yml）与 Tag Release 流水线（release.yml）
-```
-
-根目录允许放入口脚本 `00-tui.sh`、`comfyui-tui.sh`、`tunnel-tui.sh`、`README.md`、`AGENTS.md`、`LICENSE` 和仓库配置；其余进 `src/`、`tests/`、`docs/`、`comfyui-docs/`、`tools/`、`.github/`、`.omp/`。
+详见根目录 `AGENTS.md`「工作区规范」与「文档结构」；三个入口 `00-tui.sh`、`comfyui-tui.sh`、`tunnel-tui.sh` 位于根目录，模块化源码位于 `src/`（`src/lib/` + `src/00-tui/` + `src/comfyui/`），测试位于 `tests/`，构建与自检脚本位于 `tools/{build.sh,sync_check.sh,install_hooks.sh}`，CI/Release 流水线位于 `.github/workflows/`。
 
 ## 核心机制：单文件交付 + 源码模块化 + 原生状态
 
@@ -25,25 +10,12 @@ tools/hooks/pre-push  推送前拦截直推 main 并运行校验门禁
 
 ```mermaid
 graph TD
-  M[主菜单<br/>实时状态] -->|0| SI[标准初始化<br/>9 步固定顺序]
-  M -->|1| MI[第三方换源说明]
-  M -->|2| B[系统更新与基础工具]
-  M -->|3| TZ[主机名、时区与时间同步]
-  M -->|4| U[用户、密码、sudo、密钥]
-  M -->|5| F[UFW 与 SSH]
-  M -->|6| J[fail2ban]
+  M[主菜单: 实时状态] -->|0| SI[标准初始化: 9 步顺序]
+  M -->|1-6,8,9| OP[单项子菜单/状态页]
   M -->|7| S[Swap 子 shell]
-  M -->|8| R[网络与 BBR]
-  M -->|9| V[终检与报告 / 排障]
-  TZ --> NAT
   SI --> NAT[(系统原生状态)]
-  B --> NAT
-  U --> NAT
-  F --> NAT
-  J --> NAT
+  OP --> NAT
   S --> NAT
-  R --> NAT
-  V --> NAT
 ```
 
 ## 状态来源：原生系统，不落盘
@@ -133,12 +105,4 @@ graph TD
 
 ## 自动化检查的边界
 
-`tools/sync_check.sh` 检查以下结构项：
-
-1. 三个入口 `00-tui.sh`、`comfyui-tui.sh`、`tunnel-tui.sh` 存在；已退役的步骤脚本与根目录其他 `NN-*.sh` 不得复活
-2. 关键行与版本号：`00-tui.sh`、`comfyui-tui.sh` 含 `shopt -s inherit_errexit`；三个入口均定义合法且相同的 `APP_VERSION`
-3. 包清单：`00-tui.sh` 的 `BASE` / `TOOLS_EXTRA_DEFAULT` 与 README、`docs/tutorial.md` 逐项相同；`comfyui-tui.sh` 的 `COMFY_BASE` 与根 README 及 `comfyui-docs/README.md` 的 ComfyUI 包清单相同
-4. 三个脚本都不得引用 `.vps-init.conf`、`.comfyui-tui.conf` 或 `.tunnel-tui.conf`（防止私有状态被重新引入）
-5. 两套文档树存在，且 `tools/build.sh --check` 确认根目录产物与 `src/` 字节一致
-
-语法、ShellCheck、隔离打桩测试与 Debian 12 包名冒烟由 `tests/run.sh` 与 `.github/workflows/ci.yml`（Ubuntu + Debian 12）覆盖；真机双闸门与驱动链路仍需人工真机验收（见 [development.md](development.md)）。
+结构性门禁（入口存在与退役步骤脚本检查、`inherit_errexit` 与三端 `APP_VERSION` 一致性、`BASE`/`TOOLS_EXTRA_DEFAULT`/`COMFY_BASE` 与文档包清单比对、私有状态文件禁止、`docs/codewiki` 与 `comfyui-docs/codewiki` 存在及 `tools/build.sh --check`）统一由 [`tools/sync_check.sh`](../../tools/sync_check.sh) 执行（`--full` 追加 `bash -n`、`shellcheck` 与 `tests/run.sh`）；CI 与真机验收规则见 [development.md](development.md)。

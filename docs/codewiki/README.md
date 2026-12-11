@@ -1,6 +1,6 @@
 # CodeWiki
 
-本仓库的长期知识库。`README.md` 回答“怎么快速使用”，`docs/guide.md` 回答“完整使用说明”，`docs/tutorial.md` 回答“手动怎么做”；这里为基础脚本 `00-tui.sh` 回答“为什么这样做、怎么改”。ComfyUI 入口 `comfyui-tui.sh` 的知识在 [`comfyui-docs/codewiki/`](../../comfyui-docs/codewiki/README.md)。
+本仓库的长期知识库。`README.md` 回答“怎么快速使用”，`docs/tutorial.md` 回答“手动怎么做”；这里为基础脚本 `00-tui.sh` 回答“为什么这样做、怎么改”。ComfyUI 入口 `comfyui-tui.sh` 的知识在 [`comfyui-docs/codewiki/`](../../comfyui-docs/codewiki/README.md)。
 
 | 文档 | 负责的问题 | 什么时候必须改 |
 |---|---|---|
@@ -12,15 +12,7 @@
 
 ## 维护规则
 
-1. **行为改变必须同批更新 `features.md` 与 `README.md`。** 二者口径不一致时，以脚本实际行为为准，并立即修正文档。
-2. **术语只写在 `terms.md`。** 其他文档直接使用术语，需要澄清时链接过去，不重复定义。
-3. **架构约束写在 `architecture.md`，决策理由写在 ADR。** 新决策先补 `docs/adr/`，再回填架构文档的结论段，不把长篇论证塞进本目录。
-4. **本目录不记录会话过程、临时调试结论、待办清单。** 未落地的想法写进 ADR 的"被否的替代方案"或直接丢掉。
-5. **不复制易漂移的清单。** 包清单的权威位置是 `00-tui.sh` 的 `BASE` / `TOOLS_EXTRA_DEFAULT` 与 `README.md`，这里只链接并说明规则；`tools/sync_check.sh` 会核对。
-6. **修改本目录不需要跑 `sync_check`**，但改了脚本后跑它是硬性要求（见 [development.md](development.md)）。
-7. **两套 CodeWiki 分工**：共享概念只在 `docs/codewiki/terms.md` 定义；ComfyUI 专属概念写在 `comfyui-docs/codewiki/terms.md`，不重复定义共享术语。
-
-以上规则在 `AGENTS.md`「CodeWiki 维护原则」中作为对 AI 代理的硬约束重复声明；两处不一致时以 `AGENTS.md` 为准，并立即修正本页。
+遵循仓库根目录 `AGENTS.md`「CodeWiki 维护原则」：行为变更须同批更新 `features.md` 与 `README.md`；术语仅在 [`terms.md`](terms.md)（共享）或 `comfyui-docs/codewiki/terms.md`（ComfyUI 专属）定义；新架构取舍先写 `docs/adr/` 再回填 `architecture.md`；不复制 `BASE`/`TOOLS_EXTRA_DEFAULT`/`COMFY_BASE` 等易漂移清单，不写会话过程或待办。
 
 ## 快照
 

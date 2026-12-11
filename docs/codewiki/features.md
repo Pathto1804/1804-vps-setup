@@ -6,23 +6,9 @@
 
 ---
 
-## 主菜单（`q` 退出，空输入重问）
+## 主菜单
 
-顶部渲染静态内置的 4 行高纯 ASCII `1804 VPS` 大字 Banner（每行 `<= 52` 列）及版本号/定位简介；系统状态面板全部实时读取：SSH 端口（`sshd -T`）、UFW（`ufw status`）、管理员（有效 `AllowUsers` 唯一用户）、公钥数（`authorized_keys`）、fail2ban（服务 + jail）、Swap（`free`/`swapon`）、BBR（`sysctl`）、自动更新（`20auto-upgrades`）。视觉层遵循[渲染降级契约](terms.md)：全站采用纯 7-bit ASCII 开放式无右边框区块（`+--[ 标题 ]---` / `|--[ 标签 ]---` / `|` / `+---`）与硬朗前置徽章（`[OK]` / `[!]` / `[-]` / `[X]`），终端宽度 `>= 78` 列且左列不挤占右列时排成 4 行 × 2 列紧凑双栏，窄屏或左列过长时自动回退单列；操作菜单顶部突出 `[0]`，下方连续排列 `1`–`9` 功能项（移除独立分组标题行以保证 80×24 一屏完整显示），底部独立 `q) 退出`。8 个常规子菜单采用统一纯 ASCII 开放式区块与徽章风格（`0` 为标准初始化流程，`7` Swap 保留独立子 shell 原风格）。
-
-| 编号 | 功能 |
-|---|---|
-| `0` | 标准初始化 |
-| `1` | 系统换源（LinuxMirrors 第三方脚本；展示免责声明与命令，确认后可执行） |
-| `2` | 系统更新与基础工具 |
-| `3` | 主机名、时区与时间同步 |
-| `4` | 用户、密码、sudo 和密钥 |
-| `5` | UFW 与 SSH |
-| `6` | fail2ban |
-| `7` | Swap |
-| `8` | 网络与 BBR |
-| `9` | 终检与报告 / 排障 |
-| `q` | 退出 |
+顶部渲染 4 行纯 ASCII `1804 VPS` Banner（`<=52` 列）+ 实时状态面板（`>=78` 列且左列不挤占时 4×2 双栏，否则单列）+ `[0]` 与 `1`–`9`（菜单一览见根 [`README.md`](../../README.md#主菜单)）+ `q) 退出`。视觉层遵循[渲染降级契约](terms.md)（开放式纯 ASCII 区块与 `[OK]`/`[!]`/`[-]`/`[X]` 徽章；`0` 带进度条，`7` Swap 保留独立子 shell 风格）。空回车主菜单重问，子菜单 `0`/空回车返回。
 
 ---
 
@@ -56,11 +42,11 @@
 |---|---|
 | `1` 刷新索引并升级系统 | `apt-get update`（失败即中止动作）→ `apt_pending_count` 为 0 则只提示"已是最新"→ 否则 `full-upgrade -y` → `maybe_reboot` |
 | `2` 补齐必要包 | `missing_pkgs ${BASE}`，为空则"已满足"；有缺失时先显示缺失列表并确认，回答否不安装；确认后只装缺的 |
-| `3` 选择并安装可选工具 | 回车取 `TOOLS_EXTRA_DEFAULT`（`jq tmux lsof rsync zip`），`none` 不装；只装缺的 |
+| `3` 选择并安装可选工具 | 回车取 `TOOLS_EXTRA_DEFAULT`（权威清单见 `00-tui.sh` 与根 `README.md`），`none` 不装；只装缺的 |
 | `4` 启用自动安全更新 | `20auto-upgrades` 两行已为 `"1"` 则跳过写入；否则先备份再写；`systemctl enable --now apt-daily.timer apt-daily-upgrade.timer` |
-| `5` 系统安全清理 | `apt-get -s autoremove` 预览孤立包（无孤立包跳过，有则二次确认默认 `n` 后执行 `autoremove -y`）→ 显示 `/var/cache/apt/archives` 占用并确认（默认 `y`）执行 `apt-get clean` → 检测到运行中 `systemd` 与 `journalctl` 时显示占用并可选裁剪（默认 `n`，`journalctl --vacuum-time=7d --vacuum-size=100M`） |
-| `6` | 配置 systemd-journald 日志上限 | 非 systemd 或缺 `journalctl` 时降级跳过返回 0；否则提供预设（`100M` 推荐 / `200M` / `500M`）、自定义 `SystemMaxUse`（`M`/`G` 正整数且 `>= 16M`）或移除 drop-in；写/删 `/etc/systemd/journald.conf.d/99-limit.conf` 前先 `backup_file` 并原子替换（`chmod 644`），随后 `systemctl restart systemd-journald` 并复查生效值 |
-| `7` 安装 / 配置 Docker | 只读展示 `docker_state` 与 `UFW` 状态、LinuxMirrors 来源（`https://linuxmirrors.cn/docker.sh`）、免责声明、Snapshot 提醒与 `docker` 组等价 root 警告；可选 `1` 安装/升级（自动附加 `--close-firewall false`）或 `2` 仅配置镜像加速（`--only-registry`），二次确认（默认 `n`）后复用 `exec_linuxmirrors_script` 拉取执行；执行前后比对 `fw_state_quick` 与 `sshd_port`，若执行前 `active` 执行后被关闭或 SSH 端口规则丢失则高亮告警恢复命令并返回 1 |
+| `5` 系统安全清理 | `apt-get -s autoremove` 预览孤立包（有则二次确认默认 `n` 后 `autoremove -y`）→ 确认清理 `/var/cache/apt/archives`（默认 `y`）→ running systemd 且有 `journalctl` 时可选 `--vacuum-time=7d --vacuum-size=100M`（默认 `n`） |
+| `6` journald 日志上限 | 非 systemd 或缺 `journalctl` 降级跳过返回 0；否则提供预设（`100M`/`200M`/`500M`）、自定义（`>=16M` 的 `M`/`G`）或移除 drop-in；先 `backup_file` 并原子替换 `/etc/systemd/journald.conf.d/99-limit.conf`（`644`），重启 `systemd-journald` 并复查 |
+| `7` 安装 / 配置 Docker | 只读展示 `docker_state` 与 `UFW` 状态、LinuxMirrors 来源（`https://linuxmirrors.cn/docker.sh`）、免责声明、`docker` 组等价 root 警告；可选 `1` 安装/升级（`--close-firewall false`）或 `2` 仅换加速（`--only-registry`），二次确认（默认 `n`）后复用 `exec_linuxmirrors_script`；执行前后比对 `fw_state_quick` 与 `sshd_port`，异常则高亮告警并返回 1 |
 
 **写**：`/etc/apt/apt.conf.d/20auto-upgrades`、`/etc/systemd/journald.conf.d/99-limit.conf`、apt 包集合与缓存、可选 systemd journal；项 `7` 确认执行第三方脚本后由上游写入 Docker 套件及 `/etc/docker/daemon.json`。
 **不写**：不装 git、tcpdump/strace/sysstat，不直接修改 `/etc/systemd/journald.conf`，不自维护 Docker apt 源或自动将用户加入 `docker` 组。
