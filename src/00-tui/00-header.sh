@@ -28,6 +28,7 @@ APT_CACHE_DIR="/var/cache/apt/archives"
 BASE="sudo ca-certificates curl wget gnupg ufw fail2ban unattended-upgrades vim nano unzip htop needrestart ncdu mtr-tiny bind9-dnsutils"
 TOOLS_EXTRA_DEFAULT="jq tmux lsof rsync zip"
 LINUXMIRRORS_URL="https://linuxmirrors.cn/main.sh"
+LINUXMIRRORS_DOCKER_URL="https://linuxmirrors.cn/docker.sh"
 
 # 本次进程内的管理员用户（不落盘；来源见 resolve_admin_user）
 ADMIN_USER=""

@@ -37,7 +37,7 @@ ComfyUI 部署不在本脚本范围；它由 `comfyui-tui.sh` 负责。两个脚
 - **不保存项目私有状态**：没有 `conf` 文件、没有进度标记。状态一律读系统原生来源；用户输入的偏好只存在于本次运行。旧 VPS 上的 `/root/.vps-init.conf` 不迁移、不读取、不删除。
 - **不支持无人值守**：强制 TTY，拒绝 cloud-init/user-data 执行。这是防锁死设计，不是缺陷。
 - **时区**：仅由主菜单 `3` 在用户明确选择后修改；标准初始化接受任一有效系统时区并检查 NTP active，但不自动修改 NTP。
-- **不安装 Docker**：只给提示与推荐第三方脚本。
+- **不自维护 Docker 安装/配置逻辑**：不写 Docker apt 源、不自行安装 `docker-ce`、不直接改 `/etc/docker/daemon.json`；仅在菜单 `2` 项 `7` 提供受控拉起第三方 `linuxmirrors.cn/docker.sh` 入口（默认 `--close-firewall false` + 事后 UFW 复查），标准初始化第 9 步仍只给提示，不自动安装。
 - **不装诊断类提权工具**：tcpdump / strace / sysstat 按需再装。
 - **不自动回滚**：改配置前备份到 `/root/vps-init-backups/`，恢复靠人工（两处例外见 [architecture.md](architecture.md#失败与恢复语义)）。
 - **不自动猜测历史旧 SSH 端口**：进程中断后不推断"哪条规则是旧端口"，终检把规则全列出来由人核对。

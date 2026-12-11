@@ -522,34 +522,7 @@ mirror_instructions() {
 }
 
 mirror_execute_linuxmirrors() {
-  local tmp rc=0
-  if ! command -v curl >/dev/null 2>&1; then
-    warn "缺少 curl 命令，无法自动拉取换源脚本"
-    if ! ask_yesno "现在安装 curl？" y; then
-      die_action "已取消（请先安装 curl 或手动换源）"
-      return 1
-    fi
-    apt_update_index || return 1
-    if ! DEBIAN_FRONTEND=noninteractive apt-get install -y curl; then
-      die_action "安装 curl 失败"
-      return 1
-    fi
-  fi
-  tmp="$(mktemp /tmp/linuxmirrors.XXXXXX.sh)" || { die_action "创建临时脚本失败"; return 1; }
-  log "拉取 ${LINUXMIRRORS_URL}"
-  if ! curl -fsSL -o "${tmp}" "${LINUXMIRRORS_URL}" || [[ ! -s "${tmp}" ]]; then
-    rm -f -- "${tmp}"
-    die_action "下载换源脚本失败（检查网络或手动执行上方命令）"
-    return 1
-  fi
-  bash "${tmp}" || rc=$?
-  rm -f -- "${tmp}"
-  if (( rc != 0 )); then
-    die_action "换源脚本退出异常（exit ${rc}）"
-    return 1
-  fi
-  log "系统换源脚本执行完成"
-  return 0
+  exec_linuxmirrors_script "换源" "${LINUXMIRRORS_URL}"
 }
 
 mirror_info_menu() {
@@ -1121,9 +1094,10 @@ do_standard_init() {
   step_banner 9 "自动更新复核、Docker 提示与终检"
   if ua_enabled; then log "自动安全更新：已启用（已满足）"; else warn "自动安全更新未启用：可回主菜单 2 启用"; fi
   printf '\n'
-  printf '  %sDocker（仅提示，本程序不安装）：%s\n' "${C_D}" "${C_0}"
-  printf '    bash <(curl -fsSL https://linuxmirrors.cn/docker.sh)\n'
-  printf '    该脚本会问"是否关闭防火墙"——%s必须选否%s，否则前面配好的 ufw 会被关掉。\n' "${C_Y}" "${C_0}"
+  printf '  %sDocker（可选，标准初始化不自动安装）：%s\n' "${C_D}" "${C_0}"
+  printf '    需要时可返回主菜单 2 → 项 7 受控拉起，或手动执行：\n'
+  printf '      bash <(curl -fsSL %s) --close-firewall false\n' "${LINUXMIRRORS_DOCKER_URL}"
+  printf '    若交互询问"是否关闭防火墙"——%s必须选否%s，否则前面配好的 ufw 会被关掉。\n' "${C_Y}" "${C_0}"
   printf '    docker 组权限等价于 root，与"禁 root 登录"的目标冲突，知情即可。\n'
   printf '\n'
   if run_verify; then

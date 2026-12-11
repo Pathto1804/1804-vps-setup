@@ -70,6 +70,7 @@ graph TD
 | 自动更新与 journald 上限 | `/etc/apt/apt.conf.d/20auto-upgrades` + `apt-daily*.timer`、`/etc/systemd/journald.conf.d/99-limit.conf` + `journalctl --disk-usage` |
 | 已装包 | `dpkg-query -W -f='${Status}'` |
 | 待升级事务 | `apt-get -s full-upgrade` 的 `Inst`/`Remv` 行 |
+| Docker 状态（菜单 2） | `docker --version` + `systemctl is-active docker`（非 systemd 降级 `docker info`） |
 
 用户输入的偏好（可选工具清单、jail 参数、目标端口）**只存在于本次 Bash 进程**，不跨进程保存。服务所需的原生配置文件仍照旧创建与修改——它们是服务的持久状态，不是本项目的缓存。
 

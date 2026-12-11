@@ -335,7 +335,7 @@ ufw status
 
 云平台安全组和 VPS 内的 UFW 必须保持一致。大改动前后都建议创建 Snapshot。
 
-本项目不安装 Docker。需要 Docker 时，请自行审阅 [LinuxMirrors Docker 脚本](https://linuxmirrors.cn/docker.sh)，并选择不关闭防火墙，也可以显式使用 `--close-firewall false`。加入 `docker` 组等价于获得 root 权限。
+本项目不自维护 Docker 安装逻辑。需要 Docker 或配置镜像加速器时，可在菜单 `2` 项 `7` 查看风险提示并受控拉起 [LinuxMirrors Docker 脚本](https://linuxmirrors.cn/docker.sh)（安装模式默认附加 `--close-firewall false`，并在执行后复查 UFW），也可以手动审阅后运行并显式选择不关闭防火墙。加入 `docker` 组等价于获得 root 权限。
 
 ## 9. 其他文档
 

@@ -28,6 +28,7 @@ APT_CACHE_DIR="/var/cache/apt/archives"
 BASE="sudo ca-certificates curl wget gnupg ufw fail2ban unattended-upgrades vim nano unzip htop needrestart ncdu mtr-tiny bind9-dnsutils"
 TOOLS_EXTRA_DEFAULT="jq tmux lsof rsync zip"
 LINUXMIRRORS_URL="https://linuxmirrors.cn/main.sh"
+LINUXMIRRORS_DOCKER_URL="https://linuxmirrors.cn/docker.sh"
 
 # 本次进程内的管理员用户（不落盘；来源见 resolve_admin_user）
 ADMIN_USER=""
@@ -1297,6 +1298,35 @@ apt_pending_count() {
   printf '%s' "${n:-0}"
 }
 
+# ============ 状态探测：Docker ============
+docker_state() {
+  local ver="" svc=""
+  if ! command -v docker >/dev/null 2>&1; then
+    printf '未安装'
+    return 0
+  fi
+  ver="$(docker --version 2>/dev/null | tr -d '\r')" || true
+  ver="$(sed -n 's/^Docker version \([^,]*\).*/\1/p' <<<"${ver}" || true)"
+  ver="${ver%%$'\n'*}"
+  if command -v systemctl >/dev/null 2>&1 && systemd_present; then
+    svc="$(systemctl is-active docker 2>/dev/null | tr -d '\r')" || true
+    svc="${svc%%$'\n'*}"
+    if [[ "${svc}" == "active" ]]; then
+      printf '已安装（%s，运行中）' "${ver:-版本未知}"
+    elif [[ -n "${svc}" ]]; then
+      printf '已安装（%s，%s）' "${ver:-版本未知}" "${svc}"
+    else
+      printf '已安装（%s，状态未知）' "${ver:-版本未知}"
+    fi
+  else
+    if docker info >/dev/null 2>&1; then
+      printf '已安装（%s，运行中）' "${ver:-版本未知}"
+    else
+      printf '已安装（%s，非 systemd/未运行）' "${ver:-版本未知}"
+    fi
+  fi
+}
+
 # ============ 状态探测：本机只读概览 ============
 OS_RELEASE_FILE="${OS_RELEASE_FILE:-/etc/os-release}"
 PROC_CPUINFO="${PROC_CPUINFO:-/proc/cpuinfo}"
@@ -2255,8 +2285,147 @@ base_do_journald_limit() {
   return 0
 }
 
+exec_linuxmirrors_script() {   # exec_linuxmirrors_script <标签> <URL> [额外参数...]
+  local label="$1" url="$2"
+  shift 2
+  local tmp rc=0
+  if ! command -v curl >/dev/null 2>&1; then
+    warn "缺少 curl 命令，无法自动拉取${label}脚本"
+    if ! ask_yesno "现在安装 curl？" y; then
+      die_action "已取消（请先安装 curl 或手动执行）"
+      return 1
+    fi
+    apt_update_index || return 1
+    if ! DEBIAN_FRONTEND=noninteractive apt-get install -y curl; then
+      die_action "安装 curl 失败"
+      return 1
+    fi
+  fi
+  tmp="$(mktemp "${TMPDIR:-/tmp}/linuxmirrors.XXXXXX.sh")" || { die_action "创建临时脚本失败"; return 1; }
+  log "拉取 ${url}"
+  if ! curl -fsSL -o "${tmp}" "${url}" || [[ ! -s "${tmp}" ]]; then
+    rm -f -- "${tmp}"
+    die_action "下载${label}脚本失败（检查网络或手动执行上方命令）"
+    return 1
+  fi
+  bash "${tmp}" "$@" || rc=$?
+  rm -f -- "${tmp}"
+  if (( rc != 0 )); then
+    die_action "${label}脚本退出异常（exit ${rc}）"
+    return 1
+  fi
+  log "${label}脚本执行完成"
+  return 0
+}
+
+docker_instructions() {
+  printf '  第三方来源：SuperManito 的 LinuxMirrors（%s）\n' "${LINUXMIRRORS_DOCKER_URL}"
+  printf '  免责声明：本项目不提供或维护该脚本，也未对当前在线版本完成全量安全审计。\n'
+  printf '  只有在你自行审阅并接受以 root 执行第三方代码的风险后才运行。\n'
+  printf '  安全提醒：\n'
+  printf '    1) 运行前建议先在云平台创建 Snapshot。\n'
+  printf '    2) 若脚本询问是否关闭防火墙，必须选否（安装模式已默认附加 --close-firewall false）。\n'
+  printf '    3) 将普通用户加入 docker 组等价于授予 root 权限，知情后按需决定。\n'
+  printf '  手动参考命令：\n'
+  printf '    安装/升级：bash <(curl -fsSL %s) --close-firewall false\n' "${LINUXMIRRORS_DOCKER_URL}"
+  printf '    仅换加速： bash <(curl -fsSL %s) --only-registry\n' "${LINUXMIRRORS_DOCKER_URL}"
+}
+
+docker_ufw_postcheck() {   # docker_ufw_postcheck <执行前UFW状态> <执行前SSH端口>
+  local before_fw="$1" before_ssh="$2" after_fw=""
+  [[ "${before_fw}" == "active" ]] || return 0
+  fw_refresh
+  after_fw="$(fw_state)"
+  if [[ "${after_fw}" != "active" ]]; then
+    warn "安全告警：执行前 UFW 为 active，执行后变为 ${after_fw}！SSH 端口保护可能已失效。"
+    if [[ -n "${before_ssh}" ]]; then
+      warn "请立即核查并恢复：ufw allow ${before_ssh}/tcp && ufw enable && ufw status numbered"
+    else
+      warn "请立即核查并恢复：ufw enable && ufw status numbered"
+    fi
+    return 1
+  fi
+  if [[ -n "${before_ssh}" ]] && ! fw_has_rule "${before_ssh}/tcp"; then
+    warn "安全告警：UFW 仍为 active，但未检测到当前 SSH 端口 ${before_ssh}/tcp 的放行规则！"
+    warn "请立即核查并恢复：ufw allow ${before_ssh}/tcp && ufw status numbered"
+    return 1
+  fi
+  log "UFW 安全复查通过（active，SSH 端口 ${before_ssh:-未知} 规则仍在）"
+  return 0
+}
+
+docker_status_badge() {
+  local d_st="${1:-$(docker_state)}"
+  if [[ "${d_st}" == "未安装" ]]; then
+    ui_badge none "${d_st}"
+  elif [[ "${d_st}" == *"运行中"* ]]; then
+    ui_badge ok "${d_st}"
+  else
+    ui_badge warn "${d_st}"
+  fi
+}
+
+base_do_docker() {
+  local before_fw before_ssh st_ufw st_doc line choice mode_label=""
+  local -a extra_args=()
+  before_fw="$(fw_state_quick)"
+  before_ssh="$(sshd_port)"
+  case "${before_fw}" in
+    active) st_ufw="$(ui_badge ok "active")" ;;
+    未安装) st_ufw="$(ui_badge none "未安装")" ;;
+    *)      st_ufw="$(ui_badge warn "${before_fw}")" ;;
+  esac
+  st_doc="$(docker_status_badge)"
+
+  scr_clear
+  ui_box_top "安装 / 配置 Docker（LinuxMirrors 第三方脚本）"
+  ui_box_sec "当前状态"
+  ui_box_kv "Docker" "${st_doc}"
+  ui_box_kv "UFW"    "${st_ufw}"
+  ui_box_sec "来源、免责声明与安全提醒"
+  while IFS= read -r line; do
+    ui_box_line "${line#  }"
+  done < <(docker_instructions)
+  ui_box_sec "执行方式"
+  ui_box_item 1 "安装 / 升级 Docker Engine（自动附加 --close-firewall false）"
+  ui_box_item 2 "仅配置 / 更换 Docker 镜像加速器（--only-registry）"
+  ui_box_quit "返回系统更新菜单"
+  ui_box_end
+  ask_menu "选择操作" 2 "返回系统更新菜单"
+  choice="${UI_REPLY}"
+  case "${choice}" in
+    0)
+      log "已取消 Docker 操作"
+      return 0
+      ;;
+    1)
+      mode_label="Docker 安装"
+      extra_args=("--close-firewall" "false")
+      ;;
+    2)
+      mode_label="Docker 镜像加速配置"
+      extra_args=("--only-registry")
+      ;;
+  esac
+
+  if ! ask_yesno "已阅读以上免责声明并自愿承担风险，是否立即执行${mode_label}？" n; then
+    log "未自动执行；如需手动运行可复制上方命令"
+    return 0
+  fi
+
+  if ! exec_linuxmirrors_script "${mode_label}" "${LINUXMIRRORS_DOCKER_URL}" "${extra_args[@]}"; then
+    warn "若因上游脚本参数变更导致失败，可手动执行：bash <(curl -fsSL ${LINUXMIRRORS_DOCKER_URL})（交互中务必选不关闭防火墙）"
+    docker_ufw_postcheck "${before_fw}" "${before_ssh}" || true
+    return 1
+  fi
+
+  docker_ufw_postcheck "${before_fw}" "${before_ssh}" || return 1
+  log "Docker 当前状态：$(docker_state)"
+  return 0
+}
+
 base_menu() {
-  local n miss all_miss extra_state ok_m no_m st_pend st_miss st_ua st_reb j_lim j_use st_jrn
+  local n miss all_miss extra_state ok_m no_m st_pend st_miss st_ua st_reb j_lim j_use st_jrn st_doc
   while :; do
     n="$(apt_pending_count)"
     # shellcheck disable=SC2086
@@ -2291,6 +2460,7 @@ base_menu() {
         st_jrn="$(ui_badge none "未限制（占用 ${j_use}）")"
       fi
     fi
+    st_doc="$(docker_status_badge)"
 
     scr_clear
     ui_box_top "系统更新与基础工具"
@@ -2300,6 +2470,7 @@ base_menu() {
     ui_box_kv "可选工具" "${extra_state:-$(ui_badge none "无")}"
     ui_box_kv "自动更新" "${st_ua}"
     ui_box_kv "日志上限" "${st_jrn}"
+    ui_box_kv "Docker"   "${st_doc}"
     ui_box_kv "重启标记" "${st_reb}"
     ui_box_sec "操作"
     ui_box_item 1 "刷新索引并升级系统"
@@ -2308,9 +2479,10 @@ base_menu() {
     ui_box_item 4 "启用自动安全更新"
     ui_box_item 5 "系统安全清理"
     ui_box_item 6 "配置 systemd-journald 日志上限"
+    ui_box_item 7 "安装 / 配置 Docker（LinuxMirrors 第三方脚本）"
     ui_box_quit
     ui_box_end
-    ask_menu "选择操作" 6
+    ask_menu "选择操作" 7
     case "${UI_REPLY}" in
       0) return 0 ;;
       1) act base_do_update ;;
@@ -2319,6 +2491,7 @@ base_menu() {
       4) act ua_enable ;;
       5) act base_do_clean ;;
       6) act base_do_journald_limit || true ;;
+      7) act base_do_docker || true ;;
     esac
     page_wait "按回车返回系统更新菜单…"
   done
@@ -5524,34 +5697,7 @@ mirror_instructions() {
 }
 
 mirror_execute_linuxmirrors() {
-  local tmp rc=0
-  if ! command -v curl >/dev/null 2>&1; then
-    warn "缺少 curl 命令，无法自动拉取换源脚本"
-    if ! ask_yesno "现在安装 curl？" y; then
-      die_action "已取消（请先安装 curl 或手动换源）"
-      return 1
-    fi
-    apt_update_index || return 1
-    if ! DEBIAN_FRONTEND=noninteractive apt-get install -y curl; then
-      die_action "安装 curl 失败"
-      return 1
-    fi
-  fi
-  tmp="$(mktemp /tmp/linuxmirrors.XXXXXX.sh)" || { die_action "创建临时脚本失败"; return 1; }
-  log "拉取 ${LINUXMIRRORS_URL}"
-  if ! curl -fsSL -o "${tmp}" "${LINUXMIRRORS_URL}" || [[ ! -s "${tmp}" ]]; then
-    rm -f -- "${tmp}"
-    die_action "下载换源脚本失败（检查网络或手动执行上方命令）"
-    return 1
-  fi
-  bash "${tmp}" || rc=$?
-  rm -f -- "${tmp}"
-  if (( rc != 0 )); then
-    die_action "换源脚本退出异常（exit ${rc}）"
-    return 1
-  fi
-  log "系统换源脚本执行完成"
-  return 0
+  exec_linuxmirrors_script "换源" "${LINUXMIRRORS_URL}"
 }
 
 mirror_info_menu() {
@@ -6123,9 +6269,10 @@ do_standard_init() {
   step_banner 9 "自动更新复核、Docker 提示与终检"
   if ua_enabled; then log "自动安全更新：已启用（已满足）"; else warn "自动安全更新未启用：可回主菜单 2 启用"; fi
   printf '\n'
-  printf '  %sDocker（仅提示，本程序不安装）：%s\n' "${C_D}" "${C_0}"
-  printf '    bash <(curl -fsSL https://linuxmirrors.cn/docker.sh)\n'
-  printf '    该脚本会问"是否关闭防火墙"——%s必须选否%s，否则前面配好的 ufw 会被关掉。\n' "${C_Y}" "${C_0}"
+  printf '  %sDocker（可选，标准初始化不自动安装）：%s\n' "${C_D}" "${C_0}"
+  printf '    需要时可返回主菜单 2 → 项 7 受控拉起，或手动执行：\n'
+  printf '      bash <(curl -fsSL %s) --close-firewall false\n' "${LINUXMIRRORS_DOCKER_URL}"
+  printf '    若交互询问"是否关闭防火墙"——%s必须选否%s，否则前面配好的 ufw 会被关掉。\n' "${C_Y}" "${C_0}"
   printf '    docker 组权限等价于 root，与"禁 root 登录"的目标冲突，知情即可。\n'
   printf '\n'
   if run_verify; then
