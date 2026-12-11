@@ -9,12 +9,7 @@ setup_test_env
 load_script_functions "${REPO_ROOT}/00-tui.sh"
 
 # 1. 网络命令监视桩：确保只读本机概览绝不触发任何外连命令
-NET_LOG="${TEST_TMP}/net_calls.log"
-: > "${NET_LOG}"
-export NET_LOG
-for net_cmd in curl wget ping ping6 dig nslookup nc; do
-  make_mock_bin "${net_cmd}" "echo \"${net_cmd} \$*\" >> \"\${NET_LOG}\"; exit 1"
-done
+install_net_spy
 
 # 2. 完整本地数据打桩测试
 OS_RELEASE_FILE="${TEST_TMP}/os-release"
@@ -85,54 +80,21 @@ udp   UNCONN 0      0            0.0.0.0:5353       0.0.0.0:*    users:(("avahi"
 EOF
 '
 
-rc=0
-sysinfo_out="$(run_sysinfo)" || rc=$?
-assert_eq "${rc}" "0" "正常打桩环境下 run_sysinfo 退出码为 0"
+run_cap run_sysinfo
+assert_eq "${CAP_RC}" "0" "正常打桩环境下 run_sysinfo 退出码为 0"
 
-for expected in \
-  "vps-prod-01" \
-  "Debian GNU/Linux 12 (bookworm)" \
-  "6.1.0-25-amd64" \
-  "x86_64" \
-  "AMD EPYC 7763 64-Core Processor" \
-  "4" \
-  "0.25, 0.18, 0.12 (1/5/15m)" \
-  "2 天 3 小时 4 分钟" \
-  "总计 3920 MiB / 已用 512 MiB / 可用 3100 MiB" \
-  "总计 2048 MiB / 已用 0 MiB / 空闲 2048 MiB" \
-  "/dev/vda1" \
-  "/data" \
-  "192.0.2.10/24 2001:db8::10/64" \
-  "eth0" \
-  "100.00 MiB" \
-  "50.00 MiB" \
-  "0.0.0.0:22222" \
-  "sshd"; do
-  if [[ "${sysinfo_out}" == *"${expected}"* ]]; then
-    TEST_PASS=$((TEST_PASS + 1))
-  else
-    TEST_FAIL=$((TEST_FAIL + 1))
-    printf 'FAIL: run_sysinfo 缺少字段 [%s]\n' "${expected}" >&2
-  fi
-done
+assert_contains_all "${CAP_OUT}" "run_sysinfo" \
+  "vps-prod-01" "Debian GNU/Linux 12 (bookworm)" "6.1.0-25-amd64" "x86_64" \
+  "AMD EPYC 7763 64-Core Processor" "4" "0.25, 0.18, 0.12 (1/5/15m)" "2 天 3 小时 4 分钟" \
+  "总计 3920 MiB / 已用 512 MiB / 可用 3100 MiB" "总计 2048 MiB / 已用 0 MiB / 空闲 2048 MiB" \
+  "/dev/vda1" "/data" "192.0.2.10/24 2001:db8::10/64" "eth0" "100.00 MiB" "50.00 MiB" \
+  "0.0.0.0:22222" "sshd"
 
-if [[ ! -s "${NET_LOG}" ]]; then
-  TEST_PASS=$((TEST_PASS + 1))
-else
-  TEST_FAIL=$((TEST_FAIL + 1))
-  printf 'FAIL: run_sysinfo 不应触发任何网络命令，实际调用：\n%s\n' "$(cat "${NET_LOG}")" >&2
-fi
+assert_no_net_calls "run_sysinfo 不应触发任何网络命令"
 
 # 3. 缺 ss / ip / proc 文件时的优雅降级测试（必须返回 0 且输出「不可用」）
 DEGRADED_BIN="${TEST_TMP}/degraded_bin"
-mkdir -p "${DEGRADED_BIN}"
-for tool in bash awk sed grep tr; do
-  tool_path="$(command -v "${tool}" 2>/dev/null || true)"
-  if [[ -n "${tool_path}" ]]; then
-    printf '#!/bin/sh\nexec "%s" "$@"\n' "${tool_path}" > "${DEGRADED_BIN}/${tool}"
-    chmod +x "${DEGRADED_BIN}/${tool}"
-  fi
-done
+make_narrow_bin "${DEGRADED_BIN}" bash awk sed grep tr
 
 OS_RELEASE_FILE="${TEST_TMP}/missing_os_release"
 PROC_CPUINFO="${TEST_TMP}/missing_cpuinfo"
@@ -151,16 +113,10 @@ assert_eq "$(sys_net_addrs)" "不可用" "缺失 ip 命令时优雅降级为不�
 assert_eq "$(sys_net_traffic)" "不可用" "缺失 /proc/net/dev 时优雅降级为不可用"
 assert_eq "$(sys_listen_ports)" "不可用" "缺失 ss 命令时优雅降级为不可用"
 
-rc=0
-degraded_out="$(run_sysinfo)" || rc=$?
+run_cap run_sysinfo
 export PATH="${SAVED_PATH}"
 
-assert_eq "${rc}" "0" "降级环境下 run_sysinfo 退出码仍为 0"
-if [[ "${degraded_out}" == *"不可用"* ]]; then
-  TEST_PASS=$((TEST_PASS + 1))
-else
-  TEST_FAIL=$((TEST_FAIL + 1))
-  printf 'FAIL: 降级环境下 run_sysinfo 应输出「不可用」\n' >&2
-fi
+assert_eq "${CAP_RC}" "0" "降级环境下 run_sysinfo 退出码仍为 0"
+assert_contains "${CAP_OUT}" "不可用" "降级环境下 run_sysinfo 应输出「不可用」"
 
 finish_test_file "test_sysinfo"

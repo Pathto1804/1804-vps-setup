@@ -9,12 +9,7 @@ setup_test_env
 load_script_functions "${REPO_ROOT}/00-tui.sh"
 
 # 1. 网络命令监视桩：确保所有只读排障动作绝不触发外连命令
-NET_LOG="${TEST_TMP}/net_calls.log"
-: > "${NET_LOG}"
-export NET_LOG
-for net_cmd in curl wget ping ping6 dig nslookup nc; do
-  make_mock_bin "${net_cmd}" "echo \"${net_cmd} \$*\" >> \"\${NET_LOG}\"; exit 1"
-done
+install_net_spy
 
 # 2. 校验器测试：v_unit_name / v_scan_path
 SCAN_DIR="${TEST_TMP}/scan_target"
@@ -47,106 +42,37 @@ make_mock_bin systemctl '
 echo "$*" >> "${SYSCTL_LOG}"
 case "${1:-}" in
   --failed)
-    if [[ "${SYSCTL_SCENARIO}" == "failed" ]]; then
-      cat <<EOF
-  UNIT          LOAD   ACTIVE SUB    DESCRIPTION
-* nginx.service loaded failed failed A high performance web server
-1 loaded units listed.
-EOF
-    else
-      cat <<EOF
-  UNIT LOAD ACTIVE SUB DESCRIPTION
-0 loaded units listed.
-EOF
-    fi
-    exit 0
-    ;;
+    [[ "${SYSCTL_SCENARIO}" == "failed" ]] && printf "  UNIT LOAD ACTIVE SUB DESCRIPTION\n* nginx.service loaded failed failed web\n1 loaded units listed.\n" \
+      || printf "  UNIT LOAD ACTIVE SUB DESCRIPTION\n0 loaded units listed.\n" ;;
   is-active)
     case "${2:-}" in
       ssh|ufw|fail2ban|unattended-upgrades|cron) echo "active"; exit 0 ;;
-      ssh.socket)
-        if [[ "${SYSCTL_SCENARIO}" == "failed" ]]; then
-          echo "active"; exit 0
-        fi
-        echo "inactive"; exit 3
-        ;;
+      ssh.socket) [[ "${SYSCTL_SCENARIO}" == "failed" ]] && { echo "active"; exit 0; }; echo "inactive"; exit 3 ;;
       *) echo "inactive"; exit 3 ;;
-    esac
-    ;;
-  is-enabled)
-    echo "enabled"; exit 0
-    ;;
-  list-timers)
-    cat <<EOF
-NEXT                        LEFT     LAST                        PASSED    UNIT                         ACTIVATES
-Thu 2026-12-03 06:00:00 UTC 20min    Thu 2026-12-03 05:00:00 UTC 40min ago apt-daily-upgrade.timer      apt-daily-upgrade.service
-1 timers listed.
-EOF
-    exit 0
-    ;;
-esac
-exit 0
-'
-
-make_mock_bin last '
-cat <<EOF
-alice    pts/0        203.0.113.10     Thu Dec  3 05:10   still logged in
-wtmp begins Mon Nov  1 00:00:00 2026
-EOF
-'
-make_mock_bin lastb '
-cat <<EOF
-root     ssh:notty    198.51.100.77    Thu Dec  3 05:12 - 05:12  (00:00)
-btmp begins Mon Nov  1 00:00:00 2026
-EOF
-'
+    esac ;;
+  is-enabled) echo "enabled" ;;
+  list-timers) printf "NEXT LEFT LAST PASSED UNIT ACTIVATES\nThu 2026-12-03 apt-daily-upgrade.timer\n1 timers listed.\n" ;;
+esac; exit 0'
+make_mock_bin last 'printf "alice    pts/0        203.0.113.10     Thu Dec  3 05:10   still logged in\nwtmp begins Mon Nov  1 00:00:00 2026\n"'
+make_mock_bin lastb 'printf "root     ssh:notty    198.51.100.77    Thu Dec  3 05:12 - 05:12  (00:00)\nbtmp begins Mon Nov  1 00:00:00 2026\n"'
 make_mock_bin journalctl '
 echo "$*" >> "${JRN_LOG}"
-if [[ "$*" == *"-u ssh -u sshd"* ]]; then
-  cat <<EOF
-Dec 03 05:01:00 vps sshd[101]: Accepted publickey for alice from 203.0.113.10 port 51234 ssh2
-Dec 03 05:02:00 vps sshd[102]: Failed password for invalid user admin from 198.51.100.77 port 44444 ssh2
-Dec 03 05:03:00 vps sshd[103]: Invalid user test from 198.51.100.78 port 44445
-EOF
-  exit 0
-fi
-if [[ "$*" == *"-u fail2ban -n 50 --no-pager"* ]]; then
-  echo "Dec 03 05:05:00 vps fail2ban-server[200]: Ban 198.51.100.77"
-  exit 0
-fi
-if [[ "$*" == *"-u broken -n 50 --no-pager"* ]]; then
-  echo "Failed to read journal" >&2
-  exit 1
-fi
-exit 0
-'
+case "$*" in
+  *"-u ssh -u sshd"*)
+    printf "Dec 03 05:01:00 vps sshd[101]: Accepted publickey for alice from 203.0.113.10 port 51234 ssh2\nDec 03 05:02:00 vps sshd[102]: Failed password for invalid user admin from 198.51.100.77 port 44444 ssh2\nDec 03 05:03:00 vps sshd[103]: Invalid user test from 198.51.100.78 port 44445\n" ;;
+  *"-u fail2ban -n 50 --no-pager"*) echo "Dec 03 05:05:00 vps fail2ban-server[200]: Ban 198.51.100.77" ;;
+  *"-u broken -n 50 --no-pager"*)   echo "Failed to read journal" >&2; exit 1 ;;
+esac; exit 0'
 
 : > "${SYSCTL_LOG}"
 : > "${JRN_LOG}"
-rc=0
-svc_out="$(act run_service_audit)" || rc=$?
-assert_eq "${rc}" "0" "正常排障环境下 run_service_audit 返回 0"
-for expected in \
-  "nginx.service" \
-  "ssh.socket" \
-  "fail2ban" \
-  "alice" \
-  "198.51.100.77" \
-  "Failed password for invalid user admin" \
-  "Invalid user test"; do
-  if [[ "${svc_out}" == *"${expected}"* ]]; then
-    TEST_PASS=$((TEST_PASS + 1))
-  else
-    TEST_FAIL=$((TEST_FAIL + 1))
-    printf 'FAIL: run_service_audit 缺少 [%s]\n' "${expected}" >&2
-  fi
-done
-if [[ "${svc_out}" != *"Accepted publickey"* && "${svc_out}" != *"wtmp begins"* ]]; then
-  TEST_PASS=$((TEST_PASS + 1))
-else
-  TEST_FAIL=$((TEST_FAIL + 1))
-  printf 'FAIL: run_service_audit 应过滤 Accepted publickey 与 wtmp begins\n' >&2
-fi
+run_cap act run_service_audit
+assert_eq "${CAP_RC}" "0" "正常排障环境下 run_service_audit 返回 0"
+assert_contains_all "${CAP_OUT}" "run_service_audit" \
+  "nginx.service" "ssh.socket" "fail2ban" "alice" "198.51.100.77" \
+  "Failed password for invalid user admin" "Invalid user test"
+assert_not_contains "${CAP_OUT}" "Accepted publickey" "run_service_audit 应过滤 Accepted publickey"
+assert_not_contains "${CAP_OUT}" "wtmp begins" "run_service_audit 应过滤 wtmp begins"
 
 # 无失败单元 + lastb 无 btmp 场景
 SYSCTL_SCENARIO="clean"
@@ -156,38 +82,20 @@ assert_eq "$(diag_lastb_failures)" "无失败登录记录（或 /var/log/btmp �
 
 # 4. P0-B：按服务名查看近期日志
 : > "${JRN_LOG}"
-rc=0
-j_cancel_out="$(run_unit_journal <<< "" 2>&1)" || rc=$?
-assert_eq "${rc}" "0" "run_unit_journal 空回车取消返回 0"
+run_cap run_unit_journal <<< ""
+assert_eq "${CAP_RC}" "0" "run_unit_journal 空回车取消返回 0"
 assert_rc 1 grep -qF -- "-n 50" "${JRN_LOG}"
-if [[ "${j_cancel_out}" == *"已取消"* ]]; then
-  TEST_PASS=$((TEST_PASS + 1))
-else
-  TEST_FAIL=$((TEST_FAIL + 1))
-  printf 'FAIL: run_unit_journal 取消应提示已取消\n' >&2
-fi
+assert_contains "${CAP_OUT}" "已取消" "run_unit_journal 取消应提示已取消"
 
 : > "${JRN_LOG}"
-rc=0
-j_ok_out="$(act run_unit_journal <<< "fail2ban" 2>&1)" || rc=$?
-assert_eq "${rc}" "0" "run_unit_journal 查询 fail2ban 返回 0"
+run_cap act run_unit_journal <<< "fail2ban"
+assert_eq "${CAP_RC}" "0" "run_unit_journal 查询 fail2ban 返回 0"
 assert_rc 0 grep -qF -- "-u fail2ban -n 50 --no-pager" "${JRN_LOG}"
-if [[ "${j_ok_out}" == *"Ban 198.51.100.77"* ]]; then
-  TEST_PASS=$((TEST_PASS + 1))
-else
-  TEST_FAIL=$((TEST_PASS + 1))
-  printf 'FAIL: run_unit_journal 未输出 journalctl 日志内容\n' >&2
-fi
+assert_contains "${CAP_OUT}" "Ban 198.51.100.77" "run_unit_journal 输出 journalctl 日志内容"
 
-rc=0
-j_err_out="$(act run_unit_journal <<< "broken" 2>&1)" || rc=$?
-assert_eq "${rc}" "0" "journalctl 非零退出时 run_unit_journal 仍优雅返回 0"
-if [[ "${j_err_out}" == *"返回异常"* ]]; then
-  TEST_PASS=$((TEST_PASS + 1))
-else
-  TEST_FAIL=$((TEST_FAIL + 1))
-  printf 'FAIL: journalctl 异常时应提示返回异常\n' >&2
-fi
+run_cap act run_unit_journal <<< "broken"
+assert_eq "${CAP_RC}" "0" "journalctl 非零退出时 run_unit_journal 仍优雅返回 0"
+assert_contains "${CAP_OUT}" "返回异常" "journalctl 异常时应提示返回异常"
 
 # 5. P1-A：磁盘大目录定位（ncdu 优先，缺失或异常时降级 du Top 20）
 : > "${NCDU_LOG}"
@@ -202,30 +110,19 @@ while (( i <= 25 )); do
 done
 '
 
-rc=0
-act run_disk_scan <<< "${SCAN_DIR}" >/dev/null 2>&1 || rc=$?
-assert_eq "${rc}" "0" "ncdu 可用时 run_disk_scan 返回 0"
+run_cap act run_disk_scan <<< "${SCAN_DIR}"
+assert_eq "${CAP_RC}" "0" "ncdu 可用时 run_disk_scan 返回 0"
 assert_rc 0 grep -qxF -- "-r -x ${SCAN_DIR}" "${NCDU_LOG}"
-if [[ ! -s "${DU_LOG}" ]]; then
-  TEST_PASS=$((TEST_PASS + 1))
-else
-  TEST_FAIL=$((TEST_FAIL + 1))
-  printf 'FAIL: ncdu 成功时不应调用 du\n' >&2
-fi
+assert_true "ncdu 成功时不应调用 du" test ! -s "${DU_LOG}"
 
 # ncdu 退出非零时自动降级到 du Top 20
 : > "${DU_LOG}"
 make_mock_bin ncdu 'exit 2'
-rc=0
-du_fallback_out="$(act run_disk_scan <<< "${SCAN_DIR}" 2>&1)" || rc=$?
-assert_eq "${rc}" "0" "ncdu 异常退出时自动降级 du 并返回 0"
+run_cap act run_disk_scan <<< "${SCAN_DIR}"
+assert_eq "${CAP_RC}" "0" "ncdu 异常退出时自动降级 du 并返回 0"
 assert_rc 0 grep -qF -- "-x -h -d 1 ${SCAN_DIR}" "${DU_LOG}"
-if [[ "${du_fallback_out}" == *"250M"* && "${du_fallback_out}" == *"dir_06"* && "${du_fallback_out}" != *"dir_01"* ]]; then
-  TEST_PASS=$((TEST_PASS + 1))
-else
-  TEST_FAIL=$((TEST_FAIL + 1))
-  printf 'FAIL: du Top 20 应保留最大项 250M/dir_06 并截断 20 条之外的 dir_01\n' >&2
-fi
+assert_contains_all "${CAP_OUT}" "du Top 20" "250M" "dir_06"
+assert_not_contains "${CAP_OUT}" "dir_01" "du Top 20 应截断 20 条之外的 dir_01"
 
 # 6. P1-B：定时任务总览（timers + root/管理员 crontab + /etc/cron.d）
 CRON_D_DIR="${TEST_TMP}/etc_cron_d"
@@ -260,74 +157,39 @@ fi
 exit 1
 '
 
-rc=0
-cron_out="$(act run_cron_audit 2>&1)" || rc=$?
-assert_eq "${rc}" "0" "正常环境下 run_cron_audit 返回 0"
-for expected in \
-  "apt-daily-upgrade.timer" \
-  "/usr/local/bin/backup.sh" \
-  "opsuser" \
-  "无 crontab 条目" \
-  "[certbot]" \
-  "certbot -q renew" \
-  "[empty-job] （无有效任务行）"; do
-  if [[ "${cron_out}" == *"${expected}"* ]]; then
-    TEST_PASS=$((TEST_PASS + 1))
-  else
-    TEST_FAIL=$((TEST_FAIL + 1))
-    printf 'FAIL: run_cron_audit 缺少 [%s]\n' "${expected}" >&2
-  fi
-done
-if [[ "${cron_out}" != *".placeholder"* ]]; then
-  TEST_PASS=$((TEST_PASS + 1))
-else
-  TEST_FAIL=$((TEST_FAIL + 1))
-  printf 'FAIL: /etc/cron.d 概览应跳过 .placeholder\n' >&2
-fi
+run_cap act run_cron_audit
+assert_eq "${CAP_RC}" "0" "正常环境下 run_cron_audit 返回 0"
+assert_contains_all "${CAP_OUT}" "run_cron_audit" \
+  "apt-daily-upgrade.timer" "/usr/local/bin/backup.sh" "opsuser" \
+  "无 crontab 条目" "[certbot]" "certbot -q renew" "[empty-job] （无有效任务行）"
+assert_not_contains "${CAP_OUT}" ".placeholder" "/etc/cron.d 概览应跳过 .placeholder"
 
 # 7. 缺命令 / 非 systemd / 缺 cron.d 目录时的完全降级测试
 NARROW_BIN="${TEST_TMP}/narrow_bin"
-mkdir -p "${NARROW_BIN}"
-for tool in bash awk sed grep tr sort find basename cat mkdir; do
-  tool_path="$(command -v "${tool}" 2>/dev/null || true)"
-  if [[ -n "${tool_path}" ]]; then
-    printf '#!/bin/sh\nexec "%s" "$@"\n' "${tool_path}" > "${NARROW_BIN}/${tool}"
-    chmod +x "${NARROW_BIN}/${tool}"
-  fi
-done
+make_narrow_bin "${NARROW_BIN}" bash awk sed grep tr sort find basename cat mkdir
 
 systemd_present() { return 1; }
 CRON_D_DIR="${TEST_TMP}/missing_cron_d"
 SAVED_PATH="${PATH}"
 export PATH="${NARROW_BIN}"
 
-rc=0
-deg_svc="$(act run_service_audit 2>&1)" || rc=$?
-assert_eq "${rc}" "0" "全降级环境下 run_service_audit 返回 0"
-assert_rc 0 grep -qF "不可用" <<<"${deg_svc}"
+run_cap act run_service_audit
+assert_eq "${CAP_RC}" "0" "全降级环境下 run_service_audit 返回 0"
+assert_contains "${CAP_OUT}" "不可用" "降级 run_service_audit 提示不可用"
 
-rc=0
-deg_jrn="$(act run_unit_journal <<< "ssh" 2>&1)" || rc=$?
-assert_eq "${rc}" "0" "无 journalctl 时 run_unit_journal 返回 0"
-assert_rc 0 grep -qF "journalctl" <<<"${deg_jrn}"
+run_cap act run_unit_journal <<< "ssh"
+assert_eq "${CAP_RC}" "0" "无 journalctl 时 run_unit_journal 返回 0"
+assert_contains "${CAP_OUT}" "journalctl" "降级 run_unit_journal 提示缺少 journalctl"
 
-rc=0
-deg_du="$(act run_disk_scan <<< "${SCAN_DIR}" 2>&1)" || rc=$?
-assert_eq "${rc}" "0" "无 ncdu 与 du 时 run_disk_scan 返回 0"
-assert_rc 0 grep -qF "缺少 du" <<<"${deg_du}"
+run_cap act run_disk_scan <<< "${SCAN_DIR}"
+assert_eq "${CAP_RC}" "0" "无 ncdu 与 du 时 run_disk_scan 返回 0"
+assert_contains "${CAP_OUT}" "缺少 du" "降级 run_disk_scan 提示缺少 du"
 
-rc=0
-deg_cron="$(act run_cron_audit 2>&1)" || rc=$?
+run_cap act run_cron_audit
 export PATH="${SAVED_PATH}"
-assert_eq "${rc}" "0" "全降级环境下 run_cron_audit 返回 0"
-assert_rc 0 grep -qF "缺少 crontab" <<<"${deg_cron}"
-assert_rc 0 grep -qF "目录不存在" <<<"${deg_cron}"
+assert_eq "${CAP_RC}" "0" "全降级环境下 run_cron_audit 返回 0"
+assert_contains_all "${CAP_OUT}" "降级 run_cron_audit" "缺少 crontab" "目录不存在"
 
-if [[ ! -s "${NET_LOG}" ]]; then
-  TEST_PASS=$((TEST_PASS + 1))
-else
-  TEST_FAIL=$((TEST_FAIL + 1))
-  printf 'FAIL: 排障模块不应触发任何网络命令，实际调用：\n%s\n' "$(cat "${NET_LOG}")" >&2
-fi
+assert_no_net_calls "排障模块不应触发任何网络命令"
 
 finish_test_file "test_diag"

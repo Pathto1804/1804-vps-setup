@@ -11,64 +11,33 @@ draw_main_menu() {
   swap_s="$(swap_summary)"
   cc="$(bbr_cc)"
 
-  if [[ -n "${sshp}" ]]; then
-    st_ssh="$(ui_badge ok "${sshp}")"
-  else
-    st_ssh="$(ui_badge err "未知（sshd -T 失败）")"
-  fi
+  if [[ -n "${sshp}" ]]; then st_ssh="$(ui_badge ok "${sshp}")"
+  else st_ssh="$(ui_badge err "未知（sshd -T 失败）")"; fi
 
-  case "${fw_s}" in
-    active) st_ufw="$(ui_badge ok "active")" ;;
-    未安装) st_ufw="$(ui_badge none "未安装")" ;;
-    *)      st_ufw="$(ui_badge warn "${fw_s}")" ;;
-  esac
+  st_ufw="$(ui_badge_fw "${fw_s}")"
 
   if [[ -n "${ADMIN_USER}" ]] && user_exists "${ADMIN_USER}"; then admin_ok=1; fi
-  if (( admin_ok )); then
-    st_adm="$(ui_badge ok "${ADMIN_USER}")"
-  elif [[ -n "${ADMIN_USER}" ]]; then
-    st_adm="$(ui_badge err "${ADMIN_USER}（不存在）")"
-  else
-    st_adm="$(ui_badge none "未确定（按需选择）")"
-  fi
+  if (( admin_ok )); then st_adm="$(ui_badge ok "${ADMIN_USER}")"
+  elif [[ -n "${ADMIN_USER}" ]]; then st_adm="$(ui_badge err "${ADMIN_USER}（不存在）")"
+  else st_adm="$(ui_badge none "未确定（按需选择）")"; fi
 
-  if (( admin_ok )) && [[ "${keys}" -gt 0 ]]; then
-    st_key="$(ui_badge ok "${keys} 把")"
-  elif (( admin_ok )); then
-    st_key="$(ui_badge warn "0 把")"
-  else
-    st_key="$(ui_badge none "—")"
-  fi
+  if (( admin_ok )) && [[ "${keys}" -gt 0 ]]; then st_key="$(ui_badge ok "${keys} 把")"
+  elif (( admin_ok )); then st_key="$(ui_badge warn "0 把")"
+  else st_key="$(ui_badge none "—")"; fi
 
   if f2b_installed; then
-    if fail2ban-client status sshd >/dev/null 2>&1; then
-      st_f2b="$(ui_badge ok "sshd jail 运行中")"
-    else
-      st_f2b="$(ui_badge warn "已安装，jail 未就绪")"
-    fi
+    fail2ban-client status sshd >/dev/null 2>&1 \
+      && st_f2b="$(ui_badge ok "sshd jail 运行中")" \
+      || st_f2b="$(ui_badge warn "已安装，jail 未就绪")"
   else
     st_f2b="$(ui_badge none "未安装")"
   fi
 
-  if [[ "${swap_s}" != "未启用" ]]; then
-    st_swap="$(ui_badge ok "${swap_s}")"
-  else
-    st_swap="$(ui_badge none "未启用")"
-  fi
+  if [[ "${swap_s}" != "未启用" ]]; then st_swap="$(ui_badge ok "${swap_s}")"
+  else st_swap="$(ui_badge none "未启用")"; fi
 
-  if [[ "${cc}" == "bbr" ]]; then
-    st_bbr="$(ui_badge ok "bbr")"
-  elif [[ "${cc}" == "未知" ]]; then
-    st_bbr="$(ui_badge none "未知")"
-  else
-    st_bbr="$(ui_badge warn "${cc}")"
-  fi
-
-  if ua_enabled; then
-    st_ua="$(ui_badge ok "已启用")"
-  else
-    st_ua="$(ui_badge none "未启用")"
-  fi
+  st_bbr="$(ui_badge_bbr "${cc}")"
+  ua_enabled && st_ua="$(ui_badge ok "已启用")" || st_ua="$(ui_badge none "未启用")"
 
   scr_clear
   ui_banner "${APP_VERSION}" "原生状态 · 无私有配置 · Debian/Ubuntu 运维工具箱"
@@ -93,18 +62,6 @@ draw_main_menu() {
   ui_box_end
 }
 
-ask_main() {
-  local input
-  while :; do
-    read -rp "选择 [0-9]（q=退出）: " input || die "输入中断"
-    case "${input}" in
-      q|Q) MAIN_REPLY="q"; return 0 ;;
-      0|1|2|3|4|5|6|7|8|9) MAIN_REPLY="${input}"; return 0 ;;
-      *) warn "无效输入：请输入 0-9，或 q 退出" ;;
-    esac
-  done
-}
-
 print_usage() {
   cat <<EOF
 ${SCRIPT_NAME} v${APP_VERSION} — Debian/Ubuntu 个人 VPS 基础安全初始化与运维 TUI
@@ -120,18 +77,9 @@ EOF
 }
 
 main() {
-  if (( $# > 0 )); then
-    case "$1" in
-      -v|--version) printf '%s v%s\n' "${SCRIPT_NAME}" "${APP_VERSION}"; return 0 ;;
-      -h|--help)    print_usage; return 0 ;;
-      *)
-        printf '%s: 未知参数：%s（使用 --help 查看用法；本工具不支持无人值守参数）\n' "${SCRIPT_NAME}" "$1" >&2
-        exit 2
-        ;;
-    esac
-  fi
-  require_root
-  require_tty
+  if handle_cli_meta "$@"; then return 0; fi
+  require_root "需要 root 运行，请用：sudo bash ${SCRIPT_NAME}"
+  require_tty "需要交互终端运行，不支持无人值守（防锁死设计）"
   require_distro
   while :; do
     draw_main_menu

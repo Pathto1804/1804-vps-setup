@@ -1,10 +1,6 @@
 # ComfyUI 术语
 
-本页只定义 ComfyUI 部署脚本的专属术语。共享概念（单入口脚本、原生状态、动作隔离、TUI、闸门、备份目录、终检）以 [`docs/codewiki/terms.md`](../../docs/codewiki/terms.md) 为准，这里不重复定义。
-
-**ComfyUI 部署脚本**（`comfyui-tui.sh`）
-与基础初始化脚本 `00-tui.sh` 并列的第二入口，单文件自包含，负责 GPU/CPU 环境、Miniforge、ComfyUI、PyTorch、模型目录、访问方式与自启；不负责 SSH/UFW 安全基线。
-_Avoid_: 原脚本、新脚本、增强版
+本页只定义 ComfyUI 部署脚本的专属术语。共享概念（含 `ComfyUI 部署脚本`、单入口脚本、原生状态、动作隔离、TUI、闸门、备份目录、终检）以 [`docs/codewiki/terms.md`](../../docs/codewiki/terms.md) 为准，这里不重复定义。
 
 **ComfyUI 标准部署**（菜单 `0`）
 按固定顺序执行预检 → 基础包 → GPU/驱动 → Miniforge → Python 环境 → ComfyUI → PyTorch/依赖 → 冒烟 → 访问方式 → 自启 → 终检的动作。每步先读原生状态，已满足则跳过。与基础脚本的「标准初始化」区分。

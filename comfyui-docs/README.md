@@ -58,16 +58,9 @@ bash <(curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/Pathto18
 <!-- 与 comfyui-tui.sh 的 COMFY_BASE 保持一致；tools/sync_check.sh 会比对 -->
 ComfyUI 基础包：`git curl wget vim build-essential tmux htop ca-certificates ffmpeg libgl1 libglib2.0-0 aria2 nvtop ncdu pciutils iproute2`
 
-## 详细文档
+## 详细文档与维护
 
-- [部署指南（手动等价流程）](deployment-guide.md)
-- [CPU 无卡测试指南](cpu-test-guide.md)
-- [维护者知识库](codewiki/README.md)
-- [架构决策 ADR-0004：ComfyUI 第二入口](../docs/adr/0004-comfyui-entry.md)
-
-## 仓库规则
-
-- 不保存项目私有状态：GPU/驱动读 `nvidia-smi`，环境读 Miniforge/env，服务读 systemd 或 `/start.d`，端口读 `ss`，防火墙读 `ufw`，ComfyUI 读 git。
-- 菜单动作统一经 `act` 调用；动作内显式判错，失败只中止当前动作。
-- 改配置前备份到 `/root/vps-init-backups/`；默认不自动回滚。
+- [部署指南（手动等价流程与 CPU 无卡测试）](deployment-guide.md)
+- [维护者知识库](codewiki/README.md) · [ADR-0004：ComfyUI 第二入口](../docs/adr/0004-comfyui-entry.md)
+- **约束要点**：无项目私有状态（只读 `nvidia-smi`/conda/systemd/`/start.d`/`ss`/`ufw`/git），菜单动作经 `act` 隔离，改配置前备份至 `/root/vps-init-backups/`。
 - 共享术语只在 [`docs/codewiki/terms.md`](../docs/codewiki/terms.md) 定义；本目录的 `codewiki/terms.md` 只写 ComfyUI 专属术语。

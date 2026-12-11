@@ -73,29 +73,12 @@ trap 'ui_abort' INT
 # ============ 屏幕契约 ============
 SCR_CLEAR=0
 if [[ -t 1 ]]; then
-  case "${TERM:-}" in
-    ''|dumb|unknown) SCR_CLEAR=0 ;;
-    *) SCR_CLEAR=1 ;;
-  esac
+  case "${TERM:-}" in ''|dumb|unknown) ;; *) SCR_CLEAR=1 ;; esac
 fi
 
-scr_clear() {
-  if (( SCR_CLEAR )); then printf '\e[H\e[2J'; fi
-  return 0
-}
-
-scr_pause() {
-  local msg="${1:-按回车继续…}" _x
-  printf '%s%s%s' "${C_D}" "${msg}" "${C_0}"
-  read -r _x || true
-  return 0
-}
-
-page_wait() {
-  scr_pause "${1:-按回车返回…}"
-  scr_clear
-  return 0
-}
+scr_clear() { (( SCR_CLEAR )) && printf '\e[H\e[2J'; return 0; }
+scr_pause() { local _x; printf '%s%s%s' "${C_D}" "${1:-按回车继续…}" "${C_0}"; read -r _x || true; }
+page_wait() { scr_pause "${1:-按回车返回…}"; scr_clear; }
 
 # ============ 环境探测 ============
 require_tty() { [[ -t 0 ]] || die "需要交互终端运行，不支持非交互管道输入"; }
@@ -162,22 +145,17 @@ ask_yesno() {
   done
 }
 
-ask_input() {
-  local prompt="$1" v="$2" val
+_ask_loop() {
+  local prompt_str="$1" v="$2" def="${3:-}" has_def=0 val
+  (( $# >= 3 )) && has_def=1
   while :; do
-    read -rp "${prompt}（必填）: " val || die "输入中断"
+    read -rp "${prompt_str}" val || die "输入中断"
+    if (( has_def )) && [[ -z "${val}" ]]; then val="${def}"; fi
     if "${v}" "${val}"; then printf '%s' "${val}"; return 0; fi
   done
 }
-
-ask_input_def() {
-  local prompt="$1" v="$2" def="$3" val
-  while :; do
-    read -rp "${prompt}（回车=默认 ${def}）: " val || die "输入中断"
-    val="${val:-${def}}"
-    if "${v}" "${val}"; then printf '%s' "${val}"; return 0; fi
-  done
-}
+ask_input()     { _ask_loop "$1（必填）: " "$2"; }
+ask_input_def() { _ask_loop "$1（回车=默认 $3）: " "$2" "$3"; }
 
 ask_menu() {
   local prompt="$1" max="$2" zero="${3:-返回主菜单}" input
@@ -193,20 +171,8 @@ ask_menu() {
 
 # 校验器
 v_nonempty() { [[ -n "$1" ]] || { printf '不能为空\n' >&2; return 1; }; }
-v_port() {
-  if [[ "$1" =~ ^[0-9]+$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 )); then
-    return 0
-  fi
-  printf '端口必须是 1-65535 的整数\n' >&2
-  return 1
-}
-v_host() {
-  if [[ -n "$1" && ! "$1" =~ [[:space:]\;\|\&\`\<\>] ]]; then
-    return 0
-  fi
-  printf '主机地址格式无效\n' >&2
-  return 1
-}
+v_port()     { [[ "$1" =~ ^[0-9]+$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 )) || { printf '端口必须是 1-65535 的整数\n' >&2; return 1; }; }
+v_host()     { [[ -n "$1" && ! "$1" =~ [[:space:]\;\|\&\`\<\>] ]] || { printf '主机地址格式无效\n' >&2; return 1; }; }
 
 # 显示宽度：CJK/全角按 2 列（兼容 Bash 3.2）
 _disp_w() {
@@ -248,84 +214,44 @@ ui_no()   { printf '%s%s%s' "${C_Y}" "$1" "${C_0}"; }
 tokenize_ssh_cmd() {
   local raw="$1" i=0 len c next mode="none" tok="" has_tok=0
   TOK_OUT=()
-  # 去掉回车与首尾空白
   raw="${raw//$'\r'/}"
   raw="${raw#"${raw%%[![:space:]]*}"}"
   raw="${raw%"${raw##*[![:space:]]}"}"
-  if [[ -z "${raw}" ]]; then
-    die_action "输入为空"
-    return 1
-  fi
+  [[ -n "${raw}" ]] || { die_action "输入为空"; return 1; }
   len=${#raw}
   while (( i < len )); do
     c="${raw:i:1}"
-    if (( i + 1 < len )); then next="${raw:i+1:1}"; else next=""; fi
+    (( i + 1 < len )) && next="${raw:i+1:1}" || next=""
     case "${mode}" in
       none)
         case "${c}" in
-          ' '|$'\t')
-            if (( has_tok )); then
-              TOK_OUT+=("${tok}")
-              tok=""
-              has_tok=0
-            fi
-            ;;
-          "'")
-            mode="single"
-            has_tok=1
-            ;;
-          '"')
-            mode="double"
-            has_tok=1
-            ;;
+          ' '|$'\t') (( has_tok )) && { TOK_OUT+=("${tok}"); tok=""; has_tok=0; } ;;
+          "'") mode="single"; has_tok=1 ;;
+          '"') mode="double"; has_tok=1 ;;
           ';'|'|'|'&'|'<'|'>'|'`')
-            die_action "检测到不安全字符 '${c}'（请只输入单条 ssh 登录命令，不要带管道或分号）"
-            return 1
-            ;;
+            die_action "检测到不安全字符 '${c}'（请只输入单条 ssh 登录命令，不要带管道或分号）"; return 1 ;;
           '$')
-            if [[ "${next}" == "(" || "${next}" == "{" ]]; then
-              die_action "检测到命令/变量替换 '\$${next}'，已拒绝解析"
-              return 1
-            fi
-            tok+="${c}"
-            has_tok=1
-            ;;
+            [[ "${next}" != "(" && "${next}" != "{" ]] || { die_action "检测到命令/变量替换 '\$${next}'，已拒绝解析"; return 1; }
+            tok+="${c}"; has_tok=1 ;;
           '\')
-            # 保留 Windows 路径的反斜杠（如 C:\Users\...），仅对空白/引号/反斜杠转义
+            # 保留 Windows 路径的反斜杠，仅对空白/引号/反斜杠转义
             if [[ "${next}" == " " || "${next}" == '"' || "${next}" == "'" || "${next}" == '\' ]]; then
-              tok+="${next}"
-              i=$((i + 1))
+              tok+="${next}"; i=$((i + 1))
             else
               tok+="${c}"
             fi
-            has_tok=1
-            ;;
-          *)
-            tok+="${c}"
-            has_tok=1
-            ;;
+            has_tok=1 ;;
+          *) tok+="${c}"; has_tok=1 ;;
         esac
         ;;
-      single)
-        if [[ "${c}" == "'" ]]; then
-          mode="none"
-        else
-          tok+="${c}"
-        fi
-        ;;
+      single) [[ "${c}" == "'" ]] && mode="none" || tok+="${c}" ;;
       double)
         if [[ "${c}" == '"' ]]; then
           mode="none"
         elif [[ "${c}" == '`' ]] || [[ "${c}" == '$' && "${next}" == "(" ]]; then
-          die_action "双引号内不允许命令替换"
-          return 1
-        elif [[ "${c}" == '\' ]]; then
-          if [[ "${next}" == '"' || "${next}" == '\' || "${next}" == '$' || "${next}" == '`' ]]; then
-            tok+="${next}"
-            i=$((i + 1))
-          else
-            tok+="${c}"
-          fi
+          die_action "双引号内不允许命令替换"; return 1
+        elif [[ "${c}" == '\' ]] && [[ "${next}" == '"' || "${next}" == '\' || "${next}" == '$' || "${next}" == '`' ]]; then
+          tok+="${next}"; i=$((i + 1))
         else
           tok+="${c}"
         fi
@@ -333,29 +259,18 @@ tokenize_ssh_cmd() {
     esac
     i=$((i + 1))
   done
-  if [[ "${mode}" != "none" ]]; then
-    die_action "引号未闭合，请检查粘贴的命令"
-    return 1
-  fi
-  if (( has_tok )); then
-    TOK_OUT+=("${tok}")
-  fi
+  [[ "${mode}" == "none" ]] || { die_action "引号未闭合，请检查粘贴的命令"; return 1; }
+  (( has_tok )) && TOK_OUT+=("${tok}")
   return 0
 }
 
 expand_tilde_arg() {
   local v="$1" tilde='~'
-  if [[ -n "${HOME:-}" && "${v}" == "${tilde}/"* ]]; then
-    printf '%s/%s' "${HOME%/}" "${v:2}"
-  else
-    printf '%s' "${v}"
-  fi
+  [[ -n "${HOME:-}" && "${v}" == "${tilde}/"* ]] && printf '%s/%s' "${HOME%/}" "${v:2}" || printf '%s' "${v}"
 }
 
 check_ssh_opt_value() {
-  local opt_val low
-  opt_val="$1"
-  low="$(to_lower "${opt_val}")"
+  local low; low="$(to_lower "$1")"
   low="${low#"${low%%[![:space:]]*}"}"
   case "${low}" in
     exitonforwardfailure=*|exitonforwardfailure\ *|exitonforwardfailure$'\t'*) _TMP_HAS_EXIT=1 ;;
@@ -364,241 +279,139 @@ check_ssh_opt_value() {
   esac
 }
 
+_push_ssh_opt_arg() {
+  local opt="$1" val interactive="$3"
+  val="$(expand_tilde_arg "$2")"
+  if [[ "${opt}" == "L" ]]; then
+    if (( interactive && _ASKED_L == 0 )); then
+      warn "原命令已自带转发规则：-L ${val}"
+      ask_yesno "忽略原 -L，改由本工具管理端口转发？" y && _KEEP_L=0 || _KEEP_L=1
+      _ASKED_L=1
+    fi
+    (( _KEEP_L )) && _PARSED_ARGS+=("-L" "${val}")
+  else
+    [[ "${opt}" == "o" ]] && check_ssh_opt_value "${val}"
+    _PARSED_ARGS+=("-${opt}" "${val}")
+  fi
+}
+
 parse_ssh_command() {
-  local raw="$1" interactive="${2:-1}"
-  local idx=0 count tok first_low expect_arg="" dest="" after_dd=0
-  local -a parsed_args=() dropped_cmds=()
-  local keep_existing_L=0 asked_L=0
-  _TMP_HAS_EXIT=0
-  _TMP_HAS_INT=0
-  _TMP_HAS_CNT=0
+  local raw="$1" interactive="${2:-1}" idx=0 count tok first_low expect_arg="" dest="" after_dd=0
+  local -a _PARSED_ARGS=() dropped_cmds=()
+  local _KEEP_L=0 _ASKED_L=0
+  _TMP_HAS_EXIT=0; _TMP_HAS_INT=0; _TMP_HAS_CNT=0
 
   tokenize_ssh_cmd "${raw}" || return 1
   count=${#TOK_OUT[@]}
   (( count > 0 )) || { die_action "未解析出有效参数"; return 1; }
 
   first_low="$(to_lower "$(basename -- "$(printf '%s' "${TOK_OUT[0]}" | tr '\\' '/')")")"
-  if [[ "${first_low}" == "ssh" || "${first_low}" == "ssh.exe" ]]; then
-    idx=1
-  fi
-  if (( idx >= count )); then
-    die_action "只输入了 ssh，缺少服务器地址（如 root@1.2.3.4）"
-    return 1
-  fi
+  [[ "${first_low}" == "ssh" || "${first_low}" == "ssh.exe" ]] && idx=1
+  (( idx < count )) || { die_action "只输入了 ssh，缺少服务器地址（如 root@1.2.3.4）"; return 1; }
 
   while (( idx < count )); do
     tok="${TOK_OUT[idx]}"
     if [[ -n "${expect_arg}" ]]; then
-      tok="$(expand_tilde_arg "${tok}")"
-      if [[ "${expect_arg}" == "L" ]]; then
-        if (( interactive && asked_L == 0 )); then
-          warn "原命令已自带转发规则：-L ${tok}"
-          if ask_yesno "忽略原 -L，改由本工具管理端口转发？" y; then
-            keep_existing_L=0
-          else
-            keep_existing_L=1
-          fi
-          asked_L=1
-        fi
-        if (( keep_existing_L )); then
-          parsed_args+=("-L" "${tok}")
-        fi
-      else
-        if [[ "${expect_arg}" == "o" ]]; then
-          check_ssh_opt_value "${tok}"
-        fi
-        parsed_args+=("-${expect_arg}" "${tok}")
-      fi
-      expect_arg=""
-      idx=$((idx + 1))
-      continue
+      _push_ssh_opt_arg "${expect_arg}" "${tok}" "${interactive}"
+      expect_arg=""; idx=$((idx + 1)); continue
     fi
-
     if (( after_dd == 0 )) && [[ -z "${dest}" && "${tok}" == "--" ]]; then
-      after_dd=1
-      parsed_args+=("--")
-      idx=$((idx + 1))
-      continue
+      after_dd=1; _PARSED_ARGS+=("--"); idx=$((idx + 1)); continue
     fi
-
     if (( after_dd == 0 )) && [[ -z "${dest}" && "${tok}" == -* && "${tok}" != "-" ]]; then
-      local rest="${tok#-}" cleaned="" j rlen ch inline_val
+      local rest="${tok#-}" cleaned="" j rlen ch
       rlen=${#rest}
       for (( j = 0; j < rlen; j++ )); do
         ch="${rest:j:1}"
         case "${ch}" in
-          N)
-            continue
-            ;;
-          f)
-            warn "原命令包含 -f（后台运行）；本工具会在前台运行以便按 Ctrl+C 关闭，已移除 -f"
-            continue
-            ;;
+          N) continue ;;
+          f) warn "原命令包含 -f（后台运行）；本工具会在前台运行以便按 Ctrl+C 关闭，已移除 -f"; continue ;;
           B|b|c|D|E|e|F|I|i|J|L|l|m|O|o|p|Q|R|S|W|w)
-            if [[ -n "${cleaned}" ]]; then
-              parsed_args+=("-${cleaned}")
-              cleaned=""
-            fi
-            if (( j + 1 < rlen )); then
-              inline_val="$(expand_tilde_arg "${rest:j+1}")"
-              if [[ "${ch}" == "L" ]]; then
-                if (( interactive && asked_L == 0 )); then
-                  warn "原命令已自带转发规则：-L ${inline_val}"
-                  if ask_yesno "忽略原 -L，改由本工具管理端口转发？" y; then
-                    keep_existing_L=0
-                  else
-                    keep_existing_L=1
-                  fi
-                  asked_L=1
-                fi
-                if (( keep_existing_L )); then
-                  parsed_args+=("-L" "${inline_val}")
-                fi
-              else
-                if [[ "${ch}" == "o" ]]; then
-                  check_ssh_opt_value "${inline_val}"
-                fi
-                parsed_args+=("-${ch}" "${inline_val}")
-              fi
-            else
-              expect_arg="${ch}"
-            fi
-            break
-            ;;
-          *)
-            cleaned+="${ch}"
-            ;;
+            [[ -n "${cleaned}" ]] && { _PARSED_ARGS+=("-${cleaned}"); cleaned=""; }
+            (( j + 1 < rlen )) && _push_ssh_opt_arg "${ch}" "${rest:j+1}" "${interactive}" || expect_arg="${ch}"
+            break ;;
+          *) cleaned+="${ch}" ;;
         esac
       done
-      if [[ -n "${cleaned}" ]]; then
-        parsed_args+=("-${cleaned}")
-      fi
-      idx=$((idx + 1))
-      continue
+      [[ -n "${cleaned}" ]] && _PARSED_ARGS+=("-${cleaned}")
+      idx=$((idx + 1)); continue
     fi
-
-    # 位置参数：第一个是登录目标（user@host / alias），后续属于远程命令
-    if [[ -z "${dest}" ]]; then
-      dest="${tok}"
-      parsed_args+=("${tok}")
-    else
-      dropped_cmds+=("${tok}")
-    fi
+    if [[ -z "${dest}" ]]; then dest="${tok}"; _PARSED_ARGS+=("${tok}")
+    else dropped_cmds+=("${tok}"); fi
     idx=$((idx + 1))
   done
 
-  if [[ -n "${expect_arg}" ]]; then
-    die_action "选项 -${expect_arg} 缺少参数值"
-    return 1
-  fi
-  if [[ -z "${dest}" ]]; then
-    die_action "未识别到服务器地址（例如 root@1.2.3.4 或 SSH 配置别名）"
-    return 1
-  fi
-  if (( ${#dropped_cmds[@]} > 0 )); then
-    warn "原命令末尾附带远端指令（${dropped_cmds[*]}），与 -N 仅转发端口冲突，已自动剔除"
-  fi
+  [[ -z "${expect_arg}" ]] || { die_action "选项 -${expect_arg} 缺少参数值"; return 1; }
+  [[ -n "${dest}" ]]       || { die_action "未识别到服务器地址（例如 root@1.2.3.4 或 SSH 配置别名）"; return 1; }
+  (( ${#dropped_cmds[@]} > 0 )) && warn "原命令末尾附带远端指令（${dropped_cmds[*]}），与 -N 仅转发端口冲突，已自动剔除"
 
-  HAS_EXIT_ON_FAIL="${_TMP_HAS_EXIT}"
-  HAS_ALIVE_INTERVAL="${_TMP_HAS_INT}"
-  HAS_ALIVE_COUNT="${_TMP_HAS_CNT}"
-  SSH_DEST="${dest}"
-  SSH_BASE_ARGS=("${parsed_args[@]}")
-  return 0
+  HAS_EXIT_ON_FAIL="${_TMP_HAS_EXIT}"; HAS_ALIVE_INTERVAL="${_TMP_HAS_INT}"; HAS_ALIVE_COUNT="${_TMP_HAS_CNT}"
+  SSH_DEST="${dest}"; SSH_BASE_ARGS=("${_PARSED_ARGS[@]}")
 }
 
 build_tunnel_cmd() {
   local fwd
   TUNNEL_CMD=("${SSH_BIN}" -N -L "${LOCAL_PORT}:${REMOTE_HOST}:${REMOTE_PORT}")
   if (( ${#EXTRA_FORWARDS[@]} > 0 )); then
-    for fwd in "${EXTRA_FORWARDS[@]}"; do
-      TUNNEL_CMD+=(-L "${fwd}")
-    done
+    for fwd in "${EXTRA_FORWARDS[@]}"; do TUNNEL_CMD+=(-L "${fwd}"); done
   fi
-  if (( HAS_EXIT_ON_FAIL == 0 )); then
-    TUNNEL_CMD+=(-o "ExitOnForwardFailure=yes")
-  fi
-  if (( HAS_ALIVE_INTERVAL == 0 )); then
-    TUNNEL_CMD+=(-o "ServerAliveInterval=30")
-  fi
-  if (( HAS_ALIVE_COUNT == 0 )); then
-    TUNNEL_CMD+=(-o "ServerAliveCountMax=3")
-  fi
-  if (( ${#SSH_BASE_ARGS[@]} > 0 )); then
-    TUNNEL_CMD+=("${SSH_BASE_ARGS[@]}")
-  fi
+  (( HAS_EXIT_ON_FAIL == 0 ))   && TUNNEL_CMD+=(-o "ExitOnForwardFailure=yes")
+  (( HAS_ALIVE_INTERVAL == 0 )) && TUNNEL_CMD+=(-o "ServerAliveInterval=30")
+  (( HAS_ALIVE_COUNT == 0 ))    && TUNNEL_CMD+=(-o "ServerAliveCountMax=3")
+  (( ${#SSH_BASE_ARGS[@]} > 0 )) && TUNNEL_CMD+=("${SSH_BASE_ARGS[@]}")
+  return 0
 }
 
 format_cmd_preview() {
   local out="" a esc
   for a in "$@"; do
-    if [[ "${a}" =~ [[:space:]\"\'\\] ]]; then
-      esc="${a//\"/\\\"}"
-      out+="\"${esc}\" "
-    else
-      out+="${a} "
-    fi
+    if [[ "${a}" =~ [[:space:]\"\'\\] ]]; then esc="${a//\"/\\\"}"; out+="\"${esc}\" "
+    else out+="${a} "; fi
   done
   printf '%s' "${out% }"
 }
 
 # ============ 本地端口占用检测 ============
+_port_match() {
+  local kind="$1" p="$2" snap="$3"
+  case "${kind}" in
+    ss)      grep -qE ":${p}([[:space:]]|$)" <<< "${snap}" ;;
+    netstat) grep -qiE "[:.]${p}[[:space:]].*LISTEN" <<< "${snap}" ;;
+  esac
+}
+
 local_port_in_use() {
   local port="$1" out
   if command -v ss >/dev/null 2>&1; then
     out="$(ss -tln 2>/dev/null || true)"
-    if [[ -n "${out}" ]]; then
-      grep -qE ":${port}([[:space:]]|$)" <<< "${out}" && return 0
-      return 1
-    fi
+    [[ -n "${out}" ]] && { _port_match ss "${port}" "${out}"; return $?; }
   fi
   if command -v lsof >/dev/null 2>&1; then
     lsof -nP -iTCP:"${port}" -sTCP:LISTEN >/dev/null 2>&1 && return 0
   fi
   if command -v netstat >/dev/null 2>&1; then
     out="$(netstat -an 2>/dev/null || true)"
-    grep -qiE "[:.]${port}[[:space:]].*LISTEN" <<< "${out}" && return 0
+    _port_match netstat "${port}" "${out}" && return 0
     return 1
   fi
-  # 最后兜底：Bash 内置 TCP 探测
-  if ( exec 3<>"/dev/tcp/127.0.0.1/${port}" ) 2>/dev/null; then
-    return 0
-  fi
-  return 1
+  ( exec 3<>"/dev/tcp/127.0.0.1/${port}" ) 2>/dev/null
 }
 
 find_next_free_port() {
-  local p="$((10#$1))" tries=0 snap="" kind="" fb
+  local p="$((10#$1))" tries=0 snap="" kind="" fb used
   if command -v ss >/dev/null 2>&1; then
-    snap="$(ss -tln 2>/dev/null || true)"
-    [[ -n "${snap}" ]] && kind="ss"
+    snap="$(ss -tln 2>/dev/null || true)"; [[ -n "${snap}" ]] && kind="ss"
   elif command -v netstat >/dev/null 2>&1; then
-    snap="$(netstat -an 2>/dev/null || true)"
-    [[ -n "${snap}" ]] && kind="netstat"
+    snap="$(netstat -an 2>/dev/null || true)"; [[ -n "${snap}" ]] && kind="netstat"
   fi
   while (( tries < 50 )); do
     (( p > 65535 )) && p=10000
-    if [[ "${kind}" == "ss" ]]; then
-      if ! grep -qE ":${p}([[:space:]]|$)" <<< "${snap}"; then
-        printf '%s' "${p}"
-        return 0
-      fi
-    elif [[ "${kind}" == "netstat" ]]; then
-      if ! grep -qiE "[:.]${p}[[:space:]].*LISTEN" <<< "${snap}"; then
-        printf '%s' "${p}"
-        return 0
-      fi
-    else
-      if ! local_port_in_use "${p}"; then
-        printf '%s' "${p}"
-        return 0
-      fi
-    fi
-    p=$((p + 1))
-    tries=$((tries + 1))
+    if [[ -n "${kind}" ]]; then _port_match "${kind}" "${p}" "${snap}" && used=1 || used=0
+    else local_port_in_use "${p}" && used=1 || used=0; fi
+    (( used == 0 )) && { printf '%s' "${p}"; return 0; }
+    p=$((p + 1)); tries=$((tries + 1))
   done
-  fb="$((10#$1 + 1))"
-  (( fb > 65535 )) && fb=10000
+  fb="$((10#$1 + 1))"; (( fb > 65535 )) && fb=10000
   printf '%s' "${fb}"
 }
 
@@ -674,144 +487,78 @@ configure_ssh_cmd() {
 }
 
 port_menu() {
-  local reply p lp rp rh
+  local p lp rp rh
   while :; do
-    scr_clear
-    ui_rule
-    printf '%s 设置转发端口%s\n' "${C_B}" "${C_0}"
-    ui_sep
-    ui_kv "主转发" "本地 ${LOCAL_PORT} -> ${REMOTE_HOST}:${REMOTE_PORT}"
-    if (( ${#EXTRA_FORWARDS[@]} > 0 )); then
-      ui_kv "额外转发" "${EXTRA_FORWARDS[*]}"
-    else
-      ui_kv "额外转发" "无"
-    fi
+    scr_clear; ui_rule
+    printf '%s 设置转发端口%s\n' "${C_B}" "${C_0}"; ui_sep
+    ui_kv "主转发"   "本地 ${LOCAL_PORT} -> ${REMOTE_HOST}:${REMOTE_PORT}"
+    ui_kv "额外转发" "${EXTRA_FORWARDS[*]:-无}"
     ui_sep
     ui_item 1 "修改本地端口（当前 ${LOCAL_PORT}；避免与本机端口冲突）"
     ui_item 2 "修改远端端口（当前 ${REMOTE_PORT}；ComfyUI 默认 8188）"
     ui_item 3 "修改远端主机（当前 ${REMOTE_HOST}；一般保持 127.0.0.1）"
     ui_item 4 "追加一条额外端口转发"
     ui_item 5 "清空额外转发并恢复默认 8188 -> 127.0.0.1:8188"
-    ui_quit
-    ui_sep
+    ui_quit; ui_sep
     ask_menu "选择" 5
-    reply="${UI_REPLY}"
-    case "${reply}" in
+    case "${UI_REPLY}" in
       0) return 0 ;;
-      1)
-        p="$(ask_input_def "本地监听端口" v_port "${LOCAL_PORT}")" || return 1
-        LOCAL_PORT="$((10#${p}))"
-        log "本地端口已设为 ${LOCAL_PORT}"
-        scr_pause
-        ;;
-      2)
-        p="$(ask_input_def "远端目标端口" v_port "${REMOTE_PORT}")" || return 1
-        REMOTE_PORT="$((10#${p}))"
-        log "远端端口已设为 ${REMOTE_PORT}"
-        scr_pause
-        ;;
-      3)
-        rh="$(ask_input_def "远端目标主机" v_host "${REMOTE_HOST}")" || return 1
-        REMOTE_HOST="${rh}"
-        log "远端主机已设为 ${REMOTE_HOST}"
-        scr_pause
-        ;;
+      1) p="$(ask_input_def "本地监听端口" v_port "${LOCAL_PORT}")" || return 1; LOCAL_PORT="$((10#${p}))"; log "本地端口已设为 ${LOCAL_PORT}"; scr_pause ;;
+      2) p="$(ask_input_def "远端目标端口" v_port "${REMOTE_PORT}")" || return 1; REMOTE_PORT="$((10#${p}))"; log "远端端口已设为 ${REMOTE_PORT}"; scr_pause ;;
+      3) rh="$(ask_input_def "远端目标主机" v_host "${REMOTE_HOST}")" || return 1; REMOTE_HOST="${rh}"; log "远端主机已设为 ${REMOTE_HOST}"; scr_pause ;;
       4)
         lp="$(ask_input "额外本地端口" v_port)" || return 1
         rh="$(ask_input_def "远端目标主机" v_host "127.0.0.1")" || return 1
         rp="$(ask_input "额外远端端口" v_port)" || return 1
         EXTRA_FORWARDS+=("$((10#${lp})):${rh}:$((10#${rp}))")
-        log "已追加转发：$((10#${lp})):${rh}:$((10#${rp}))"
-        scr_pause
-        ;;
-      5)
-        LOCAL_PORT="8188"
-        REMOTE_HOST="127.0.0.1"
-        REMOTE_PORT="8188"
-        EXTRA_FORWARDS=()
-        log "已恢复默认 8188 -> 127.0.0.1:8188"
-        scr_pause
-        ;;
+        log "已追加转发：$((10#${lp})):${rh}:$((10#${rp}))"; scr_pause ;;
+      5) LOCAL_PORT="8188"; REMOTE_HOST="127.0.0.1"; REMOTE_PORT="8188"; EXTRA_FORWARDS=(); log "已恢复默认 8188 -> 127.0.0.1:8188"; scr_pause ;;
     esac
   done
 }
 
 preflight_check() {
-  local g_out
-  if [[ -z "${SSH_BIN}" ]]; then
-    die_action "未检测到 ssh 客户端，请先安装 OpenSSH"
-    return 1
-  fi
-  printf 'SSH 客户端：%s\n' "${SSH_BIN}"
-  printf 'SSH 版本：%s\n' "$("${SSH_BIN}" -V 2>&1 || true)"
-  if local_port_in_use "${LOCAL_PORT}"; then
-    warn "本地端口 ${LOCAL_PORT} 已被占用（可能是已有隧道或其他程序）"
-  else
-    log "本地端口 ${LOCAL_PORT} 空闲可用"
-  fi
-  if [[ -z "${SSH_DEST}" ]]; then
-    warn "尚未设置 SSH 登录命令（可去菜单 2 输入）"
-    return 0
-  fi
+  local g_out g_rc=0
+  [[ -n "${SSH_BIN}" ]] || { die_action "未检测到 ssh 客户端，请先安装 OpenSSH"; return 1; }
+  printf 'SSH 客户端：%s\nSSH 版本：%s\n' "${SSH_BIN}" "$("${SSH_BIN}" -V 2>&1 || true)"
+  local_port_in_use "${LOCAL_PORT}" && warn "本地端口 ${LOCAL_PORT} 已被占用（可能是已有隧道或其他程序）" || log "本地端口 ${LOCAL_PORT} 空闲可用"
+  [[ -n "${SSH_DEST}" ]] || { warn "尚未设置 SSH 登录命令（可去菜单 2 输入）"; return 0; }
   build_tunnel_cmd
-  printf '\n即将使用的隧道命令：\n  %s\n' "$(format_cmd_preview "${TUNNEL_CMD[@]}")"
-  printf '\n[ssh -G 配置解析结果（不发起网络连接）]\n'
+  printf '\n即将使用的隧道命令：\n  %s\n\n[ssh -G 配置解析结果（不发起网络连接）]\n' "$(format_cmd_preview "${TUNNEL_CMD[@]}")"
   if (( ${#SSH_BASE_ARGS[@]} > 0 )); then
-    local g_rc=0
     g_out="$("${SSH_BIN}" -G "${SSH_BASE_ARGS[@]}" 2>&1)" || g_rc=$?
-    if (( g_rc != 0 )); then
-      warn "ssh -G 配置解析失败（exit ${g_rc}）："
-      printf '%s\n' "${g_out}" >&2
-    else
-      awk '/^(hostname|port|user|identityfile) / {print "  " $0}' <<< "${g_out}"
-    fi
+    (( g_rc != 0 )) && { warn "ssh -G 配置解析失败（exit ${g_rc}）："; printf '%s\n' "${g_out}" >&2; } \
+      || awk '/^(hostname|port|user|identityfile) / {print "  " $0}' <<< "${g_out}"
   fi
   return 0
 }
 
 start_tunnel() {
   local alt rc=0 fwd fwd_lp
-  if [[ -z "${SSH_BIN}" ]]; then
-    die_action "未检测到 ssh 客户端，请先安装 OpenSSH"
-    return 1
-  fi
-  if [[ -z "${SSH_DEST}" ]]; then
-    configure_ssh_cmd || return 1
-  fi
+  [[ -n "${SSH_BIN}" ]] || { die_action "未检测到 ssh 客户端，请先安装 OpenSSH"; return 1; }
+  [[ -n "${SSH_DEST}" ]] || configure_ssh_cmd || return 1
 
   if local_port_in_use "${LOCAL_PORT}"; then
     alt="$(find_next_free_port "$((10#${LOCAL_PORT} + 1))")"
     warn "检测到本机端口 ${LOCAL_PORT} 已被占用！"
-    if ask_yesno "改用空闲的本地端口 ${alt} 转发到远端 ${REMOTE_HOST}:${REMOTE_PORT}？" y; then
-      LOCAL_PORT="${alt}"
-    else
-      warn "继续尝试使用 ${LOCAL_PORT}（若确实冲突，ExitOnForwardFailure 会立即报错退出）"
-    fi
+    ask_yesno "改用空闲的本地端口 ${alt} 转发到远端 ${REMOTE_HOST}:${REMOTE_PORT}？" y && LOCAL_PORT="${alt}" \
+      || warn "继续尝试使用 ${LOCAL_PORT}（若确实冲突，ExitOnForwardFailure 会立即报错退出）"
   fi
   if (( ${#EXTRA_FORWARDS[@]} > 0 )); then
     for fwd in "${EXTRA_FORWARDS[@]}"; do
       fwd_lp="${fwd%%:*}"
-      if local_port_in_use "${fwd_lp}"; then
-        warn "额外转发的本地端口 ${fwd_lp} 已被占用（若冲突连接会因 ExitOnForwardFailure 退出）"
-      fi
+      local_port_in_use "${fwd_lp}" && warn "额外转发的本地端口 ${fwd_lp} 已被占用（若冲突连接会因 ExitOnForwardFailure 退出）"
     done
   fi
 
   build_tunnel_cmd
   printf '\n'
   ui_sep
-  printf '  登录目标：%s\n' "${SSH_DEST}"
-  printf '  隧道映射：http://127.0.0.1:%s  --->  远端 %s:%s\n' "${LOCAL_PORT}" "${REMOTE_HOST}" "${REMOTE_PORT}"
-  if (( ${#EXTRA_FORWARDS[@]} > 0 )); then
-    printf '  额外映射：%s\n' "${EXTRA_FORWARDS[*]}"
-  fi
+  printf '  登录目标：%s\n  隧道映射：http://127.0.0.1:%s  --->  远端 %s:%s\n' "${SSH_DEST}" "${LOCAL_PORT}" "${REMOTE_HOST}" "${REMOTE_PORT}"
+  (( ${#EXTRA_FORWARDS[@]} > 0 )) && printf '  额外映射：%s\n' "${EXTRA_FORWARDS[*]}"
   printf '  执行命令：%s\n' "$(format_cmd_preview "${TUNNEL_CMD[@]}")"
   ui_sep
-
-  if ! ask_yesno "立即启动隧道？" y; then
-    log "已取消启动"
-    return 0
-  fi
+  ask_yesno "立即启动隧道？" y || { log "已取消启动"; return 0; }
 
   printf '\n%s隧道正在建立…%s 如需确认指纹请输入 yes，如需密码/私钥口令请按提示输入。\n' "${C_G}" "${C_0}"
   printf '%s连接成功后保持本窗口开启，在浏览器打开：http://127.0.0.1:%s%s\n' "${C_B}" "${LOCAL_PORT}" "${C_0}"
@@ -823,35 +570,29 @@ start_tunnel() {
   trap 'ui_abort' INT
 
   printf '\n'
-  if (( TUNNEL_INTERRUPTED )) || (( rc == 130 )); then
-    log "已关闭隧道，返回菜单"
-    return 0
-  fi
-  if (( rc != 0 )); then
-    die_action "隧道连接退出（exit ${rc}）。若提示 Permission denied 请到菜单 2 核对用户名/端口/私钥；若提示端口占用请到菜单 3 更换本地端口。"
-    return 1
-  fi
+  if (( TUNNEL_INTERRUPTED )) || (( rc == 130 )); then log "已关闭隧道，返回菜单"; return 0; fi
+  (( rc == 0 )) || { die_action "隧道连接退出（exit ${rc}）。若提示 Permission denied 请到菜单 2 核对用户名/端口/私钥；若提示端口占用请到菜单 3 更换本地端口。"; return 1; }
   log "隧道已正常结束"
-  return 0
 }
 
 help_page() {
-  scr_clear
-  ui_rule
-  printf '%s 使用说明与常见问题%s\n' "${C_B}" "${C_0}"
-  ui_sep
-  printf '1. 什么是 SSH 隧道？\n'
-  printf '   把服务器本机（127.0.0.1:%s）的网页服务，通过加密 SSH 通道映射到你电脑本机的 %s 端口。\n' "${REMOTE_PORT}" "${LOCAL_PORT}"
-  printf '   在服务器上 ComfyUI 只监听回环时，用隧道访问最安全，也能在 ComfyUI-Manager 界面装插件。\n\n'
-  printf '2. 该输入什么命令？\n'
-  printf '   把你平时能连上服务器的 ssh 命令完整贴进菜单 2 即可，例如：\n'
-  printf '     ssh -p 23456 -i ~/.ssh/id_ed25519 ubuntu@1.2.3.4\n'
-  printf '   本工具会自动加上 -N（只转发不进远程命令行）、-L、断线保活与失败即退出参数。\n\n'
-  printf '3. Windows 用户提示：\n'
-  printf '   PowerShell 不支持 bash <(...) 语法，请在 Git Bash 或 WSL 中运行本脚本。\n'
-  printf '   若遇到密码输入无响应，建议使用 Git Bash 自带的 /usr/bin/ssh。\n'
-  ui_sep
-  page_wait "按回车返回主菜单…"
+  scr_clear; ui_rule
+  printf '%s 使用说明与常见问题%s\n' "${C_B}" "${C_0}"; ui_sep
+  cat <<EOF
+1. 什么是 SSH 隧道？
+   把服务器本机（127.0.0.1:${REMOTE_PORT}）的网页服务，通过加密 SSH 通道映射到你电脑本机的 ${LOCAL_PORT} 端口。
+   在服务器上 ComfyUI 只监听回环时，用隧道访问最安全，也能在 ComfyUI-Manager 界面装插件。
+
+2. 该输入什么命令？
+   把你平时能连上服务器的 ssh 命令完整贴进菜单 2 即可，例如：
+     ssh -p 23456 -i ~/.ssh/id_ed25519 ubuntu@1.2.3.4
+   本工具会自动加上 -N（只转发不进远程命令行）、-L、断线保活与失败即退出参数。
+
+3. Windows 用户提示：
+   PowerShell 不支持 bash <(...) 语法，请在 Git Bash 或 WSL 中运行本脚本。
+   若遇到密码输入无响应，建议使用 Git Bash 自带的 /usr/bin/ssh。
+EOF
+  ui_sep; page_wait "按回车返回主菜单…"
 }
 
 # ============ 主菜单 ============

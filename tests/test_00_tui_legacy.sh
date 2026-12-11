@@ -10,9 +10,7 @@ load_script_functions "${REPO_ROOT}/00-tui.sh"
 
 # 1. 缺 UFW（无 ufw 命令）场景：ufw_precheck 必须要求显式确认外部防火墙
 # 把 PATH 缩窄到仅含 MOCK_BIN 与标准系统工具（排除真实 /usr/sbin/ufw 如存在）
-make_mock_bin awk "$(command -v awk >/dev/null && printf 'exec "%s" "$@"' "$(command -v awk)")"
-make_mock_bin sed "$(command -v sed >/dev/null && printf 'exec "%s" "$@"' "$(command -v sed)")"
-make_mock_bin grep "$(command -v grep >/dev/null && printf 'exec "%s" "$@"' "$(command -v grep)")"
+make_narrow_bin "${MOCK_BIN}" awk sed grep
 
 ORIG_INNER_PATH="${PATH}"
 export PATH="${MOCK_BIN}"
@@ -56,12 +54,7 @@ assert_eq "${HARDEN_ALLOWUSERS}" "alice bob@1.2.3.4" "HARDEN_ALLOWUSERS 完整�
 
 # 3. 确认 00-tui.sh 的 Swap 段子 shell 隔离不泄漏 errexit 到外层
 # （此处只检查 run_swap_menu 函数定义存在且包含子 shell）
-if grep -q '^run_swap_menu()' "${REPO_ROOT}/00-tui.sh"; then
-  TEST_PASS=$((TEST_PASS + 1))
-else
-  TEST_FAIL=$((TEST_FAIL + 1))
-  printf 'FAIL: 00-tui.sh 应包含 run_swap_menu\n' >&2
-fi
+assert_rc 0 grep -q '^run_swap_menu()' "${REPO_ROOT}/00-tui.sh"
 
 # 4. fw_has_rule 校验动作与方向（拒绝 DENY / REJECT / ALLOW OUT / (v6)，放行 ALLOW / LIMIT）
 make_mock_bin ufw '

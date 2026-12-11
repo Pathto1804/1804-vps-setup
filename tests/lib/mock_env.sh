@@ -69,6 +69,89 @@ assert_rc() {
   fi
 }
 
+assert_contains() {
+  local haystack="$1" needle="$2" msg="$3"
+  if [[ "${haystack}" == *"${needle}"* ]]; then
+    TEST_PASS=$((TEST_PASS + 1))
+  else
+    TEST_FAIL=$((TEST_FAIL + 1))
+    printf 'FAIL: %s (缺少 [%s])\n' "${msg}" "${needle}" >&2
+  fi
+}
+
+assert_not_contains() {
+  local haystack="$1" needle="$2" msg="$3"
+  if [[ "${haystack}" != *"${needle}"* ]]; then
+    TEST_PASS=$((TEST_PASS + 1))
+  else
+    TEST_FAIL=$((TEST_FAIL + 1))
+    printf 'FAIL: %s (不应包含 [%s])\n' "${msg}" "${needle}" >&2
+  fi
+}
+
+assert_contains_all() {
+  local haystack="$1" label="$2" needle; shift 2
+  for needle in "$@"; do
+    assert_contains "${haystack}" "${needle}" "${label} 缺少 ${needle}"
+  done
+}
+
+assert_true() {
+  local msg="$1"; shift
+  if "$@"; then
+    TEST_PASS=$((TEST_PASS + 1))
+  else
+    TEST_FAIL=$((TEST_FAIL + 1))
+    printf 'FAIL: %s\n' "${msg}" >&2
+  fi
+}
+
+assert_backup_has() {
+  local root="$1" name="$2" pat="${3:-}" msg="$4" f
+  f="$(find "${root}" -type f -name "${name}" | head -n 1 || true)"
+  if [[ -n "${f}" ]] && { [[ -z "${pat}" ]] || grep -qxF "${pat}" "${f}"; }; then
+    TEST_PASS=$((TEST_PASS + 1))
+  else
+    TEST_FAIL=$((TEST_FAIL + 1))
+    printf 'FAIL: %s\n' "${msg}" >&2
+  fi
+}
+
+# shellcheck disable=SC2034
+CAP_OUT=""
+# shellcheck disable=SC2034
+CAP_RC=0
+# shellcheck disable=SC2034
+run_cap() { CAP_RC=0; "$@" >"${TEST_TMP}/.cap_out" 2>&1 || CAP_RC=$?; CAP_OUT="$(<"${TEST_TMP}/.cap_out")"; }
+
+install_net_spy() {
+  local cmd
+  NET_LOG="${TEST_TMP}/net_calls.log"
+  : > "${NET_LOG}"
+  export NET_LOG
+  for cmd in curl wget ping ping6 dig nslookup nc; do
+    make_mock_bin "${cmd}" "echo \"${cmd} \$*\" >> \"\${NET_LOG}\"; exit 1"
+  done
+}
+
+assert_no_net_calls() {
+  if [[ ! -s "${NET_LOG}" ]]; then
+    TEST_PASS=$((TEST_PASS + 1))
+  else
+    TEST_FAIL=$((TEST_FAIL + 1))
+    printf 'FAIL: %s，实际调用：\n%s\n' "${1:-不应触发网络命令}" "$(cat "${NET_LOG}")" >&2
+  fi
+}
+
+make_narrow_bin() {
+  local dir="$1" t tp; shift
+  mkdir -p "${dir}"
+  for t in "$@"; do
+    tp="$(command -v "${t}" 2>/dev/null || true)"
+    [[ -n "${tp}" ]] && { printf '#!/bin/sh\nexec "%s" "$@"\n' "${tp}" > "${dir}/${t}"; chmod +x "${dir}/${t}"; }
+  done
+}
+
 finish_test_file() {
   local name="$1"
   teardown_test_env

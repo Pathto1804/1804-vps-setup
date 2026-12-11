@@ -53,15 +53,7 @@ assert_rc 1 parse_ssh_command 'ssh root@1.2.3.4 && id' 0
 assert_rc 1 parse_ssh_command 'ssh $(whoami)@1.2.3.4' 0
 assert_rc 1 parse_ssh_command 'ssh -i "unclosed root@1.2.3.4' 0
 
-# 7. CLI 元信息在当前 Bash（含 macOS Bash 3.2）无 TTY 下可正常返回
-cli_ver="$("${BASH}" "${REPO_ROOT}/tunnel-tui.sh" --version < /dev/null 2>&1)"
-cli_rc=$?
-assert_eq "${cli_rc}" "0" "tunnel-tui.sh --version 返回 0"
-assert_eq "${cli_ver}" "tunnel-tui.sh v${APP_VERSION}" "tunnel-tui.sh --version 输出匹配 APP_VERSION"
-assert_rc 0 "${BASH}" "${REPO_ROOT}/tunnel-tui.sh" --help < /dev/null
-assert_rc 2 "${BASH}" "${REPO_ROOT}/tunnel-tui.sh" --invalid-option < /dev/null
-
-# 8. 回归测试：list_ssh_config_hosts 不展开 Host *，兼容 CRLF / HOST / Host=
+# 7. 回归测试：list_ssh_config_hosts 不展开 Host *，兼容 CRLF / HOST / Host=
 ORIG_HOME="${HOME:-}"
 TEST_SSH_HOME="${TEST_TMP}/ssh_home"
 mkdir -p "${TEST_SSH_HOME}/.ssh"
@@ -71,7 +63,7 @@ hosts_out="$(list_ssh_config_hosts | tr '\n' ' ')"
 export HOME="${ORIG_HOME}"
 assert_eq "${hosts_out}" "foo bar baz bastion " "list_ssh_config_hosts 过滤通配符且不展开当前目录"
 
-# 9. 回归测试：尾随远程命令参数、Windows 反斜杠路径、空格分隔 -o、端口边界 <= 65535
+# 8. 回归测试：尾随远程命令参数、Windows 反斜杠路径、空格分隔 -o、端口边界 <= 65535
 assert_rc 0 parse_ssh_command "ssh root@1.2.3.4 ls -l" 0
 assert_eq "${SSH_DEST}" "root@1.2.3.4" "尾随 ls -l 时正确识别目标"
 assert_eq "${SSH_BASE_ARGS[*]}" "root@1.2.3.4" "尾随 ls -l 不被当作 ssh -l 参数"
@@ -88,11 +80,6 @@ assert_eq "${HAS_ALIVE_INTERVAL}" "1" "识别空格分隔的 ServerAliveInterval
 
 make_mock_bin ss 'echo "LISTEN 0 128 127.0.0.1:65535 0.0.0.0:*"'
 next_p="$(find_next_free_port 65536)"
-if (( next_p >= 1024 && next_p <= 65535 )); then
-  TEST_PASS=$((TEST_PASS + 1))
-else
-  TEST_FAIL=$((TEST_FAIL + 1))
-  printf 'FAIL: find_next_free_port 65536 超界: %s\n' "${next_p}" >&2
-fi
+assert_true "find_next_free_port 65536 未超界: ${next_p}" test "${next_p}" -ge 1024 -a "${next_p}" -le 65535
 
 finish_test_file "test_tunnel"

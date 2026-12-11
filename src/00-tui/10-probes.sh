@@ -1,12 +1,3 @@
-# ============ 环境前置检查 ============
-require_root()   { [[ "${EUID}" -eq 0 ]] || die "需要 root 运行，请用：sudo bash ${SCRIPT_NAME}"; }
-require_tty()    { [[ -t 0 ]] || die "需要交互终端运行，不支持无人值守（防锁死设计）"; }
-require_distro() {
-  local id
-  id="$(. /etc/os-release 2>/dev/null && printf '%s' "${ID:-}")"
-  [[ "${id}" == "debian" || "${id}" == "ubuntu" ]] || die "仅支持 Debian/Ubuntu，当前发行版：${id:-未知}"
-}
-
 # ============ 公共校验器：合法返回 0，非法打印原因返回 1 ============
 v_ssh_port() {
   local p="$1"
@@ -40,53 +31,37 @@ v_ipv4() {
   done
   return 0
 }
-v_ipv6() {
-  local ip="$1" left right rest g count=0 has_v4=0
-  local -a lparts=() rparts=() all_parts=()
-  [[ -n "${ip}" && "${ip}" == *:* ]] || return 1
-  [[ "${ip}" =~ ^[0-9A-Fa-f:.]+$ ]] || return 1
-  [[ "${ip}" != *:::* ]] || return 1
-  if [[ "${ip}" == :* && "${ip}" != ::* ]]; then return 1; fi
-  if [[ "${ip}" == *: && "${ip}" != *:: ]]; then return 1; fi
-
-  if [[ "${ip}" == *::* ]]; then
-    left="${ip%%::*}"
-    rest="${ip#*::}"
-    [[ "${rest}" != *::* ]] || return 1
-    right="${rest}"
-    [[ "${left}" != *.* ]] || return 1
-    if [[ -n "${left}" ]]; then
-      IFS=: read -r -a lparts <<< "${left}"
-    fi
-    if [[ -n "${right}" ]]; then
-      IFS=: read -r -a rparts <<< "${right}"
-    fi
-    if (( ${#rparts[@]} > 0 )) && [[ "${rparts[$(( ${#rparts[@]} - 1 ))]}" == *.* ]]; then
-      v_ipv4 "${rparts[$(( ${#rparts[@]} - 1 ))]}" || return 1
-      unset 'rparts[$(( ${#rparts[@]} - 1 ))]'
-      has_v4=1
-    fi
-    all_parts=("${lparts[@]}" "${rparts[@]}")
-    for g in "${all_parts[@]}"; do
-      [[ "${g}" =~ ^[0-9A-Fa-f]{1,4}$ ]] || return 1
-    done
-    count=$(( ${#all_parts[@]} + (has_v4 ? 2 : 0) ))
-    (( count <= 7 )) || return 1
-    return 0
-  fi
-
-  IFS=: read -r -a all_parts <<< "${ip}"
-  if (( ${#all_parts[@]} > 0 )) && [[ "${all_parts[$(( ${#all_parts[@]} - 1 ))]}" == *.* ]]; then
-    v_ipv4 "${all_parts[$(( ${#all_parts[@]} - 1 ))]}" || return 1
-    unset 'all_parts[$(( ${#all_parts[@]} - 1 ))]'
+_ipv6_groups_ok() {
+  local has_v4=0 g
+  local -a parts=("$@")
+  if (( ${#parts[@]} > 0 )) && [[ "${parts[-1]}" == *.* ]]; then
+    v_ipv4 "${parts[-1]}" || return 1
+    unset 'parts[-1]'
     has_v4=1
   fi
-  for g in "${all_parts[@]}"; do
+  for g in "${parts[@]}"; do
     [[ "${g}" =~ ^[0-9A-Fa-f]{1,4}$ ]] || return 1
   done
-  count=$(( ${#all_parts[@]} + (has_v4 ? 2 : 0) ))
-  (( count == 8 )) || return 1
-  return 0
+  _IPV6_CNT=$(( ${#parts[@]} + (has_v4 ? 2 : 0) ))
+}
+v_ipv6() {
+  local ip="$1" left right _IPV6_CNT=0
+  local -a lparts=() rparts=() all_parts=()
+  [[ -n "${ip}" && "${ip}" == *:* && "${ip}" =~ ^[0-9A-Fa-f:.]+$ && "${ip}" != *:::* ]] || return 1
+  [[ "${ip}" == :* && "${ip}" != ::* ]] && return 1
+  [[ "${ip}" == *: && "${ip}" != *:: ]] && return 1
+  if [[ "${ip}" == *::* ]]; then
+    left="${ip%%::*}"; right="${ip#*::}"
+    [[ "${right}" != *::* && "${left}" != *.* ]] || return 1
+    [[ -n "${left}" ]]  && IFS=: read -r -a lparts <<< "${left}"
+    [[ -n "${right}" ]] && IFS=: read -r -a rparts <<< "${right}"
+    _ipv6_groups_ok "${lparts[@]}" "${rparts[@]}" || return 1
+    (( _IPV6_CNT <= 7 ))
+  else
+    IFS=: read -r -a all_parts <<< "${ip}"
+    _ipv6_groups_ok "${all_parts[@]}" || return 1
+    (( _IPV6_CNT == 8 ))
+  fi
 }
 v_ip() {
   local ip="$1"
@@ -209,85 +184,42 @@ ss_listen_ports() {   # 监听端口的本地地址列（如 0.0.0.0:2222）
 }
 
 # ============ 状态探测：ufw ============
-fw_status_numbered() {   # `ufw status numbered` 原始输出（含 Status 与带编号的规则；注意它不含 Default 行）
-  # 不写成 `ufw status | grep -q`：grep 匹配即退出会让 ufw 收 SIGPIPE（141），
-  # 在 set -o pipefail 下把「有规则」误判成「无规则」
-  local out
-  out="$(LC_ALL=C ufw status numbered 2>/dev/null)" || true
-  printf '%s' "${out}"
-}
-fw_status_verbose() {   # `ufw status verbose` 原始输出（含 Default/Logging 行与规则表）
-  local out
-  out="$(LC_ALL=C ufw status verbose 2>/dev/null)" || true
-  printf '%s' "${out}"
-}
-fw_added() {   # `ufw show added` 原始输出（规则行形如 "ufw allow 22/tcp"）
-  # 唯一在 ufw 未启用时也列规则的来源：未启用时 `ufw status` 只回 "Status: inactive"、
-  # 一条规则都不列，但规则实际已写入 /etc/ufw/user.rules。首次初始化的自检必须靠它。
-  local out
-  out="$(LC_ALL=C ufw show added 2>/dev/null)" || true
-  printf '%s' "${out}"
-}
-FW_RAW=""    # 带编号规则快照（删除要按 ufw 自己的编号；仅 ufw 启用时有意义）
-FW_VERB=""   # 默认策略/日志与规则快照
-FW_ADDED=""  # `ufw show added` 快照（未启用时的规则来源）
+_ufw_out()           { local out; out="$(LC_ALL=C ufw "$@" 2>/dev/null)" || true; printf '%s' "${out}"; }
+fw_status_numbered() { _ufw_out status numbered; }
+fw_status_verbose()  { _ufw_out status verbose; }
+fw_added()           { _ufw_out show added; }
+FW_RAW="" FW_VERB="" FW_ADDED=""
 fw_refresh() {
-  if ! command -v ufw >/dev/null 2>&1; then
-    FW_RAW=""; FW_VERB=""; FW_ADDED=""
-    return 0
-  fi
+  if ! command -v ufw >/dev/null 2>&1; then FW_RAW=""; FW_VERB=""; FW_ADDED=""; return 0; fi
   FW_RAW="$(fw_status_numbered)"; FW_VERB="$(fw_status_verbose)"
   if [[ "$(fw_state)" == "active" ]]; then FW_ADDED=""; else FW_ADDED="$(fw_added)"; fi
-  return 0
 }
 fw_first_line() { printf '%s' "${1%%$'\n'*}"; }   # 取首行：代替 `| head -n 1`（head 早退会 SIGPIPE 上游）
-fw_state_quick() {   # 轻量只读状态（主菜单重绘用：只调用一次 ufw status）
-  if ! command -v ufw >/dev/null 2>&1; then printf '未安装'; return 0; fi
-  local out s
-  out="$(LC_ALL=C ufw status 2>/dev/null)" || true
-  s="$(sed -n 's/^Status: \(.*\)$/\1/p' <<<"${out}")"
-  printf '%s' "$(fw_first_line "${s:-未知}")"
+_fw_parse_state() {
+  command -v ufw >/dev/null 2>&1 || { printf '未安装'; return 0; }
+  local s; s="$(sed -n 's/^Status: \(.*\)$/\1/p' <<<"$1")"
+  fw_first_line "${s:-未知}"
 }
-fw_state() {   # active / inactive / 未安装 / 未知
-  if ! command -v ufw >/dev/null 2>&1; then printf '未安装'; return 0; fi
-  local s
-  s="$(sed -n 's/^Status: \(.*\)$/\1/p' <<<"${FW_RAW}")"
-  printf '%s' "$(fw_first_line "${s:-未知}")"
+fw_state_quick() { _fw_parse_state "$(_ufw_out status)"; }
+fw_state()       { _fw_parse_state "${FW_RAW}"; }
+_fw_default_dir() {
+  local s; s="$(sed -n "s/^$1/\\1/p" <<<"${FW_VERB}")"
+  fw_first_line "${s:-未知}"
 }
-fw_default_in() {
-  local s
-  s="$(sed -n 's/^Default: \([a-z]*\) (incoming).*/\1/p' <<<"${FW_VERB}")"
-  printf '%s' "$(fw_first_line "${s:-未知}")"
-}
-fw_default_out() {
-  local s
-  s="$(sed -n 's/^Default: [a-z]* (incoming), \([a-z]*\) (outgoing).*/\1/p' <<<"${FW_VERB}")"
-  printf '%s' "$(fw_first_line "${s:-未知}")"
-}
-fw_rule_count() {
-  local n
-  n="$(grep -cE '^\[[[:space:]]*[0-9]+\]' <<<"${FW_RAW}" || true)"
-  printf '%s' "${n:-0}"
-}
+fw_default_in()  { _fw_default_dir 'Default: \([a-z]*\) (incoming).*'; }
+fw_default_out() { _fw_default_dir 'Default: [a-z]* (incoming), \([a-z]*\) (outgoing).*'; }
+fw_rule_count()  { local n; n="$(grep -cE '^\[[[:space:]]*[0-9]+\]' <<<"${FW_RAW}" || true)"; printf '%s' "${n:-0}"; }
 fw_has_rule() {   # fw_has_rule <端口/协议>：ufw 启用时读 verbose，未启用时读 show added（调用前需 fw_refresh）
-  # 用「首字段全等 + ALLOW/LIMIT 且非 OUT/FWD」：避免端口范围 1000:2000/tcp 与 DENY/REJECT/ALLOW OUT/(v6) 误判
   [[ -n "$1" ]] || return 1
   if [[ "$(fw_state)" == "active" ]]; then
-    awk -v s="$1" '
-      $1 == s && ($2 == "ALLOW" || $2 == "LIMIT") && $3 != "OUT" && $3 != "FWD" { f=1 }
-      END { exit !f }
-    ' <<<"${FW_VERB}"
+    awk -v s="$1" '$1 == s && ($2 == "ALLOW" || $2 == "LIMIT") && $3 != "OUT" && $3 != "FWD" { f=1 } END { exit !f }' <<<"${FW_VERB}"
   else
-    # 未启用时 status 不列规则，改查 show added：同时匹配 `ufw allow 22/tcp`
-    # 与 `ufw allow from <来源> to any port 22 proto tcp` 两种形态
-    local port proto
-    port="${1%%/*}"; proto="${1##*/}"
+    local port="${1%%/*}" proto="${1##*/}"
     grep -qE "^ufw (allow|limit) (${1}|from .* to any port ${port} proto ${proto})\$" <<<"${FW_ADDED}"
   fi
 }
-fw_rule_line() {   # fw_rule_line <编号>：输出该编号规则的文本（去掉 "[ n] " 前缀），无则空
-  local n="$1" s
-  s="$(sed -n "s/^\[[[:space:]]*${n}\][[:space:]]*//p" <<<"${FW_RAW}")"
+fw_rule_line() {
+  local s; s="$(sed -n "s/^\[[[:space:]]*$1\][[:space:]]*//p" <<<"${FW_RAW}")"
   fw_first_line "${s}"
 }
 
@@ -322,69 +254,53 @@ human_users() {   # 可登录普通用户（UID 1000..59999 且 shell 可用）
   done < <(getent passwd 2>/dev/null || true)
 }
 
+_human_cands_print() {
+  local i=1 c
+  printf '系统现有可登录用户：\n'
+  (( ${#@} > 0 )) && for c in "$@"; do printf '  %d) %s\n' "${i}" "${c}"; i=$((i + 1)); done || printf '  （无）\n'
+}
+
 admin_from_allowusers() {   # 有效 AllowUsers 中「唯一且存在的非 root 用户」；否则输出空
-  local eff raw tok
+  local entries tok u
   local -a users=()
-  if (( $# > 0 )); then eff="$1"; else eff="$(ssh_eff)"; fi
-  [[ -n "${eff}" ]] || return 0
-  raw="$(awk 'tolower($1)=="allowusers"{for(i=2;i<=NF;i++) print $i}' <<<"${eff}")"
+  entries="$(ssh_allowusers_entries "${1-}")"
+  [[ -n "${entries}" ]] || return 0
   while IFS= read -r tok; do
     [[ -n "${tok}" ]] || continue
-    tok="${tok%%@*}"          # AllowUsers 允许 user@host 形式
-    [[ -n "${tok}" ]] || continue
-    users+=("${tok}")
-  done <<< "${raw}"
-  (( ${#users[@]} == 1 )) || return 0
-  user_is_nonroot "${users[0]}" || return 0
-  printf '%s' "${users[0]}"
+    u="${tok%%@*}"
+    [[ -n "${u}" ]] && users+=("${u}")
+  done <<< "${entries}"
+  (( ${#users[@]} == 1 )) && user_is_nonroot "${users[0]}" && printf '%s' "${users[0]}"
+  return 0
 }
 
 auto_detect_admin() {   # 仅只读探测：未指定或账号失效时尝试从 AllowUsers 回填 ADMIN_USER
   local auto_u
-  if [[ -n "${ADMIN_USER}" ]] && user_exists "${ADMIN_USER}" && user_is_nonroot "${ADMIN_USER}"; then
-    return 0
-  fi
-  if (( $# > 0 )); then
-    auto_u="$(admin_from_allowusers "$1")"
-  else
-    auto_u="$(admin_from_allowusers)"
-  fi
+  if [[ -n "${ADMIN_USER}" ]] && user_exists "${ADMIN_USER}" && user_is_nonroot "${ADMIN_USER}"; then return 0; fi
+  auto_u="$(admin_from_allowusers "${1-}")"
   [[ -n "${auto_u}" ]] && ADMIN_USER="${auto_u}"
   return 0
 }
 
 ssh_root_only_allowusers() {   # 当前有效 AllowUsers 只列 root（可带 @host）
-  local eff
-  eff="$(ssh_eff)"
-  [[ -n "${eff}" ]] || return 1
-  awk '
-    tolower($1)=="allowusers" {
-      found=1
-      for (i=2; i<=NF; i++) {
-        users++
-        user=$i
-        sub(/@.*/, "", user)
-        if (user != "root") other=1
-      }
-    }
-    END { exit !(found && users > 0 && !other) }
-  ' <<<"${eff}"
+  local entries tok u has_u=0
+  entries="$(ssh_allowusers_entries)"
+  [[ -n "${entries}" ]] || return 1
+  while IFS= read -r tok; do
+    [[ -n "${tok}" ]] || continue
+    has_u=1; u="${tok%%@*}"
+    [[ "${u}" == "root" ]] || return 1
+  done <<< "${entries}"
+  (( has_u ))
 }
 
-
 select_admin_user() {
-  local allow_new=0 u new_u
-  [[ "${1-}" == "--allow-new" ]] && allow_new=1
+  local u new_u
   local -a cands=()
   mapfile -t cands < <(human_users | LC_ALL=C sort)
-  printf '系统现有可登录用户：\n'
-  printf '  0) 创建新用户\n'
+  printf '系统现有可登录用户：\n  0) 创建新用户\n'
   if (( ${#cands[@]} > 0 )); then
-    local i=1 c
-    for c in "${cands[@]}"; do
-      printf '  %d) %s\n' "${i}" "${c}"
-      i=$((i + 1))
-    done
+    local i=1 c; for c in "${cands[@]}"; do printf '  %d) %s\n' "${i}" "${c}"; i=$((i + 1)); done
   else
     printf '  （无）\n'
   fi
@@ -393,98 +309,56 @@ select_admin_user() {
     [[ -n "${u}" ]] || return 1
     if [[ "${u}" =~ ^[0-9]+$ ]]; then
       if (( 10#${u} == 0 )); then
-        if (( ! allow_new )); then
-          warn "当前场景不允许创建新用户"
-          continue
-        fi
         while :; do
           read -rp "新用户名（必填）: " new_u || die "输入中断"
-          if ! v_user "${new_u}" >/dev/null 2>&1; then
-            warn "用户名不合法，请重新输入"
-            continue
-          fi
-          if user_exists "${new_u}"; then
-            warn "用户 ${new_u} 已存在，请从上面的已有用户列表选择"
-            break
-          fi
-          ADMIN_USER="${new_u}"
-          log "账号 ${new_u} 尚不存在：稍后按提示创建"
-          return 0
+          v_user "${new_u}" >/dev/null 2>&1 || { warn "用户名不合法，请重新输入"; continue; }
+          if user_exists "${new_u}"; then warn "用户 ${new_u} 已存在，请从上面的已有用户列表选择"; break; fi
+          ADMIN_USER="${new_u}"; log "账号 ${new_u} 尚不存在：稍后按提示创建"; return 0
         done
         continue
       fi
       if (( ${#cands[@]} > 0 )) && (( 10#${u} >= 1 && 10#${u} <= ${#cands[@]} )); then
-        ADMIN_USER="${cands[10#${u} - 1]}"
-        return 0
+        ADMIN_USER="${cands[10#${u} - 1]}"; return 0
       fi
-      warn "无效编号：请输入 0-${#cands[@]}"
-      continue
+      warn "无效编号：请输入 0-${#cands[@]}"; continue
     fi
     warn "无效输入：请输入用户编号"
   done
 }
 
 resolve_admin_user() {
-  # 无参数：只解析「已存在」的账号；空回车=暂不指定，返回 1
-  # --allow-new：菜单 4 与标准初始化第 4 步允许选择一个尚不存在的合法用户名
-  local allow_new=0
-  [[ "${1-}" == "--allow-new" ]] && allow_new=1
   local u
   local -a cands=()
   if [[ -n "${ADMIN_USER}" ]] && user_exists "${ADMIN_USER}"; then
-    if user_is_nonroot "${ADMIN_USER}"; then return 0; fi
+    user_is_nonroot "${ADMIN_USER}" && return 0
     warn "root（UID 0）不能作为管理员账号；请选择或创建非 root 用户"
     ADMIN_USER=""
   fi
-  if (( allow_new )); then
-    select_admin_user --allow-new
-    return $?
-  fi
+  [[ "${1-}" == "--allow-new" ]] && { select_admin_user --allow-new; return $?; }
 
   u="$(admin_from_allowusers)"
   if [[ -n "${u}" ]]; then
-    ADMIN_USER="${u}"
-    log "从 sshd 有效 AllowUsers 取到管理员账号：${ADMIN_USER}"
-    return 0
+    ADMIN_USER="${u}"; log "从 sshd 有效 AllowUsers 取到管理员账号：${ADMIN_USER}"; return 0
   fi
   mapfile -t cands < <(human_users | LC_ALL=C sort)
-  printf '系统现有可登录用户：\n'
-  if (( ${#cands[@]} > 0 )); then
-    local i=1 c
-    for c in "${cands[@]}"; do
-      printf '  %d) %s\n' "${i}" "${c}"
-      i=$((i + 1))
-    done
-  else
-    printf '  （无）\n'
-  fi
+  _human_cands_print "${cands[@]}"
   while :; do
     read -rp "管理员用户名（输入编号或用户名）（回车=暂不指定）: " u || die "输入中断"
-    if [[ -z "${u}" ]]; then
-      warn "未指定管理员账号：本页面的写操作都会被拒绝"
-      return 1
-    fi
+    [[ -n "${u}" ]] || { warn "未指定管理员账号：本页面的写操作都会被拒绝"; return 1; }
     if [[ "${u}" =~ ^[0-9]+$ ]]; then
       if (( ${#cands[@]} > 0 )) && (( 10#${u} >= 1 && 10#${u} <= ${#cands[@]} )); then
-        ADMIN_USER="${cands[10#${u} - 1]}"
-        return 0
+        ADMIN_USER="${cands[10#${u} - 1]}"; return 0
       fi
       warn "无效编号：请输入 1-${#cands[@]}，或用户名"
-      continue
-    fi
-    if v_user "${u}" >/dev/null 2>&1; then
+    elif v_user "${u}" >/dev/null 2>&1; then
       if user_exists "${u}"; then
-        if ! user_is_nonroot "${u}"; then
-          warn "root（UID 0）不能作为管理员账号，请选择或创建非 root 用户"
-          continue
-        fi
-        ADMIN_USER="${u}"
-        return 0
+        user_is_nonroot "${u}" || { warn "root（UID 0）不能作为管理员账号，请选择或创建非 root 用户"; continue; }
+        ADMIN_USER="${u}"; return 0
       fi
       warn "用户 ${u} 不存在：请在本菜单选 1 创建，或重新输入已有用户名"
-      continue
+    else
+      warn "无效输入：请输入 1-${#cands[@]} 的编号，或合法用户名（小写字母开头）"
     fi
-    warn "无效输入：请输入 1-${#cands[@]} 的编号，或合法用户名（小写字母开头）"
   done
 }
 
@@ -630,6 +504,13 @@ user_ak_count() {   # user_ak_count <用户>：authorized_keys 中的有效公�
 ak_path()  { user_ak_path "${ADMIN_USER}"; }
 ak_count() { user_ak_count "${ADMIN_USER}"; }
 
+_ak_abort() {
+  rm -f -- "${AK_TMP}"
+  AK_TMP=""
+  die_action "$1"
+  return 1
+}
+
 ak_write_lines() {   # 用 AK_LINES 原子替换 authorized_keys（保留属主与 700/600 权限）
   local u="${ADMIN_USER}" h gid ak tmp
   user_exists "${u}" || { die_action "用户 ${u} 不存在，无法写 authorized_keys"; return 1; }
@@ -637,66 +518,38 @@ ak_write_lines() {   # 用 AK_LINES 原子替换 authorized_keys（保留属主�
   [[ -n "${h}" && -d "${h}" ]] || { die_action "无法解析 ${u} 的主目录"; return 1; }
   gid="$(user_gid "${u}")"
   ak="${h}/.ssh/authorized_keys"
-  if ! { mkdir -p "${h}/.ssh" && chmod 700 "${h}/.ssh"; }; then
-    die_action "无法准备 ${h}/.ssh（检查目录属主与权限）"
-    return 1
-  fi
-  tmp="${ak}.tmp.$$"
-  AK_TMP="${tmp}"
-  if ! install -m 600 -o "${u}" -g "${gid}" /dev/null "${tmp}"; then
-    rm -f -- "${tmp}"
-    AK_TMP=""
-    die_action "无法在 ${h}/.ssh 创建临时文件（检查属主与权限）"
-    return 1
-  fi
+  { mkdir -p "${h}/.ssh" && chmod 700 "${h}/.ssh"; } || { die_action "无法准备 ${h}/.ssh（检查目录属主与权限）"; return 1; }
+  tmp="${ak}.tmp.$$"; AK_TMP="${tmp}"
+  install -m 600 -o "${u}" -g "${gid}" /dev/null "${tmp}" || { _ak_abort "无法在 ${h}/.ssh 创建临时文件（检查属主与权限）"; return 1; }
   if (( ${#AK_LINES[@]} > 0 )); then
-    if ! printf '%s\n' "${AK_LINES[@]}" > "${tmp}"; then
-      rm -f -- "${tmp}"
-      AK_TMP=""
-      die_action "写入临时公钥文件失败"
-      return 1
-    fi
+    printf '%s\n' "${AK_LINES[@]}" > "${tmp}" || { _ak_abort "写入临时公钥文件失败"; return 1; }
   fi
-  if ! { chown "${u}:${gid}" "${tmp}" && chmod 600 "${tmp}" && mv -f "${tmp}" "${ak}"; }; then
-    rm -f -- "${tmp}"
-    AK_TMP=""
-    die_action "替换 ${ak} 失败（临时文件已清理）"
-    return 1
-  fi
-  AK_TMP=""        # 已落位，EXIT trap 不再清理
+  { chown "${u}:${gid}" "${tmp}" && chmod 600 "${tmp}" && mv -f "${tmp}" "${ak}"; } || { _ak_abort "替换 ${ak} 失败（临时文件已清理）"; return 1; }
+  AK_TMP=""
   chown "${u}:${gid}" "${h}/.ssh" "${ak}" 2>/dev/null || true
   chmod 700 "${h}/.ssh"
   chmod 600 "${ak}"
-  return 0
 }
 
 # ============ 状态探测：fail2ban ============
 f2b_installed() { command -v fail2ban-client >/dev/null 2>&1; }
 
-jail_val() {   # 从 jail.local 的 [sshd] 段读键值；文件或键缺失输出空串
-  # 不用 `awk ... exit` / `| head -1`：上游收 SIGPIPE（141）在 pipefail 下会让赋值失败
-  local v=""
-  if [[ -f "${JAIL}" ]]; then
-    v="$(awk -v k="${1}" '
-      /^[[:space:]]*\[/ {
-        sec = $0
-        gsub(/^[[:space:]]+|[[:space:]]+$/, "", sec)
-        in_sec = (sec == "[sshd]")
-        next
-      }
-      in_sec && $0 ~ /^[[:space:]]*[^#;[:space:]]+[[:space:]]*=/ {
-        pos = index($0, "=")
-        key = substr($0, 1, pos - 1)
-        val = substr($0, pos + 1)
-        gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
-        gsub(/^[[:space:]]+|[[:space:]]+$/, "", val)
-        if (key == k) v = val
-      }
-      END { print v }
-    ' "${JAIL}" | tr -d '\r')" || true
-  fi
+_ini_val() {   # _ini_val <文件> <[节]> <键>：不用 exit 以防 SIGPIPE
+  local f="$1" sec="$2" k="$3" v=""
+  [[ -f "${f}" ]] || { printf ''; return 0; }
+  v="$(awk -v s="${sec}" -v k="${k}" '
+    /^[[:space:]]*\[/ { t=$0; gsub(/^[[:space:]]+|[[:space:]]+$/,"",t); in_s=(t==s); next }
+    in_s && $0 ~ /^[[:space:]]*[^#;[:space:]]+[[:space:]]*=/ {
+      p=index($0,"="); key=substr($0,1,p-1); val=substr($0,p+1)
+      gsub(/^[[:space:]]+|[[:space:]]+$/,"",key); gsub(/^[[:space:]]+|[[:space:]]+$/,"",val)
+      if (key==k) v=val
+    }
+    END { print v }
+  ' "${f}" 2>/dev/null | tr -d '\r')" || true
   printf '%s' "${v}"
 }
+
+jail_val() { _ini_val "${JAIL}" "[sshd]" "$1"; }
 
 f2b_status_raw() {   # `fail2ban-client status sshd` 原始输出；未就绪输出空串
   local out
@@ -720,54 +573,17 @@ f2b_ignoreip_tokens() {   # 从 jail.local [sshd] 提取 ignoreip 条目（每�
 }
 
 # ============ 状态探测：其他 ============
-swap_active() { [[ -n "$(swapon --show 2>/dev/null)" ]]; }
-swap_summary() {
-  local s
-  s="$(LC_ALL=C free -h 2>/dev/null | awk '/^Swap:/{print $2}')" || true
-  if [[ -z "${s}" || "${s}" == "0B" || "${s}" == "0" ]]; then printf '未启用'; else printf '%s' "${s}"; fi
-}
-swappiness_now() {
-  local v
-  v="$(sysctl -n vm.swappiness 2>/dev/null | tr -d '\r')" || true
-  printf '%s' "${v:-未知}"
-}
-bbr_cc() {
-  local v
-  v="$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null | tr -d '\r')" || true
-  printf '%s' "${v:-未知}"
-}
-bbr_qdisc() {
-  local v
-  v="$(sysctl -n net.core.default_qdisc 2>/dev/null | tr -d '\r')" || true
-  printf '%s' "${v:-未知}"
-}
+_sysctl_val() { local v; v="$(sysctl -n "$1" 2>/dev/null | tr -d '\r')" || true; printf '%s' "${v:-未知}"; }
+swap_active()    { [[ -n "$(swapon --show 2>/dev/null)" ]]; }
+swap_summary()   { local s; s="$(LC_ALL=C free -h 2>/dev/null | awk '/^Swap:/{print $2}')" || true; [[ -z "${s}" || "${s}" == "0B" || "${s}" == "0" ]] && printf '未启用' || printf '%s' "${s}"; }
+swappiness_now() { _sysctl_val vm.swappiness; }
+bbr_cc()         { _sysctl_val net.ipv4.tcp_congestion_control; }
+bbr_qdisc()      { _sysctl_val net.core.default_qdisc; }
 gai_ipv4_preferred() {
   [[ -f "${GAI_CONF}" ]] || return 1
-  awk '
-    {
-      line = $0
-      sub(/#.*/, "", line)
-      n = split(line, f, /[[:space:]]+/)
-      idx = 1
-      while (idx <= n && f[idx] == "") idx++
-      if (n - idx + 1 >= 3 && f[idx] == "precedence" && f[idx+1] == "::ffff:0:0/96" && f[idx+2] == "100") {
-        found = 1
-      }
-    }
-    END { exit !found }
-  ' "${GAI_CONF}" 2>/dev/null
+  awk '{ sub(/#.*/,""); if ($1=="precedence" && $2=="::ffff:0:0/96" && $3=="100") f=1 } END { exit !f }' "${GAI_CONF}" 2>/dev/null
 }
-gai_state() {
-  if gai_ipv4_preferred; then
-    printf 'IPv4 优先'
-  else
-    printf 'IPv6 优先（系统默认）'
-  fi
-}
-systemd_present() {
-  [[ -d /run/systemd/system ]] && return 0
-  [[ "$(ps -p 1 -o comm= 2>/dev/null || true)" == "systemd" ]]
-}
+gai_state() { gai_ipv4_preferred && printf 'IPv4 优先' || printf 'IPv6 优先（系统默认）'; }
 ua_enabled() {
   [[ -f "${UA_FILE}" ]] || return 1
   grep -qE '^[[:space:]]*APT::Periodic::Update-Package-Lists "[1-9]' "${UA_FILE}" || return 1
@@ -793,28 +609,7 @@ ntp_detect_service() {
   done
   return 0
 }
-journald_limit_val() {
-  local v=""
-  [[ -f "${JOURNALD_LIMIT_CONF}" ]] || { printf ''; return 0; }
-  v="$(awk '
-    /^[[:space:]]*\[/ {
-      sec = $0
-      gsub(/^[[:space:]]+|[[:space:]]+$/, "", sec)
-      in_sec = (sec == "[Journal]")
-      next
-    }
-    in_sec && $0 ~ /^[[:space:]]*[^#;[:space:]]+[[:space:]]*=/ {
-      pos = index($0, "=")
-      key = substr($0, 1, pos - 1)
-      val = substr($0, pos + 1)
-      gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
-      gsub(/^[[:space:]]+|[[:space:]]+$/, "", val)
-      if (key == "SystemMaxUse") v = val
-    }
-    END { print v }
-  ' "${JOURNALD_LIMIT_CONF}" 2>/dev/null | tr -d '\r')" || true
-  printf '%s' "${v}"
-}
+journald_limit_val() { _ini_val "${JOURNALD_LIMIT_CONF}" "[Journal]" "SystemMaxUse"; }
 journald_disk_usage() {
   local out="" u=""
   if ! command -v journalctl >/dev/null 2>&1 || ! systemd_present; then
@@ -839,24 +634,6 @@ timezone_valid() {   # timezone_valid <时区>：只接受 timedatectl 声明的
   grep -Fxq -- "$1" <<<"${zones}"
 }
 
-pkg_installed() {
-  local st
-  st="$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null)" || true
-  [[ "${st}" == *"install ok installed"* ]]
-}
-missing_pkgs() {   # 输出未安装的包名（空格分隔，单次 dpkg-query 批量查询）
-  local out pkg st p
-  local -A installed=()
-  (( $# > 0 )) || return 0
-  out="$(dpkg-query -W -f='${Package}\t${Status}\n' "$@" 2>/dev/null || true)"
-  while IFS=$'\t' read -r pkg st; do
-    [[ -n "${pkg}" ]] || continue
-    [[ "${st}" == *"install ok installed"* ]] && installed["${pkg}"]=1
-  done <<< "${out}"
-  for p in "$@"; do
-    [[ -n "${installed[${p}]:-}" ]] || printf '%s ' "${p}"
-  done
-}
 apt_pending_count() {
   local out n
   out="$(DEBIAN_FRONTEND=noninteractive apt-get -s full-upgrade 2>/dev/null)" || true
@@ -866,31 +643,22 @@ apt_pending_count() {
 
 # ============ 状态探测：Docker ============
 docker_state() {
-  local ver="" svc=""
-  if ! command -v docker >/dev/null 2>&1; then
-    printf '未安装'
-    return 0
-  fi
-  ver="$(docker --version 2>/dev/null | tr -d '\r')" || true
-  ver="$(sed -n 's/^Docker version \([^,]*\).*/\1/p' <<<"${ver}" || true)"
+  local ver="" svc="" st_txt
+  command -v docker >/dev/null 2>&1 || { printf '未安装'; return 0; }
+  ver="$(docker --version 2>/dev/null | tr -d '\r' | sed -n 's/^Docker version \([^,]*\).*/\1/p')" || true
   ver="${ver%%$'\n'*}"
   if command -v systemctl >/dev/null 2>&1 && systemd_present; then
     svc="$(systemctl is-active docker 2>/dev/null | tr -d '\r')" || true
     svc="${svc%%$'\n'*}"
-    if [[ "${svc}" == "active" ]]; then
-      printf '已安装（%s，运行中）' "${ver:-版本未知}"
-    elif [[ -n "${svc}" ]]; then
-      printf '已安装（%s，%s）' "${ver:-版本未知}" "${svc}"
-    else
-      printf '已安装（%s，状态未知）' "${ver:-版本未知}"
-    fi
+    case "${svc}" in
+      active) st_txt="运行中" ;;
+      "")     st_txt="状态未知" ;;
+      *)      st_txt="${svc}" ;;
+    esac
   else
-    if docker info >/dev/null 2>&1; then
-      printf '已安装（%s，运行中）' "${ver:-版本未知}"
-    else
-      printf '已安装（%s，非 systemd/未运行）' "${ver:-版本未知}"
-    fi
+    docker info >/dev/null 2>&1 && st_txt="运行中" || st_txt="非 systemd/未运行"
   fi
+  printf '已安装（%s，%s）' "${ver:-版本未知}" "${st_txt}"
 }
 
 # ============ 状态探测：本机只读概览 ============
@@ -902,106 +670,60 @@ PROC_NET_DEV="${PROC_NET_DEV:-/proc/net/dev}"
 
 sys_hostname() {
   local h=""
-  if command -v hostname >/dev/null 2>&1; then
-    h="$(hostname 2>/dev/null | tr -d '\r')" || true
-  elif [[ -r /proc/sys/kernel/hostname ]]; then
-    read -r h < /proc/sys/kernel/hostname 2>/dev/null || true
-    h="${h%$'\r'}"
-  fi
+  if command -v hostname >/dev/null 2>&1; then h="$(hostname 2>/dev/null | tr -d '\r')" || true
+  elif [[ -r /proc/sys/kernel/hostname ]]; then read -r h < /proc/sys/kernel/hostname 2>/dev/null || true; h="${h%$'\r'}"; fi
   printf '%s' "${h:-不可用}"
 }
-
 sys_os_pretty() {
   local v=""
-  if [[ -r "${OS_RELEASE_FILE}" ]]; then
-    v="$(awk '/^PRETTY_NAME=/{sub(/^PRETTY_NAME=/,""); gsub(/^"|"$/,""); v=$0} END{print v}' "${OS_RELEASE_FILE}" 2>/dev/null | tr -d '\r')" || true
-  fi
+  [[ -r "${OS_RELEASE_FILE}" ]] && v="$(awk '/^PRETTY_NAME=/{sub(/^PRETTY_NAME=/,""); gsub(/^"|"$/,""); v=$0} END{print v}' "${OS_RELEASE_FILE}" 2>/dev/null | tr -d '\r')" || true
   printf '%s' "${v:-不可用}"
 }
-
-sys_kernel() {
-  local v=""
-  if command -v uname >/dev/null 2>&1; then
-    v="$(uname -r 2>/dev/null | tr -d '\r')" || true
-  fi
-  printf '%s' "${v:-不可用}"
-}
-
-sys_arch() {
-  local v=""
-  if command -v uname >/dev/null 2>&1; then
-    v="$(uname -m 2>/dev/null | tr -d '\r')" || true
-  fi
-  printf '%s' "${v:-不可用}"
-}
-
+_sys_uname() { local v=""; command -v uname >/dev/null 2>&1 && v="$(uname "$1" 2>/dev/null | tr -d '\r')" || true; printf '%s' "${v:-不可用}"; }
+sys_kernel() { _sys_uname -r; }
+sys_arch()   { _sys_uname -m; }
 sys_cpu_model() {
   local m=""
-  if [[ -r "${PROC_CPUINFO}" ]]; then
-    m="$(awk -F':[[:space:]]*' '/^(model name|Model|Processor)[[:space:]]*:/{if(!m) m=$2} END{print m}' "${PROC_CPUINFO}" 2>/dev/null | tr -d '\r')" || true
-  fi
+  [[ -r "${PROC_CPUINFO}" ]] && m="$(awk -F':[[:space:]]*' '/^(model name|Model|Processor)[[:space:]]*:/{if(!m) m=$2} END{print m}' "${PROC_CPUINFO}" 2>/dev/null | tr -d '\r')" || true
   printf '%s' "${m:-不可用}"
 }
-
 sys_cpu_cores() {
   local c=""
-  if command -v nproc >/dev/null 2>&1; then
-    c="$(nproc 2>/dev/null | tr -d '\r')" || true
-  fi
+  command -v nproc >/dev/null 2>&1 && c="$(nproc 2>/dev/null | tr -d '\r')" || true
   if [[ -z "${c}" && -r "${PROC_CPUINFO}" ]]; then
     c="$(grep -cE '^processor[[:space:]]*:' "${PROC_CPUINFO}" 2>/dev/null || true)"
     [[ "${c}" == "0" ]] && c=""
   fi
   printf '%s' "${c:-不可用}"
 }
-
 sys_loadavg() {
   local l=""
-  if [[ -r "${PROC_LOADAVG}" ]]; then
-    l="$(awk 'NF>=3 && !done {printf "%s, %s, %s (1/5/15m)", $1, $2, $3; done=1}' "${PROC_LOADAVG}" 2>/dev/null | tr -d '\r')" || true
-  fi
+  [[ -r "${PROC_LOADAVG}" ]] && l="$(awk 'NF>=3 && !done {printf "%s, %s, %s (1/5/15m)", $1, $2, $3; done=1}' "${PROC_LOADAVG}" 2>/dev/null | tr -d '\r')" || true
   printf '%s' "${l:-不可用}"
 }
-
 sys_uptime() {
   local raw="" sec d h m
   [[ -r "${PROC_UPTIME}" ]] || { printf '不可用'; return 0; }
   read -r raw _ < "${PROC_UPTIME}" 2>/dev/null || true
-  raw="${raw%$'\r'}"
-  sec="${raw%%.*}"
+  sec="${raw%%.*}"; sec="${sec%$'\r'}"
   [[ "${sec}" =~ ^[0-9]+$ ]] || { printf '不可用'; return 0; }
-  d=$(( sec / 86400 ))
-  h=$(( (sec % 86400) / 3600 ))
-  m=$(( (sec % 3600) / 60 ))
-  if (( d > 0 )); then
-    printf '%d 天 %d 小时 %d 分钟' "${d}" "${h}" "${m}"
-  elif (( h > 0 )); then
-    printf '%d 小时 %d 分钟' "${h}" "${m}"
-  else
-    printf '%d 分钟' "${m}"
-  fi
+  d=$(( sec / 86400 )); h=$(( (sec % 86400) / 3600 )); m=$(( (sec % 3600) / 60 ))
+  if (( d > 0 )); then printf '%d 天 %d 小时 %d 分钟' "${d}" "${h}" "${m}"
+  elif (( h > 0 )); then printf '%d 小时 %d 分钟' "${h}" "${m}"
+  else printf '%d 分钟' "${m}"; fi
 }
-
+_sys_free_line() {
+  local out line=""
+  command -v free >/dev/null 2>&1 || { printf '不可用'; return 0; }
+  out="$(LC_ALL=C free -m 2>/dev/null)" || true
+  line="$(awk "$1" <<<"${out}" | tr -d '\r')" || true
+  printf '%s' "${line:-不可用}"
+}
 sys_mem_summary() {
-  local out line=""
-  command -v free >/dev/null 2>&1 || { printf '不可用'; return 0; }
-  out="$(LC_ALL=C free -m 2>/dev/null)" || true
-  line="$(awk '/^Mem:/{
-    if (NF >= 7) printf "总计 %s MiB / 已用 %s MiB / 可用 %s MiB", $2, $3, $7;
-    else if (NF >= 4) printf "总计 %s MiB / 已用 %s MiB / 空闲 %s MiB", $2, $3, $4;
-  }' <<<"${out}" | tr -d '\r')" || true
-  printf '%s' "${line:-不可用}"
+  _sys_free_line '/^Mem:/{ if (NF >= 7) printf "总计 %s MiB / 已用 %s MiB / 可用 %s MiB", $2, $3, $7; else if (NF >= 4) printf "总计 %s MiB / 已用 %s MiB / 空闲 %s MiB", $2, $3, $4; }'
 }
-
 sys_swap_mem_summary() {
-  local out line=""
-  command -v free >/dev/null 2>&1 || { printf '不可用'; return 0; }
-  out="$(LC_ALL=C free -m 2>/dev/null)" || true
-  line="$(awk '/^Swap:/{
-    if ($2+0 == 0) printf "未启用 (0 MiB)";
-    else printf "总计 %s MiB / 已用 %s MiB / 空闲 %s MiB", $2, $3, $4;
-  }' <<<"${out}" | tr -d '\r')" || true
-  printf '%s' "${line:-不可用}"
+  _sys_free_line '/^Swap:/{ if ($2+0 == 0) printf "未启用 (0 MiB)"; else printf "总计 %s MiB / 已用 %s MiB / 空闲 %s MiB", $2, $3, $4; }'
 }
 
 sys_disk_usage() {
@@ -1071,112 +793,63 @@ sys_listen_ports() {
 # ============ 状态探测：只读排障（菜单 9） ============
 CRON_D_DIR="${CRON_D_DIR:-/etc/cron.d}"
 
+_need_systemd_msg() {
+  command -v systemctl >/dev/null 2>&1 && systemd_present && return 0
+  printf '不可用（未检测到运行中的 systemd）'
+  return 1
+}
+
 diag_failed_units() {
   local out="" rc=0
-  if ! command -v systemctl >/dev/null 2>&1 || ! systemd_present; then
-    printf '不可用（未检测到运行中的 systemd）'
-    return 0
-  fi
+  _need_systemd_msg || return 0
   out="$(LC_ALL=C systemctl --failed --no-pager 2>/dev/null)" || rc=$?
   out="${out//$'\r'/}"
-  if (( rc != 0 )) && [[ -z "${out}" ]]; then
-    printf '不可用（systemctl --failed 查询失败）'
-    return 0
-  fi
-  if [[ -z "${out}" || "${out}" == *"0 loaded units listed"* ]]; then
-    printf '无失败单元'
-    return 0
-  fi
+  if (( rc != 0 )) && [[ -z "${out}" ]]; then printf '不可用（systemctl --failed 查询失败）'; return 0; fi
+  if [[ -z "${out}" || "${out}" == *"0 loaded units listed"* ]]; then printf '无失败单元'; return 0; fi
   printf '%s' "${out}"
 }
 
 diag_key_services() {
   local svc st en line lines="" sock_st
-  if ! command -v systemctl >/dev/null 2>&1 || ! systemd_present; then
-    printf '不可用（未检测到运行中的 systemd）'
-    return 0
-  fi
+  _need_systemd_msg || return 0
   local -a svcs=(ssh ufw fail2ban unattended-upgrades cron)
-  sock_st="$(LC_ALL=C systemctl is-active ssh.socket 2>/dev/null)" || true
-  sock_st="${sock_st//$'\r'/}"
-  if [[ "${sock_st%%$'\n'*}" == "active" ]]; then
-    svcs=(ssh ssh.socket ufw fail2ban unattended-upgrades cron)
-  fi
+  sock_st="$(LC_ALL=C systemctl is-active ssh.socket 2>/dev/null | tr -d '\r')" || true
+  [[ "${sock_st%%$'\n'*}" == "active" ]] && svcs=(ssh ssh.socket ufw fail2ban unattended-upgrades cron)
   for svc in "${svcs[@]}"; do
-    st="$(LC_ALL=C systemctl is-active "${svc}" 2>/dev/null)" || true
-    en="$(LC_ALL=C systemctl is-enabled "${svc}" 2>/dev/null)" || true
-    st="${st//$'\r'/}"; st="${st%%$'\n'*}"
-    en="${en//$'\r'/}"; en="${en%%$'\n'*}"
-    printf -v line '%-20s active=%-10s enabled=%s' "${svc}" "${st:-未知}" "${en:-未知}"
+    st="$(LC_ALL=C systemctl is-active "${svc}" 2>/dev/null | tr -d '\r')" || true
+    en="$(LC_ALL=C systemctl is-enabled "${svc}" 2>/dev/null | tr -d '\r')" || true
+    printf -v line '%-20s active=%-10s enabled=%s' "${svc}" "${st%%$'\n'*}" "${en%%$'\n'*}"
     lines+="${line}"$'\n'
   done
   printf '%s' "${lines%$'\n'}"
 }
 
-diag_last_logins() {
-  local out="" lines=""
-  if ! command -v last >/dev/null 2>&1; then
-    printf '不可用（缺少 last 命令）'
-    return 0
-  fi
-  out="$(LC_ALL=C last -n 10 2>/dev/null)" || true
-  out="${out//$'\r'/}"
-  lines="$(grep -vE '^(wtmp begins|[[:space:]]*$)' <<<"${out}" || true)"
-  if [[ -z "${lines}" ]]; then
-    printf '无近期登录记录'
-    return 0
-  fi
-  printf '%s' "${lines}"
+_diag_last_cmd() {
+  local cmd="$1" re="$2" empty_msg="$3" out="" lines=""
+  command -v "${cmd}" >/dev/null 2>&1 || { printf '不可用（缺少 %s 命令）' "${cmd}"; return 0; }
+  out="$(LC_ALL=C "${cmd}" -n 10 2>/dev/null | tr -d '\r')" || true
+  lines="$(grep -vE "${re}" <<<"${out}" || true)"
+  [[ -n "${lines}" ]] && printf '%s' "${lines}" || printf '%s' "${empty_msg}"
 }
-
-diag_lastb_failures() {
-  local out="" lines=""
-  if ! command -v lastb >/dev/null 2>&1; then
-    printf '不可用（缺少 lastb 命令）'
-    return 0
-  fi
-  out="$(LC_ALL=C lastb -n 10 2>/dev/null)" || true
-  out="${out//$'\r'/}"
-  lines="$(grep -vE '^(btmp begins|[[:space:]]*$)' <<<"${out}" || true)"
-  if [[ -z "${lines}" ]]; then
-    printf '无失败登录记录（或 /var/log/btmp 不可用）'
-    return 0
-  fi
-  printf '%s' "${lines}"
-}
+diag_last_logins()    { _diag_last_cmd last  '^(wtmp begins|[[:space:]]*$)' '无近期登录记录'; }
+diag_lastb_failures() { _diag_last_cmd lastb '^(btmp begins|[[:space:]]*$)' '无失败登录记录（或 /var/log/btmp 不可用）'; }
 
 diag_ssh_auth_journal() {
   local raw="" matched=""
   if ! command -v journalctl >/dev/null 2>&1 || ! systemd_present; then
-    printf '不可用（未检测到运行中的 systemd 或 journalctl）'
-    return 0
+    printf '不可用（未检测到运行中的 systemd 或 journalctl）'; return 0
   fi
-  raw="$(LC_ALL=C journalctl -u ssh -u sshd -n 200 --no-pager 2>/dev/null)" || true
-  raw="${raw//$'\r'/}"
-  if [[ -z "${raw}" ]]; then
-    printf '无 SSH 服务日志记录'
-    return 0
-  fi
+  raw="$(LC_ALL=C journalctl -u ssh -u sshd -n 200 --no-pager 2>/dev/null | tr -d '\r')" || true
+  [[ -n "${raw}" ]] || { printf '无 SSH 服务日志记录'; return 0; }
   matched="$(grep -iE 'Failed password|Invalid user|Connection closed by authenticating user|Disconnected from authenticating user|maximum authentication attempts|authentication failure' <<<"${raw}" | tail -n 15 || true)"
-  if [[ -z "${matched}" ]]; then
-    printf '近期无 SSH 认证失败日志'
-    return 0
-  fi
-  printf '%s' "${matched}"
+  [[ -n "${matched}" ]] && printf '%s' "${matched}" || printf '近期无 SSH 认证失败日志'
 }
 
 diag_du_top() {
   local target="$1" raw="" sorted="" top=""
-  if ! command -v du >/dev/null 2>&1; then
-    printf '不可用（缺少 du 命令）'
-    return 0
-  fi
-  raw="$(LC_ALL=C du -x -h -d 1 "${target}" 2>/dev/null)" || true
-  raw="${raw//$'\r'/}"
-  if [[ -z "${raw}" ]]; then
-    printf '无统计结果（%s）' "${target}"
-    return 0
-  fi
+  command -v du >/dev/null 2>&1 || { printf '不可用（缺少 du 命令）'; return 0; }
+  raw="$(LC_ALL=C du -x -h -d 1 "${target}" 2>/dev/null | tr -d '\r')" || true
+  [[ -n "${raw}" ]] || { printf '无统计结果（%s）' "${target}"; return 0; }
   sorted="$(LC_ALL=C sort -hr <<<"${raw}" 2>/dev/null)" || sorted="${raw}"
   top="$(awk 'NR <= 20 { print }' <<<"${sorted}")" || true
   printf '%s' "${top:-无统计结果}"
@@ -1184,148 +857,75 @@ diag_du_top() {
 
 diag_timers() {
   local out=""
-  if ! command -v systemctl >/dev/null 2>&1 || ! systemd_present; then
-    printf '不可用（未检测到运行中的 systemd）'
-    return 0
-  fi
-  out="$(LC_ALL=C systemctl list-timers --all --no-pager 2>/dev/null)" || true
-  out="${out//$'\r'/}"
-  if [[ -z "${out}" ]]; then
-    printf '无 systemd timer 记录'
-    return 0
-  fi
-  printf '%s' "${out}"
+  _need_systemd_msg || return 0
+  out="$(LC_ALL=C systemctl list-timers --all --no-pager 2>/dev/null | tr -d '\r')" || true
+  [[ -n "${out}" ]] && printf '%s' "${out}" || printf '无 systemd timer 记录'
 }
 
 diag_user_crontab() {
   local u="$1" out="" rc=0 active=""
-  if ! command -v crontab >/dev/null 2>&1; then
-    printf '不可用（缺少 crontab 命令）'
-    return 0
-  fi
+  command -v crontab >/dev/null 2>&1 || { printf '不可用（缺少 crontab 命令）'; return 0; }
   out="$(LC_ALL=C crontab -u "${u}" -l 2>&1)" || rc=$?
   out="${out//$'\r'/}"
   if (( rc != 0 )); then
-    if [[ "${out}" == *"no crontab for"* ]]; then
-      printf '无 crontab 条目'
-    else
-      printf '不可用或无权限（%s）' "${out:-exit ${rc}}"
-    fi
+    [[ "${out}" == *"no crontab for"* ]] && printf '无 crontab 条目' || printf '不可用或无权限（%s）' "${out:-exit ${rc}}"
     return 0
   fi
   active="$(grep -vE '^[[:space:]]*(#|$)' <<<"${out}" || true)"
-  if [[ -z "${active}" ]]; then
-    printf '无有效任务条目（仅注释或空行）'
-    return 0
-  fi
-  printf '%s' "${active}"
+  [[ -n "${active}" ]] && printf '%s' "${active}" || printf '无有效任务条目（仅注释或空行）'
 }
 
 diag_cron_d() {
   local files="" f active out=""
-  if [[ ! -d "${CRON_D_DIR}" ]]; then
-    printf '目录不存在（%s）' "${CRON_D_DIR}"
-    return 0
-  fi
+  [[ -d "${CRON_D_DIR}" ]] || { printf '目录不存在（%s）' "${CRON_D_DIR}"; return 0; }
   files="$(find "${CRON_D_DIR}" -maxdepth 1 -type f ! -name '.*' 2>/dev/null | LC_ALL=C sort)" || true
-  if [[ -z "${files}" ]]; then
-    printf '无定时任务文件'
-    return 0
-  fi
+  [[ -n "${files}" ]] || { printf '无定时任务文件'; return 0; }
   while IFS= read -r f; do
     [[ -n "${f}" ]] || continue
-    active="$(grep -vE '^[[:space:]]*(#|$)' "${f}" 2>/dev/null || true)"
-    active="${active//$'\r'/}"
-    if [[ -n "${active}" ]]; then
-      out+="[$(basename "${f}")]"$'\n'"${active}"$'\n'
-    else
-      out+="[$(basename "${f}")] （无有效任务行）"$'\n'
-    fi
+    active="$(grep -vE '^[[:space:]]*(#|$)' "${f}" 2>/dev/null | tr -d '\r' || true)"
+    out+="[$(basename "${f}")]${active:+$'\n'}${active:- （无有效任务行）}"$'\n'
   done <<< "${files}"
   printf '%s' "${out%$'\n'}"
 }
 
-diag_top_mem() {
-  local out=""
+_diag_top_ps() {
+  local sort_key="$1" full_cols="$2" short_cols="$3" out=""
   command -v ps >/dev/null 2>&1 || { printf '不可用（缺少 ps 命令）'; return 0; }
-  out="$(LC_ALL=C ps -eo pid,user,%mem,%cpu,rss,comm --sort=-%mem 2>/dev/null)" || true
-  out="${out//$'\r'/}"
-  if [[ -z "${out}" ]]; then
-    out="$(LC_ALL=C ps -eo pid,user,%mem,%cpu,comm 2>/dev/null)" || true
-    out="${out//$'\r'/}"
-  fi
-  if [[ -z "${out}" ]]; then
-    out="$(LC_ALL=C ps aux 2>/dev/null)" || true
-    out="${out//$'\r'/}"
-  fi
-  if [[ -z "${out}" ]]; then
-    printf '不可用（ps 查询失败或无输出）'
-    return 0
-  fi
+  out="$(LC_ALL=C ps -eo "${full_cols}" --sort="${sort_key}" 2>/dev/null | tr -d '\r')" || true
+  [[ -n "${out}" ]] || out="$(LC_ALL=C ps -eo "${short_cols}" 2>/dev/null | tr -d '\r')" || true
+  [[ -n "${out}" ]] || out="$(LC_ALL=C ps aux 2>/dev/null | tr -d '\r')" || true
+  [[ -n "${out}" ]] || { printf '不可用（ps 查询失败或无输出）'; return 0; }
   awk 'NR <= 11 { print }' <<<"${out}"
 }
+diag_top_mem() { _diag_top_ps "-%mem" "pid,user,%mem,%cpu,rss,comm" "pid,user,%mem,%cpu,comm"; }
+diag_top_cpu() { _diag_top_ps "-%cpu" "pid,user,%cpu,%mem,time,comm" "pid,user,%cpu,%mem,comm"; }
 
-diag_top_cpu() {
-  local out=""
-  command -v ps >/dev/null 2>&1 || { printf '不可用（缺少 ps 命令）'; return 0; }
-  out="$(LC_ALL=C ps -eo pid,user,%cpu,%mem,time,comm --sort=-%cpu 2>/dev/null)" || true
-  out="${out//$'\r'/}"
-  if [[ -z "${out}" ]]; then
-    out="$(LC_ALL=C ps -eo pid,user,%cpu,%mem,comm 2>/dev/null)" || true
-    out="${out//$'\r'/}"
+_diag_oom_filter() {
+  local raw="$1" src="$2" matched
+  matched="$(grep -iE 'Out of memory|Killed process|oom-killer|invoked oom-killer|oom_reaper' <<<"${raw}" || true)"
+  if [[ -n "${matched}" ]]; then
+    awk '{a[NR]=$0} END{s=NR-19; if(s<1) s=1; for(i=s;i<=NR;i++) print a[i]}' <<<"${matched}"
+  else
+    printf '近期无 OOM Killer 记录（来源：%s）' "${src}"
   fi
-  if [[ -z "${out}" ]]; then
-    out="$(LC_ALL=C ps aux 2>/dev/null)" || true
-    out="${out//$'\r'/}"
-  fi
-  if [[ -z "${out}" ]]; then
-    printf '不可用（ps 查询失败或无输出）'
-    return 0
-  fi
-  awk 'NR <= 11 { print }' <<<"${out}"
 }
 
 diag_oom_events() {
-  local raw="" matched="" rc=0
+  local raw="" rc=0
   if command -v journalctl >/dev/null 2>&1 && systemd_present; then
-    raw="$(LC_ALL=C journalctl -k -n 500 --no-pager 2>/dev/null)" || rc=$?
-    raw="${raw//$'\r'/}"
-    if (( rc == 0 )) && [[ -n "${raw}" ]]; then
-      matched="$(grep -iE 'Out of memory|Killed process|oom-killer|invoked oom-killer|oom_reaper' <<<"${raw}" || true)"
-      if [[ -n "${matched}" ]]; then
-        awk '{a[NR]=$0} END{s=NR-19; if(s<1) s=1; for(i=s;i<=NR;i++) print a[i]}' <<<"${matched}"
-      else
-        printf '近期无 OOM Killer 记录（来源：journalctl -k）'
-      fi
-      return 0
-    fi
+    raw="$(LC_ALL=C journalctl -k -n 500 --no-pager 2>/dev/null | tr -d '\r')" || rc=$?
+    if (( rc == 0 )) && [[ -n "${raw}" ]]; then _diag_oom_filter "${raw}" "journalctl -k"; return 0; fi
   fi
   if command -v dmesg >/dev/null 2>&1; then
-    rc=0
-    raw="$(LC_ALL=C dmesg -T 2>/dev/null)" || rc=$?
-    if (( rc != 0 )) || [[ -z "${raw}" ]]; then
-      rc=0
-      raw="$(LC_ALL=C dmesg 2>/dev/null)" || rc=$?
-    fi
+    rc=0; raw="$(LC_ALL=C dmesg -T 2>/dev/null)" || rc=$?
+    if (( rc != 0 )) || [[ -z "${raw}" ]]; then rc=0; raw="$(LC_ALL=C dmesg 2>/dev/null)" || rc=$?; fi
     raw="${raw//$'\r'/}"
-    if (( rc != 0 )) && [[ -z "${raw}" ]]; then
-      printf '不可用（dmesg 无权限或查询失败）'
-      return 0
-    fi
-    if [[ -z "${raw}" ]]; then
-      printf '无内核环形缓冲区记录（来源：dmesg）'
-      return 0
-    fi
-    matched="$(grep -iE 'Out of memory|Killed process|oom-killer|invoked oom-killer|oom_reaper' <<<"${raw}" || true)"
-    if [[ -n "${matched}" ]]; then
-      awk '{a[NR]=$0} END{s=NR-19; if(s<1) s=1; for(i=s;i<=NR;i++) print a[i]}' <<<"${matched}"
-    else
-      printf '近期无 OOM Killer 记录（来源：dmesg）'
-    fi
+    if (( rc != 0 )) && [[ -z "${raw}" ]]; then printf '不可用（dmesg 无权限或查询失败）'; return 0; fi
+    [[ -n "${raw}" ]] || { printf '无内核环形缓冲区记录（来源：dmesg）'; return 0; }
+    _diag_oom_filter "${raw}" "dmesg"
     return 0
   fi
   printf '不可用（缺少 journalctl 与 dmesg）'
-  return 0
 }
 
 # ============ 状态探测：只读备份中心（菜单 9） ============
@@ -1351,19 +951,7 @@ hosts_has_hostname() {
   ' "${HOSTS_FILE}" 2>/dev/null
 }
 
-bk_list_dirs() {
-  local d name
-  local -a valid=()
-  [[ -d "${BK_ROOT}" ]] || return 0
-  while IFS= read -r d; do
-    [[ -n "${d}" ]] || continue
-    name="$(basename "${d}")"
-    [[ "${name}" =~ ^[0-9]{8}-[0-9]{6}$ ]] || continue
-    valid+=("${d}")
-  done < <(find "${BK_ROOT}" -mindepth 1 -maxdepth 1 -type d 2>/dev/null || true)
-  (( ${#valid[@]} > 0 )) || return 0
-  printf '%s\n' "${valid[@]}" | LC_ALL=C sort -r
-}
+bk_list_dirs() { _bk_dirs -r; }
 
 bk_list_files() {
   local dir="$1"
@@ -1396,29 +984,5 @@ bk_target_path() {
   esac
 }
 
-# ============ 交互原语（显示层） ============
-# 显示宽度写入全局 DW：CJK/全角按 2 列，不依赖 wc 或 locale 子进程
-_disp_w() {
-  local s="$1" i=0 w=0 c n
-  while (( i < ${#s} )); do
-    c="${s:i:1}"
-    printf -v n '%d' "'${c}"
-    (( n < 0 )) && n=$(( n + 256 ))
-    if (( n < 128 )); then
-      w=$((w+1)); i=$((i+1))
-    elif (( n <= 255 )); then
-      # C locale：按 UTF-8 字节序列长度推进，宽字符仍按 2 列
-      if (( n >= 240 )); then w=$((w+2)); i=$((i+4))
-      elif (( n >= 224 )); then w=$((w+2)); i=$((i+3))
-      elif (( n >= 192 )); then w=$((w+1)); i=$((i+2))
-      else w=$((w+1)); i=$((i+1)); fi
-    else
-      if (( (n>=0x1100&&n<=0x115F) || (n>=0x2E80&&n<=0xA4CF) || (n>=0xAC00&&n<=0xD7A3) \
-             || (n>=0xF900&&n<=0xFAFF) || (n>=0xFE30&&n<=0xFE6F) || (n>=0xFF00&&n<=0xFF60) \
-             || (n>=0xFFE0&&n<=0xFFE6) )); then w=$((w+2)); else w=$((w+1)); fi
-      i=$((i+1))
-    fi
-  done
-  DW="${w}"
-}
+
 

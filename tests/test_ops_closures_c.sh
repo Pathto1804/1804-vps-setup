@@ -8,16 +8,6 @@ source "${REPO_ROOT}/tests/lib/mock_env.sh"
 setup_test_env
 load_script_functions "${REPO_ROOT}/00-tui.sh"
 
-contains_str() {
-  local haystack="$1" needle="$2" msg="$3"
-  if [[ "${haystack}" == *"${needle}"* ]]; then
-    TEST_PASS=$((TEST_PASS + 1))
-  else
-    TEST_FAIL=$((TEST_FAIL + 1))
-    printf 'FAIL: %s (缺少 [%s])\n' "${msg}" "${needle}" >&2
-  fi
-}
-
 # ============ 1. IPv4 / IPv6 / CIDR 校验器正反用例 ============
 assert_rc 0 v_ip "192.0.2.1"
 assert_rc 0 v_ip "0.0.0.0"
@@ -118,13 +108,7 @@ assert_eq "$(jail_val ignoreip)" "127.0.0.1/8 ::1 203.0.113.10" "首次添加白
 assert_eq "$(jail_val bantime)" "43200" "更新 ignoreip 时保留原 bantime"
 assert_eq "$(jail_val findtime)" "300" "更新 ignoreip 时保留原 findtime"
 assert_eq "$(jail_val maxretry)" "5" "更新 ignoreip 时保留原 maxretry"
-jail_bak="$(find "${BK_ROOT}" -type f -name 'jail.local' | head -n 1 || true)"
-if [[ -n "${jail_bak}" ]] && grep -qxF "bantime = 43200" "${jail_bak}"; then
-  TEST_PASS=$((TEST_PASS + 1))
-else
-  TEST_FAIL=$((TEST_FAIL + 1))
-  printf 'FAIL: 更新 ignoreip 前应先备份原 jail.local\n' >&2
-fi
+assert_backup_has "${BK_ROOT}" jail.local "bantime = 43200" "更新 ignoreip 前应先备份原 jail.local"
 
 # 2b. 添加 IPv6 CIDR 白名单
 assert_rc 0 act f2b_do_ignoreip <<< $'1\n2001:db8::/32\ny\n'
@@ -134,7 +118,7 @@ assert_eq "$(jail_val ignoreip)" "127.0.0.1/8 ::1 203.0.113.10 2001:db8::/32" "�
 : > "${SYSCTL_LOG}"
 dup_out="$(printf '1\n203.0.113.10\n' | act f2b_do_ignoreip 2>&1)"
 assert_eq "$?" "0" "重复白名单条目返回 0"
-contains_str "${dup_out}" "已在白名单中" "重复条目提示已存在"
+assert_contains "${dup_out}" "已在白名单中" "重复条目提示已存在"
 assert_rc 1 grep -qF "restart fail2ban" "${SYSCTL_LOG}"
 
 # 2d. 修改 bantime/findtime/maxretry 时已有 ignoreip 不被覆盖丢失（f2b_do_params + f2b_apply）
@@ -149,7 +133,7 @@ assert_eq "$(jail_val ignoreip)" "127.0.0.1/8 ::1 203.0.113.10 2001:db8::/32" "f
 # 2e. 移除回环条目 ::1 时触发警告，答 n 取消保留
 rm_loop_out="$(printf '2\n2\nn\n' | act f2b_do_ignoreip 2>&1)"
 assert_eq "$?" "0" "取消移除回环条目返回 0"
-contains_str "${rm_loop_out}" "回环地址" "移除 ::1 前给出回环警告"
+assert_contains "${rm_loop_out}" "回环地址" "移除 ::1 前给出回环警告"
 assert_eq "$(jail_val ignoreip)" "127.0.0.1/8 ::1 203.0.113.10 2001:db8::/32" "答 n 后白名单完整保留"
 
 # 2f. 移除第 3 条 203.0.113.10
@@ -158,10 +142,9 @@ assert_eq "$(jail_val ignoreip)" "127.0.0.1/8 ::1 2001:db8::/32" "移除第 3 �
 
 # 2g. fail closed：sshd 端口不可读时拒绝修改 jail.local
 SSHD_FAIL=1
-rc=0
-fc_out="$(printf '1\n198.51.100.5\ny\n' | act f2b_do_ignoreip 2>&1)" || rc=$?
-assert_eq "${rc}" "1" "sshd -T 失败时 f2b_do_ignoreip 严格 fail closed 返回 1"
-contains_str "${fc_out}" "拒绝写入" "fail closed 输出拒绝写入提示"
+run_cap act f2b_do_ignoreip <<< $'1\n198.51.100.5\ny\n'
+assert_eq "${CAP_RC}" "1" "sshd -T 失败时 f2b_do_ignoreip 严格 fail closed 返回 1"
+assert_contains "${CAP_OUT}" "拒绝写入" "fail closed 输出拒绝写入提示"
 assert_eq "$(jail_val ignoreip)" "127.0.0.1/8 ::1 2001:db8::/32" "fail closed 时 jail.local 未被篡改"
 SSHD_FAIL=0
 
@@ -170,7 +153,7 @@ SSHD_FAIL=0
 # 非法输入先被校验拒绝，随后输入合法 IPv6 完成封禁
 ban_out="$(printf '1\nnot-an-ip\n2001:db8::99\ny\n' | act f2b_do_ban 2>&1)"
 assert_eq "$?" "0" "f2b_do_ban 封禁 IPv6 返回 0"
-contains_str "${ban_out}" "IP 格式不合法" "非法 IP 先被校验提示"
+assert_contains "${ban_out}" "IP 格式不合法" "非法 IP 先被校验提示"
 assert_rc 0 grep -qxF "set sshd banip 2001:db8::99" "${F2B_LOG}"
 assert_rc 1 grep -qF "not-an-ip" "${F2B_LOG}"
 
@@ -180,8 +163,6 @@ assert_rc 0 grep -qxF "set sshd unbanip 2001:db8::99" "${F2B_LOG}"
 
 # ============ 4. f2b_menu 状态头展示 ignoreip 白名单 ============
 menu_out="$(COLUMNS=80 act f2b_menu <<< $'0\n' 2>&1)"
-contains_str "${menu_out}" "白名单" "f2b_menu 状态栏包含白名单行"
-contains_str "${menu_out}" "2001:db8::/32" "f2b_menu 状态栏展示已配置白名单"
-contains_str "${menu_out}" "管理白名单" "f2b_menu 操作列表包含管理白名单项"
+assert_contains_all "${menu_out}" "f2b_menu" "白名单" "2001:db8::/32" "管理白名单"
 
 finish_test_file "test_ops_closures_c"
