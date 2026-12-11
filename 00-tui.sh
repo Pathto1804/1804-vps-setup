@@ -2483,18 +2483,31 @@ gen_random_pw() {
 }
 
 user_do_sudo() {
-  local u f st new
+  local mode="toggle" u f st new
+  case "${1:-}" in
+    "")       ;;
+    --enable) mode="enable" ;;
+    *)        die_action "user_do_sudo 未知参数：$1"; return 1 ;;
+  esac
   need_admin || return 1
   u="${ADMIN_USER}"
   f="${SUDOERS_D_DIR}/${u}"
   st="$(sudo_state "${u}")"
-  case "${st}" in
-    unknown) warn "无法查询 ${u} 的 sudo 有效权限（sudo -l 失败），拒绝切换"; return 1 ;;
-    yes) new="no" ;;
-    *)   new="yes" ;;
-  esac
-  log "sudo 免密当前有效状态：${st}（本项目管理的文件：${f}）"
-  if ! ask_yesno "把 sudo 免密从 ${st} 切换为 ${new}？" n; then return 0; fi
+  if [[ "${mode}" == "enable" ]]; then
+    case "${st}" in
+      unknown) warn "无法查询 ${u} 的 sudo 有效权限（sudo -l 失败），拒绝开启"; return 1 ;;
+      yes)     log "sudo 免密：已开启（已满足）"; return 0 ;;
+      *)       new="yes" ;;
+    esac
+  else
+    case "${st}" in
+      unknown) warn "无法查询 ${u} 的 sudo 有效权限（sudo -l 失败），拒绝切换"; return 1 ;;
+      yes) new="no" ;;
+      *)   new="yes" ;;
+    esac
+    log "sudo 免密当前有效状态：${st}（本项目管理的文件：${f}）"
+    if ! ask_yesno "把 sudo 免密从 ${st} 切换为 ${new}？" n; then return 0; fi
+  fi
   if [[ "${new}" == "yes" ]]; then
     backup_file "${f}" >/dev/null || true
     if ! printf '%s ALL=(ALL) NOPASSWD: ALL\n' "${u}" > "${f}"; then
@@ -5947,13 +5960,15 @@ do_standard_init() {
   fi
   local sudo_st
   sudo_st="$(sudo_state "${ADMIN_USER}")"
-  log "sudo 免密当前有效状态：${sudo_st}"
   if [[ "${sudo_st}" == "yes" ]]; then
     log "sudo 免密：已开启（已满足）"
-  elif ask_yesno "开启 sudo 免密（NOPASSWD）？" n; then
-    if ! user_do_sudo; then
-      flow_abort "sudo 免密配置未成功，未继续"
-      return 1
+  else
+    log "sudo 免密当前有效状态：${sudo_st}"
+    if ask_yesno "开启 sudo 免密（NOPASSWD）？" n; then
+      if ! user_do_sudo --enable; then
+        flow_abort "sudo 免密配置未成功，未继续"
+        return 1
+      fi
     fi
   fi
   if [[ "$(ak_count)" -eq 0 ]]; then

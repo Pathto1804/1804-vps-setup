@@ -975,13 +975,15 @@ do_standard_init() {
   fi
   local sudo_st
   sudo_st="$(sudo_state "${ADMIN_USER}")"
-  log "sudo 免密当前有效状态：${sudo_st}"
   if [[ "${sudo_st}" == "yes" ]]; then
     log "sudo 免密：已开启（已满足）"
-  elif ask_yesno "开启 sudo 免密（NOPASSWD）？" n; then
-    if ! user_do_sudo; then
-      flow_abort "sudo 免密配置未成功，未继续"
-      return 1
+  else
+    log "sudo 免密当前有效状态：${sudo_st}"
+    if ask_yesno "开启 sudo 免密（NOPASSWD）？" n; then
+      if ! user_do_sudo --enable; then
+        flow_abort "sudo 免密配置未成功，未继续"
+        return 1
+      fi
     fi
   fi
   if [[ "$(ak_count)" -eq 0 ]]; then
