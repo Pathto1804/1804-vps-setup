@@ -11,64 +11,33 @@ draw_main_menu() {
   swap_s="$(swap_summary)"
   cc="$(bbr_cc)"
 
-  if [[ -n "${sshp}" ]]; then
-    st_ssh="$(ui_badge ok "${sshp}")"
-  else
-    st_ssh="$(ui_badge err "未知（sshd -T 失败）")"
-  fi
+  if [[ -n "${sshp}" ]]; then st_ssh="$(ui_badge ok "${sshp}")"
+  else st_ssh="$(ui_badge err "未知（sshd -T 失败）")"; fi
 
-  case "${fw_s}" in
-    active) st_ufw="$(ui_badge ok "active")" ;;
-    未安装) st_ufw="$(ui_badge none "未安装")" ;;
-    *)      st_ufw="$(ui_badge warn "${fw_s}")" ;;
-  esac
+  st_ufw="$(ui_badge_fw "${fw_s}")"
 
   if [[ -n "${ADMIN_USER}" ]] && user_exists "${ADMIN_USER}"; then admin_ok=1; fi
-  if (( admin_ok )); then
-    st_adm="$(ui_badge ok "${ADMIN_USER}")"
-  elif [[ -n "${ADMIN_USER}" ]]; then
-    st_adm="$(ui_badge err "${ADMIN_USER}（不存在）")"
-  else
-    st_adm="$(ui_badge none "未确定（按需选择）")"
-  fi
+  if (( admin_ok )); then st_adm="$(ui_badge ok "${ADMIN_USER}")"
+  elif [[ -n "${ADMIN_USER}" ]]; then st_adm="$(ui_badge err "${ADMIN_USER}（不存在）")"
+  else st_adm="$(ui_badge none "未确定（按需选择）")"; fi
 
-  if (( admin_ok )) && [[ "${keys}" -gt 0 ]]; then
-    st_key="$(ui_badge ok "${keys} 把")"
-  elif (( admin_ok )); then
-    st_key="$(ui_badge warn "0 把")"
-  else
-    st_key="$(ui_badge none "—")"
-  fi
+  if (( admin_ok )) && [[ "${keys}" -gt 0 ]]; then st_key="$(ui_badge ok "${keys} 把")"
+  elif (( admin_ok )); then st_key="$(ui_badge warn "0 把")"
+  else st_key="$(ui_badge none "—")"; fi
 
   if f2b_installed; then
-    if fail2ban-client status sshd >/dev/null 2>&1; then
-      st_f2b="$(ui_badge ok "sshd jail 运行中")"
-    else
-      st_f2b="$(ui_badge warn "已安装，jail 未就绪")"
-    fi
+    fail2ban-client status sshd >/dev/null 2>&1 \
+      && st_f2b="$(ui_badge ok "sshd jail 运行中")" \
+      || st_f2b="$(ui_badge warn "已安装，jail 未就绪")"
   else
     st_f2b="$(ui_badge none "未安装")"
   fi
 
-  if [[ "${swap_s}" != "未启用" ]]; then
-    st_swap="$(ui_badge ok "${swap_s}")"
-  else
-    st_swap="$(ui_badge none "未启用")"
-  fi
+  if [[ "${swap_s}" != "未启用" ]]; then st_swap="$(ui_badge ok "${swap_s}")"
+  else st_swap="$(ui_badge none "未启用")"; fi
 
-  if [[ "${cc}" == "bbr" ]]; then
-    st_bbr="$(ui_badge ok "bbr")"
-  elif [[ "${cc}" == "未知" ]]; then
-    st_bbr="$(ui_badge none "未知")"
-  else
-    st_bbr="$(ui_badge warn "${cc}")"
-  fi
-
-  if ua_enabled; then
-    st_ua="$(ui_badge ok "已启用")"
-  else
-    st_ua="$(ui_badge none "未启用")"
-  fi
+  st_bbr="$(ui_badge_bbr "${cc}")"
+  ua_enabled && st_ua="$(ui_badge ok "已启用")" || st_ua="$(ui_badge none "未启用")"
 
   scr_clear
   ui_banner "${APP_VERSION}" "原生状态 · 无私有配置 · Debian/Ubuntu 运维工具箱"
