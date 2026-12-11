@@ -91,7 +91,8 @@ jobs:
       - name: Skip container smoke on docs-only changes
         if: needs.changes.outputs.docs_only == 'true'
         shell: bash
-        run: echo "Docs-only change: skipping Debian 12 apt/test smoke."
+        run: |
+          echo "Docs-only change: skipping Debian 12 apt/test smoke."
 
       - uses: actions/checkout@v7
         if: needs.changes.outputs.docs_only != 'true'
