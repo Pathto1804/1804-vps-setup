@@ -908,7 +908,7 @@ do_standard_init() {
     log "有效时区与 NTP 已满足"
   else
     printf '  NTP： %s\n' "$(ui_no '未激活 ⚠')"
-    warn "本程序不修改 NTP。请在另一个终端处理并检查 timedatectl；时区菜单只修改时区。"
+    warn "本程序不修改 NTP。可回主菜单 3（项 3）启用修复，或在另一个终端处理并检查 timedatectl。"
     scr_pause "完成后按回车重新检测（Ctrl-C 中止）…"
     if ! ntp_active; then
       flow_abort "NTP 仍未 active，未继续后续步骤"
@@ -1002,9 +1002,17 @@ do_standard_init() {
   else
     log "authorized_keys 已有 $(ak_count) 把公钥（已满足）"
   fi
+  local cur_eff cur_au
+  cur_eff="$(ssh_eff)"
   if ssh_root_only_allowusers; then
     flow_abort "sshd 有效 AllowUsers 仅允许 root；当前策略阻止 ${ADMIN_USER} 登录，未进行 SSH 加固"
     printf '  请先确保非 root 用户 %s 在现有 AllowUsers 规则中获准登录，保留当前 root 会话，验证该用户的密钥登录后再重跑。\n' "${ADMIN_USER}"
+    return 1
+  fi
+  if [[ -n "${cur_eff}" ]] && ssh_allowusers_has_directive "${cur_eff}" && ! user_in_allowusers "${ADMIN_USER}" "${cur_eff}"; then
+    cur_au="$(sshd_allowusers_raw "${cur_eff}")"
+    flow_abort "sshd 有效 AllowUsers（${cur_au}）未包含 ${ADMIN_USER}；该用户无法通过第 4 步 SSH 密钥登录验证"
+    printf '  请重跑并在第 4 步选择白名单内已有用户，或先在现有 AllowUsers 中放行 %s 并验证登录后再继续。\n' "${ADMIN_USER}"
     return 1
   fi
   cur="$(sshd_port)"

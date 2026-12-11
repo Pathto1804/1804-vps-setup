@@ -2598,10 +2598,10 @@ user_do_password() {   # 标准初始化第 4 步直接调用：为 ADMIN_USER �
   need_admin || return 1
   ui_item 1 "自己输入（转发 passwd）"
   ui_item 2 "生成随机密码（22 位，仅显示一次）"
-  ui_quit
-  ask_menu "选择" 2
+  ui_quit "取消"
+  ask_menu "选择" 2 "取消"
   op="${UI_REPLY}"
-  [[ "${op}" == "0" ]] && return 0
+  [[ "${op}" == "0" ]] && { warn "已取消设置密码"; return 1; }
   if [[ "${op}" == "2" ]]; then
     _user_pw_random "${ADMIN_USER}"
   else
@@ -2827,6 +2827,7 @@ user_do_key_add() {
   need_admin || return 1
   printf '粘贴公钥（每行一个，输入空行结束）：\n'
   while IFS= read -r line; do
+    line="${line%$'\r'}"
     [[ -z "${line}" ]] && break
     if ! v_pubkey "${line}" >/dev/null 2>&1; then
       warn "跳过非法公钥行：${line:0:40}"
@@ -3497,15 +3498,25 @@ ssh_harden() {   # ssh_harden <目标端口>：写 drop-in + 双闸门；成功 
     return 1
   fi
 
-  # sshd -T 验证实际生效值
-  actual="$(sshd_port)"
+  # sshd -T 验证实际生效值（端口、禁密码、禁 root 登录）
+  local eff_after pwd_after root_after
+  eff_after="$(ssh_eff)"
+  actual="$(sshd_port "${eff_after}")"
   if [[ "${actual}" != "${target}" ]]; then
     ssh_harden_restore_hard "${hard_existed}" "${prev_bak}"
     die_action "sshd -T 实际端口 ${actual:-未知} != 期望 ${target}（已还原 ${HARD}）"
-    warn "多半是 ${SSHD_D}/ 下的覆盖文件抢了优先权（先出现者优先）；请检查后重试"
+    warn "多半是 ${SSHD_D}/ 下的覆盖文件或 ${SSHD_CFG} 前置指令抢了优先权（先出现者优先）；请检查后重试"
     return 1
   fi
-  log "sshd -T 确认：端口 ${actual}、debug 通过"
+  pwd_after="$(eff_val "${eff_after}" passwordauthentication)"
+  root_after="$(eff_val "${eff_after}" permitrootlogin)"
+  if [[ "${pwd_after}" != "no" || "${root_after}" != "no" ]]; then
+    ssh_harden_restore_hard "${hard_existed}" "${prev_bak}"
+    die_action "sshd -T 生效策略未达标（PasswordAuthentication=${pwd_after}，PermitRootLogin=${root_after}，已还原 ${HARD}）"
+    warn "多半是 ${SSHD_D}/ 中排序在 01- 之前的配置或 ${SSHD_CFG} 在 Include 之前已设置同名指令（先出现者优先）；请检查后重试"
+    return 1
+  fi
+  log "sshd -T 确认：端口 ${actual}、禁密码/禁 root 生效、debug 通过"
 
   # 闸门一：密钥登录验证（铁律 2）
   if [[ "${HARDEN_ALLOWUSERS}" == *" "* ]]; then
@@ -6083,7 +6094,7 @@ do_standard_init() {
     log "有效时区与 NTP 已满足"
   else
     printf '  NTP： %s\n' "$(ui_no '未激活 ⚠')"
-    warn "本程序不修改 NTP。请在另一个终端处理并检查 timedatectl；时区菜单只修改时区。"
+    warn "本程序不修改 NTP。可回主菜单 3（项 3）启用修复，或在另一个终端处理并检查 timedatectl。"
     scr_pause "完成后按回车重新检测（Ctrl-C 中止）…"
     if ! ntp_active; then
       flow_abort "NTP 仍未 active，未继续后续步骤"
@@ -6177,9 +6188,17 @@ do_standard_init() {
   else
     log "authorized_keys 已有 $(ak_count) 把公钥（已满足）"
   fi
+  local cur_eff cur_au
+  cur_eff="$(ssh_eff)"
   if ssh_root_only_allowusers; then
     flow_abort "sshd 有效 AllowUsers 仅允许 root；当前策略阻止 ${ADMIN_USER} 登录，未进行 SSH 加固"
     printf '  请先确保非 root 用户 %s 在现有 AllowUsers 规则中获准登录，保留当前 root 会话，验证该用户的密钥登录后再重跑。\n' "${ADMIN_USER}"
+    return 1
+  fi
+  if [[ -n "${cur_eff}" ]] && ssh_allowusers_has_directive "${cur_eff}" && ! user_in_allowusers "${ADMIN_USER}" "${cur_eff}"; then
+    cur_au="$(sshd_allowusers_raw "${cur_eff}")"
+    flow_abort "sshd 有效 AllowUsers（${cur_au}）未包含 ${ADMIN_USER}；该用户无法通过第 4 步 SSH 密钥登录验证"
+    printf '  请重跑并在第 4 步选择白名单内已有用户，或先在现有 AllowUsers 中放行 %s 并验证登录后再继续。\n' "${ADMIN_USER}"
     return 1
   fi
   cur="$(sshd_port)"
