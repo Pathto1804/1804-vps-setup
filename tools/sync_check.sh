@@ -59,18 +59,14 @@ fi
 norm_list() { tr ' ' '\n' | awk 'NF' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ *$//'; }
 BASE_LIST="$(sed -n 's/^BASE="\(.*\)"$/\1/p' "${ENTRY}" | norm_list || true)"
 EXTRA_LIST="$(sed -n 's/^TOOLS_EXTRA_DEFAULT="\(.*\)"$/\1/p' "${ENTRY}" | norm_list || true)"
-README_BASE_RAW="$(grep -o '`sudo ca-certificates[^`]*`' README.md || true)"
-README_BASE="$(sed -n '1p' <<< "${README_BASE_RAW}" | tr -d '`' | norm_list || true)"
-README_EXTRA_RAW="$(grep -o '默认 `jq [^`]*`' README.md || true)"
-README_EXTRA="$(sed -n '1p' <<< "${README_EXTRA_RAW}" | sed 's/默认 //' | tr -d '`' | norm_list || true)"
-TUT_LIST="$(sed -n '/^apt install -y sudo ca-certificates/,/[^\\]$/p' docs/tutorial.md \
+README_BASE="$(sed -n 's/.*必要项：`\([^`]*\)`.*/\1/p' README.md | head -n 1 | norm_list || true)"
+README_EXTRA="$(sed -n 's/.*可选工具默认 `\([^`]*\)`.*/\1/p' README.md | head -n 1 | norm_list || true)"
+TUT_LIST="$(awk '/^### 基础工具/{in_sec=1; next} in_sec && /^apt install -y /{in_apt=1} in_apt{print; if ($0 !~ /\\$/) exit}' docs/tutorial.md \
             | tr -d '\\' | sed 's/^apt install -y //' | norm_list || true)"
 EXPECT_ALL="$(printf '%s %s' "${BASE_LIST}" "${EXTRA_LIST}" | norm_list || true)"
 COMFY_LIST="$(sed -n 's/^COMFY_BASE="\(.*\)"$/\1/p' "${COMFY_ENTRY}" | norm_list || true)"
-README_COMFY_RAW="$(grep -o '`git curl[^`]*`' README.md || true)"
-README_COMFY="$(sed -n '1p' <<< "${README_COMFY_RAW}" | tr -d '`' | norm_list || true)"
-COMFY_DOC_RAW="$(grep -o '`git curl[^`]*`' comfyui-docs/README.md 2>/dev/null || true)"
-COMFY_DOC_LIST="$(sed -n '1p' <<< "${COMFY_DOC_RAW}" | tr -d '`' | norm_list || true)"
+README_COMFY="$(sed -n 's/.*ComfyUI 基础包：`\([^`]*\)`.*/\1/p' README.md | head -n 1 | norm_list || true)"
+COMFY_DOC_LIST="$(sed -n 's/.*ComfyUI 基础包：`\([^`]*\)`.*/\1/p' comfyui-docs/README.md 2>/dev/null | head -n 1 | norm_list || true)"
 
 check_list() {   # check_list <名称> <脚本侧> <文档侧>
   [[ "$2" == "$3" ]] && return 0

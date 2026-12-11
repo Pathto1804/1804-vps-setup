@@ -13,7 +13,9 @@ bash tests/run.sh                                     # 隔离打桩与 CLI 元�
 # 真机验收：Snapshot 保护的 VPS 上走全流程（改标准初始化或 UFW/SSH 行为时必须）
 ```
 
-`.github/workflows/ci.yml` 在每次提交/PR 自动跑通 Ubuntu 环境上述检查与 Debian 12 容器包名冒烟；推送 `v*.*.*` Tag 时由 `.github/workflows/release.yml` 校验版本并发布附带 `SHA256SUMS` 的 Release。
+`.github/workflows/ci.yml` 在每次提交/PR 自动跑通 Ubuntu 环境上述检查与 Debian 12 容器包名冒烟（纯文档改动仅跑 `sync_check.sh`，跳过容器 apt 与全量测试但仍上报状态以满足 Ruleset）；推送 `v*.*.*` Tag 时由 `.github/workflows/release.yml` 校验版本并发布附带 `SHA256SUMS` 的 Release。
+
+本地 Git 工作流可通过 `bash tools/install_hooks.sh` 一次启用 `tools/hooks/pre-push`、仓库级 `fetch.prune=true` 与 `pull.ff=only`：`pre-push` 会拦截直推 `main`，优先通过 WSL 加速执行 `tests/run.sh`（可用 `PRE_PUSH_NO_WSL=1` 关闭），自动查找 Windows `shellcheck.exe`，并在仅改文档/CI 配置时跳过耗时测试（可用 `PRE_PUSH_FULL=1` 强制全量）。开始新改动前建议先从同步后的 `main` 切出 `feat/...` / `fix/...` / `chore/...` 分支再提交。
 
 ## 改动类型与必须动作
 
@@ -28,6 +30,7 @@ bash tests/run.sh                                     # 隔离打桩与 CLI 元�
 | 重新引入任何项目私有状态文件 | 不允许。`sync_check` 会拦截 `/root/.vps-init.conf` 引用；要改这条约束先写 ADR |
 | 新架构决策 | 新建 `docs/adr/000N-*.md`，把被取代的旧 ADR 状态改为「已被 ADR-000N 取代」，再回填 `architecture.md` 结论段 |
 | 改 ComfyUI 脚本 | 同步 `comfyui-docs/codewiki/features.md`/`architecture.md`、根 README、`comfyui-docs/README.md`；验收见 `comfyui-docs/codewiki/development.md` |
+| 增删或重命名 `.github/workflows/ci.yml` job | 同步更新 GitHub Ruleset `28780340` 的 `required_status_checks`（不能靠 `paths-ignore` 跳过，否则会被 Ruleset 永久卡住） |
 
 ## 编码约定
 
@@ -84,6 +87,7 @@ bash tests/run.sh                                     # 隔离打桩与 CLI 元�
 | 2026-11-27 | 新增 ComfyUI 第二入口 `comfyui-tui.sh`、`comfyui-docs/` 双文档树与 ADR-0004；`sync_check` 扩展为双入口 | 基础脚本的单入口与 Debian 一等约束限定 `00-tui.sh`；仓库新增第二入口 |
 | 2026-11-28 | 源码拆分为 `src/` + `tools/build.sh` 单文件构建，新增 `tests/` 打桩测试与 GitHub Actions CI（ADR-0005）；新增本地 SSH 隧道入口 `tunnel-tui.sh`（ADR-0006） | 消除双端原语手工同步；根目录入口增至三个 |
 | 2026-12-01 | 新增 MIT `LICENSE`；三入口引入统一 `APP_VERSION` 与免 root/TTY 的 `--version`/`--help`；CI 增设 macOS Bash 3.2 与 Debian 12 容器门禁，新增 Tag Release + `SHA256SUMS` 流水线 | 完成开源合规、可信版本分发与跨平台 CI 闭环 |
+| 2026-12-11 | 精简 CI 为 Ubuntu + Debian 12（移除 `macos-bash32` 及 Ruleset 对应必过项，新增纯文档变更快速通道）；`tests/run.sh` 并行执行；`pre-push` 支持 WSL 加速、Windows `shellcheck.exe` 探测与文档快速路径；`install_hooks.sh` 补仓库级 `fetch.prune`/`pull.ff` | 缩短本地推送与纯文档 PR 耗时，消除 Ruleset 与工作流隐性卡点 |
 
 
 ## 文档职责
