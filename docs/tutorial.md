@@ -114,7 +114,7 @@ timedatectl set-timezone <时区>                 # 例如 Asia/Shanghai
 timedatectl set-ntp true                        # 若 NTP 未激活且无 chrony，可先启用 systemd-timesyncd 后开启
 ```
 
-手动教程仍可使用 `timedatectl set-timezone <时区>` 输入完整名称；脚本主菜单 `3`（「主机名、时区与时间同步」）修改时区只提供 `Asia/Shanghai（推荐）`、`UTC`、`Asia/Tokyo`、`Asia/Singapore`、`Europe/London`、`America/New_York` 六个选项，并另外提供主机名修改（RFC 1123 校验 + `/etc/hosts` 备份并同步 `127.0.1.1`）与用户显式确认的手动 NTP 修复。标准初始化第 `3` 步仍只检查时区与 NTP、不自动修改 NTP 或主机名。
+手动教程仍可使用 `timedatectl set-timezone <时区>` 输入完整名称；脚本主菜单 `3`（「主机名、时区与时间同步」）修改时区只提供 `Asia/Shanghai（推荐）`、`UTC`、`Asia/Tokyo`、`Asia/Singapore`、`Europe/London`、`America/New_York` 六个选项，并另外提供主机名修改（RFC 1123 校验 + `/etc/hosts` 备份并同步 `127.0.1.1`）与用户显式确认的手动 NTP 修复。标准初始化第 `3` 步仍不自动修改 NTP 或主机名，但若检测到当前主机名尚未写入 `/etc/hosts` 回环映射（常见于 DD 重装或云内网 `.cs1local` 后缀场景），会提示确认并同步写入 `127.0.1.1`，避免后续 `sudo` 报 `unable to resolve host`。
 
 ## 4. 创建管理员用户 + 公钥
 脚本版进入菜单 `4` 或标准初始化第 4 步时，会先列出 UID 1000–59999 且 shell 可登录的现有用户，按字典序排列；`0` 固定为创建新用户，已有用户从 `1` 开始。选择 `0` 后再输入用户名并确认创建。

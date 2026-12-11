@@ -34,7 +34,7 @@
 |---|---|---|
 | 1 | 一开始询问是否换源；显示环境与当前 SSH 端口 | 必须确认初始 Snapshot、安全组端口、密钥；换源选择在 Snapshot 确认后展示免责声明与命令并询问是否直接执行（默认否，也可手动完成），拒绝 Snapshot 即中止且不改系统 |
 | 2 | `apt-get update`；`apt-get -s full-upgrade` 有事务才 `full-upgrade -y`；补齐 `BASE`（安装前确认）；选装可选工具；`ua_enable`；`maybe_reboot` | 需要重启时询问，选重启即结束；拒绝安装必要包则中止后续步骤 |
-| 3 | 检查当前时区与 NTP | 时区须是 `timedatectl list-timezones` 返回的有效值；菜单 `3` 修改时只提供固定常用选项并将 `Asia/Shanghai` 标为推荐；NTP 未 active 时暂停复检，仍未 active 即中止；不自动改 NTP |
+| 3 | 检查当前时区、NTP 与主机名 `hosts` 映射 | 时区须是 `timedatectl list-timezones` 返回的有效值；菜单 `3` 修改时只提供固定常用选项并将 `Asia/Shanghai` 标为推荐；NTP 未 active 时暂停复检，仍未 active 即中止；不自动改 NTP 或主机名；当前 RFC 1123 主机名未在 `/etc/hosts` 映射回环地址时提示确认（默认 `y`）后同步写入 `127.0.1.1` |
 | 4 | 固定选择器列出可登录用户（`0` 创建新用户，已有用户按字典序从 `1` 开始）→ `adduser` + 复查存在性 + 加入 sudo 组 → 密码 / sudo 免密 → 公钥 | 必须在新终端强制公钥登录并通过 `sudo -v`；有效 `AllowUsers` 仅允许 root 时停止，不写 SSH 加固配置 |
 | 5 | 读 sshd 实际端口；22/2222 时给随机建议并要求确认/输入目标端口，已是自定义端口则沿用 → `fw_prepare_for_ssh` → `ssh_harden` | 双闸门；闸门一/二任一拒绝即中止且不进入第 6 步；闸门二拒绝时旧端口规则保留 |
 | 6 | jail 未就绪或端口不一致才 `f2b_apply` | 读不到 sshd 端口或 jail 未就绪即中止 |
@@ -68,12 +68,12 @@
 
 ## `3` 主机名、时区与时间同步
 
-顶部状态栏实时展示主机名（`hostname` / `/proc/sys/kernel/hostname`）、当前时区（`timedatectl`）与 NTP 同步状态。标准初始化第 3 步仍保持只读检查、绝不自动修改主机名或 NTP；仅用户在本菜单显式选择对应操作时才执行写入：
+顶部状态栏实时展示主机名（`hostname` / `/proc/sys/kernel/hostname`，若 `/etc/hosts` 未映射回环地址则标黄提示 `hosts 未映射`）、当前时区（`timedatectl`）与 NTP 同步状态。标准初始化第 3 步仍不自动修改主机名或 NTP（仅在当前主机名缺少 `/etc/hosts` 回环映射时提示用户确认同步 `127.0.1.1`）；其余修改均仅在用户于本菜单显式选择对应操作时才执行写入：
 
 | 项 | 行为 | 写什么 |
 |---|---|---|
 | `1` 修改时区 | 只提供 `Asia/Shanghai（推荐）`、`UTC`、`Asia/Tokyo`、`Asia/Singapore`、`Europe/London`、`America/New_York` 六个选项；先 `backup_file /etc/localtime`，再 `timedatectl set-timezone` 并复查，失败时不自动回滚 | `/etc/localtime` |
-| `2` 修改主机名 | 校验 RFC 1123 主机名（1–64 字符，点分标签 1–63 字符，禁止首尾连字符/下划线/空格）；确认后调用 `hostnamectl set-hostname`（非 systemd 降级原子写 `/etc/hostname` + `hostname`），先 `backup_file` 再原子更新 `/etc/hosts` 的 `127.0.1.1` 行（保留其余条目与注释）并复查 | 主机名、`/etc/hosts` |
+| `2` 修改主机名 | 校验 RFC 1123 主机名（1–64 字符，点分标签 1–63 字符，禁止首尾连字符/下划线/空格）；输入相同主机名但 `/etc/hosts` 缺少映射时可确认补齐 `127.0.1.1`；确认修改时调用 `hostnamectl set-hostname`（非 systemd 降级原子写 `/etc/hostname` + `hostname`），先 `backup_file` 再原子更新 `/etc/hosts` 的 `127.0.1.1` 行（保留其余条目与注释）并复查 | 主机名、`/etc/hosts` |
 | `3` 启用 / 修复 NTP | 已为 `active` 则跳过；非 systemd 或缺 `timedatectl` 降级返回 0；优先探测已安装的 `chrony`/`chronyd`/`ntpsec`/`ntp`/`systemd-timesyncd` 并确认启用（无现成服务时需用户显式确认才安装 `systemd-timesyncd`），开启后复检 `ntp_active`；仍未激活时输出 `timedatectl status` 与容器/UDP 123 排查建议并返回 1 | 时间同步服务状态 |
 
 ## `4` 用户、密码、sudo 和密钥

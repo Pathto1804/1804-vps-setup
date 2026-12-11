@@ -394,6 +394,36 @@ sleep 1
 assert_rc 0 act user_do_sudo_menu <<< $'2\ny\n'
 assert_rc 1 test -f "${SUDOERS_D_DIR}/bob"
 
+# 5d. user_do_sudo --enable：免二次确认单向开启、已开启幂等、unknown 拒写与非法参数拦截
+: > "${CALLS_LOG}"
+enable_out="$(act user_do_sudo --enable < /dev/null 2>&1)"
+assert_eq "$?" "0" "user_do_sudo --enable 在空标准输入下直接开启成功"
+assert_rc 0 test -f "${SUDOERS_D_DIR}/bob"
+assert_rc 0 grep -qF "visudo -c" "${CALLS_LOG}"
+assert_rc 1 grep -qF "把 sudo 免密从" <<<"${enable_out}"
+
+: > "${CALLS_LOG}"
+idem_out="$(act user_do_sudo --enable < /dev/null 2>&1)"
+assert_eq "$?" "0" "user_do_sudo --enable 在已开启时幂等返回 0"
+assert_rc 0 grep -qF "已满足" <<<"${idem_out}"
+assert_rc 1 grep -qF "visudo -c" "${CALLS_LOG}"
+
+rm -f -- "${SUDOERS_D_DIR}/bob"
+cp "${STATE_DIR}/sudo_nopw" "${STATE_DIR}/sudo_nopw.bak"
+printf 'alice:yes\n' > "${STATE_DIR}/sudo_nopw"
+: > "${CALLS_LOG}"
+rc=0
+unk_out="$(act user_do_sudo --enable < /dev/null 2>&1)" || rc=$?
+mv "${STATE_DIR}/sudo_nopw.bak" "${STATE_DIR}/sudo_nopw"
+assert_eq "${rc}" "1" "user_do_sudo --enable 在 sudo_state=unknown 时拒绝写入并返回 1"
+assert_rc 0 grep -qF "拒绝开启" <<<"${unk_out}"
+assert_rc 1 test -f "${SUDOERS_D_DIR}/bob"
+
+rc=0
+bad_arg_out="$(act user_do_sudo --bogus < /dev/null 2>&1)" || rc=$?
+assert_eq "${rc}" "1" "user_do_sudo 未知参数返回 1"
+assert_rc 0 grep -qF "未知参数" <<<"${bad_arg_out}"
+
 # ============ 6. 菜单 4 项 8：删除普通用户（硬拦截 + 正常路径） ============
 # 此时可登录普通用户排序为：1) alice, 2) bob
 # 6a. 硬拦截 ①：SUDO_USER 命中

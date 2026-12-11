@@ -700,7 +700,15 @@ hostname_do_set() {
     return 0
   fi
   if [[ "${new_h}" == "${cur}" ]]; then
-    log "主机名已是 ${new_h}，未修改"
+    if hosts_has_hostname "${cur}"; then
+      log "主机名已是 ${new_h}，未修改"
+      return 0
+    fi
+    if ask_yesno "主机名已是 ${cur}，但 ${HOSTS_FILE} 缺少映射；现在同步写入 ${HOSTS_FILE}？" y; then
+      hostname_sync_hosts "${cur}" || return 1
+    else
+      log "未修改主机名与 ${HOSTS_FILE}"
+    fi
     return 0
   fi
   if ! ask_yesno "确认将主机名从 ${cur} 改为 ${new_h}（并同步更新 ${HOSTS_FILE}）？" n; then
@@ -816,8 +824,10 @@ timezone_menu() {
     current="$(cur_tz)"
     if [[ "${hostn}" == "不可用" || -z "${hostn}" ]]; then
       st_host="$(ui_badge warn "${hostn:-不可用}")"
-    else
+    elif hosts_has_hostname "${hostn}"; then
       st_host="$(ui_badge ok "${hostn}")"
+    else
+      st_host="$(ui_badge warn "${hostn}（hosts 未映射）")"
     fi
     if [[ "${current}" == "未知" || -z "${current}" ]]; then
       st_tz="$(ui_badge warn "${current:-未知}")"
@@ -933,6 +943,22 @@ do_standard_init() {
     fi
     log "有效时区与 NTP 已达标"
   fi
+  local cur_host
+  cur_host="$(sys_hostname)"
+  if [[ -z "${cur_host}" || "${cur_host}" == "不可用" ]]; then
+    warn "无法读取当前主机名，跳过 ${HOSTS_FILE} 映射检查"
+  elif hosts_has_hostname "${cur_host}"; then
+    log "主机名与 hosts 映射：${cur_host}（已满足）"
+  elif ! v_hostname "${cur_host}" >/dev/null 2>&1; then
+    warn "当前主机名 ${cur_host} 不符合 RFC 1123，请稍后在主菜单 3 重设主机名以同步 ${HOSTS_FILE}"
+  else
+    warn "当前主机名 ${cur_host} 未在 ${HOSTS_FILE} 中映射（后续 sudo 可能提示 unable to resolve host）"
+    if ask_yesno "现在将 ${cur_host} 同步写入 ${HOSTS_FILE}（127.0.1.1）？" y; then
+      hostname_sync_hosts "${cur_host}" || warn "同步 ${HOSTS_FILE} 失败（可稍后在菜单 3 手动处理）"
+    else
+      warn "已跳过 ${HOSTS_FILE} 同步（可稍后在菜单 3 修改主机名并同步 hosts）"
+    fi
+  fi
 
 
   # ---- 步骤 4：管理员账号、密码、sudo、公钥 ----
@@ -975,13 +1001,15 @@ do_standard_init() {
   fi
   local sudo_st
   sudo_st="$(sudo_state "${ADMIN_USER}")"
-  log "sudo 免密当前有效状态：${sudo_st}"
   if [[ "${sudo_st}" == "yes" ]]; then
     log "sudo 免密：已开启（已满足）"
-  elif ask_yesno "开启 sudo 免密（NOPASSWD）？" n; then
-    if ! user_do_sudo; then
-      flow_abort "sudo 免密配置未成功，未继续"
-      return 1
+  else
+    log "sudo 免密当前有效状态：${sudo_st}"
+    if ask_yesno "开启 sudo 免密（NOPASSWD）？" n; then
+      if ! user_do_sudo --enable; then
+        flow_abort "sudo 免密配置未成功，未继续"
+        return 1
+      fi
     fi
   fi
   if [[ "$(ak_count)" -eq 0 ]]; then
