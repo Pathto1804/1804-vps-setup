@@ -88,8 +88,9 @@ _ssh_harden_abort() {
   return 1
 }
 
-ssh_harden() {   # ssh_harden <目标端口>：写 drop-in + 双闸门；成功 0，拒绝 1
-  local target="$1" cur actual listening ports migration=0 HARDEN_ALLOWUSERS="" eff_now login_hint_user gate1_prompt
+ssh_harden() {   # ssh_harden <目标端口> [--key-verified]：写 drop-in + 闸门；成功 0，拒绝 1
+  local target="$1" key_verified=0 cur actual listening ports migration=0 HARDEN_ALLOWUSERS="" eff_now login_hint_user gate1_prompt
+  [[ "${2:-}" == "--key-verified" ]] && key_verified=1
   local hard_existed=0 prev_bak="" port_listening=1 desired eff_after pwd_after root_after
   [[ -f "${SSHD_CFG}" ]] || { die_action "未找到 ${SSHD_CFG}"; return 1; }
   grep -qiE '^[[:space:]]*Include[[:space:]]' "${SSHD_CFG}" \
@@ -144,16 +145,20 @@ ssh_harden() {   # ssh_harden <目标端口>：写 drop-in + 双闸门；成功 
   }
   log "sshd -T 确认：端口 ${actual}、禁密码/禁 root 生效、debug 通过"
 
-  # 闸门一：密钥登录验证（铁律 2）
-  if [[ "${HARDEN_ALLOWUSERS}" == *" "* ]]; then
-    gate1_prompt="已确认白名单用户（${HARDEN_ALLOWUSERS}）均可通过密钥登录且具备 sudo 权限吗？"
+  # 闸门一：密钥登录验证（铁律 2；标准初始化第 4 步已验证单用户时跳过重复确认）
+  if (( key_verified )) && [[ "${HARDEN_ALLOWUSERS}" != *" "* ]]; then
+    log "第 4 步已验证 ${HARDEN_ALLOWUSERS%%@*} 密钥登录与 sudo，跳过重复闸门"
   else
-    gate1_prompt="已用新终端验证过 ${HARDEN_ALLOWUSERS%%@*} 的密钥登录吗？"
-  fi
-  if ! ask_yesno "${gate1_prompt}" n; then
-    ssh_harden_restore_hard "${hard_existed}" "${prev_bak}"
-    warn "先验证密钥登录再加固。已还原 ${HARD} 且未 reload ssh，当前 ssh 配置未变，可安全返回"
-    return 1
+    if [[ "${HARDEN_ALLOWUSERS}" == *" "* ]]; then
+      gate1_prompt="已确认白名单用户（${HARDEN_ALLOWUSERS}）均可通过密钥登录且具备 sudo 权限吗？"
+    else
+      gate1_prompt="已用新终端验证过 ${HARDEN_ALLOWUSERS%%@*} 的密钥登录吗？"
+    fi
+    if ! ask_yesno "${gate1_prompt}" n; then
+      ssh_harden_restore_hard "${hard_existed}" "${prev_bak}"
+      warn "先验证密钥登录再加固。已还原 ${HARD} 且未 reload ssh，当前 ssh 配置未变，可安全返回"
+      return 1
+    fi
   fi
 
   # Ubuntu 22.10+ ssh.socket 会覆盖 sshd_config Port；统一转回标准 ssh.service
