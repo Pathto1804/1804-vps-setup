@@ -45,26 +45,12 @@ STARTD_LOG_FILE="${STARTD_LOG_DIR}/comfyui.log"
 PORT=8188
 
 # 本次进程内的选择；不落盘
-CPU_MODE=0
-CPU_MODE_DECIDED=0
-ACCESS_MODE=""
-PY_VER="3.13"
-CONDA_ENV_NAME="comfyui"
-CUSTOM_TARGET_SET=0
-DRIVER_CHANGED=0
-AUTOSTART_CHANGED=0
-TMPD=""
-UI_REPLY=""
-MAIN_REPLY=""
-DW=0
-declare -a COMFY_ARGS=()
-declare -a COMFY_EXTRA_ARGS=()
-declare -a CMD_WORDS=()
+CPU_MODE=0; CPU_MODE_DECIDED=0; ACCESS_MODE=""
+PY_VER="3.13"; CONDA_ENV_NAME="comfyui"; CUSTOM_TARGET_SET=0
+DRIVER_CHANGED=0; AUTOSTART_CHANGED=0
+TMPD=""; UI_REPLY=""; MAIN_REPLY=""
+declare -a COMFY_ARGS=() COMFY_EXTRA_ARGS=() CMD_WORDS=()
 
-cleanup() {
-  if [[ -n "${TMPD}" && -d "${TMPD}" ]]; then
-    rm -rf -- "${TMPD}"
-  fi
-}
+cleanup() { [[ -n "${TMPD}" && -d "${TMPD}" ]] && rm -rf -- "${TMPD}"; return 0; }
 trap cleanup EXIT
 

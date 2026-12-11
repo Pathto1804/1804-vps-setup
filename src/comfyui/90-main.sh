@@ -62,7 +62,7 @@ draw_main_menu() {
   ui_sep
   ui_kv "GPU" "$(gpu_header)"
   ui_kv "磁盘" "$(disk_avail_gb) GB 可用"
-  ui_kv "Conda" "$(miniforge_ok && printf '已安装' || printf '未安装')"
+  ui_kv "Conda"   "$(conda_ok && printf '已安装' || printf '未安装')"
   ui_kv "Python" "$(env_python_version)"
   ui_kv "ComfyUI" "$(comfy_summary)"
   ui_kv "PyTorch" "$(pip_version torch)"
