@@ -1,12 +1,3 @@
-# ============ 环境前置检查 ============
-require_root()   { [[ "${EUID}" -eq 0 ]] || die "需要 root 运行，请用：sudo bash ${SCRIPT_NAME}"; }
-require_tty()    { [[ -t 0 ]] || die "需要交互终端运行，不支持无人值守（防锁死设计）"; }
-require_distro() {
-  local id
-  id="$(. /etc/os-release 2>/dev/null && printf '%s' "${ID:-}")"
-  [[ "${id}" == "debian" || "${id}" == "ubuntu" ]] || die "仅支持 Debian/Ubuntu，当前发行版：${id:-未知}"
-}
-
 # ============ 公共校验器：合法返回 0，非法打印原因返回 1 ============
 v_ssh_port() {
   local p="$1"
@@ -764,10 +755,6 @@ gai_state() {
     printf 'IPv6 优先（系统默认）'
   fi
 }
-systemd_present() {
-  [[ -d /run/systemd/system ]] && return 0
-  [[ "$(ps -p 1 -o comm= 2>/dev/null || true)" == "systemd" ]]
-}
 ua_enabled() {
   [[ -f "${UA_FILE}" ]] || return 1
   grep -qE '^[[:space:]]*APT::Periodic::Update-Package-Lists "[1-9]' "${UA_FILE}" || return 1
@@ -843,19 +830,6 @@ pkg_installed() {
   local st
   st="$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null)" || true
   [[ "${st}" == *"install ok installed"* ]]
-}
-missing_pkgs() {   # 输出未安装的包名（空格分隔，单次 dpkg-query 批量查询）
-  local out pkg st p
-  local -A installed=()
-  (( $# > 0 )) || return 0
-  out="$(dpkg-query -W -f='${Package}\t${Status}\n' "$@" 2>/dev/null || true)"
-  while IFS=$'\t' read -r pkg st; do
-    [[ -n "${pkg}" ]] || continue
-    [[ "${st}" == *"install ok installed"* ]] && installed["${pkg}"]=1
-  done <<< "${out}"
-  for p in "$@"; do
-    [[ -n "${installed[${p}]:-}" ]] || printf '%s ' "${p}"
-  done
 }
 apt_pending_count() {
   local out n
@@ -1396,29 +1370,5 @@ bk_target_path() {
   esac
 }
 
-# ============ 交互原语（显示层） ============
-# 显示宽度写入全局 DW：CJK/全角按 2 列，不依赖 wc 或 locale 子进程
-_disp_w() {
-  local s="$1" i=0 w=0 c n
-  while (( i < ${#s} )); do
-    c="${s:i:1}"
-    printf -v n '%d' "'${c}"
-    (( n < 0 )) && n=$(( n + 256 ))
-    if (( n < 128 )); then
-      w=$((w+1)); i=$((i+1))
-    elif (( n <= 255 )); then
-      # C locale：按 UTF-8 字节序列长度推进，宽字符仍按 2 列
-      if (( n >= 240 )); then w=$((w+2)); i=$((i+4))
-      elif (( n >= 224 )); then w=$((w+2)); i=$((i+3))
-      elif (( n >= 192 )); then w=$((w+1)); i=$((i+2))
-      else w=$((w+1)); i=$((i+1)); fi
-    else
-      if (( (n>=0x1100&&n<=0x115F) || (n>=0x2E80&&n<=0xA4CF) || (n>=0xAC00&&n<=0xD7A3) \
-             || (n>=0xF900&&n<=0xFAFF) || (n>=0xFE30&&n<=0xFE6F) || (n>=0xFF00&&n<=0xFF60) \
-             || (n>=0xFFE0&&n<=0xFFE6) )); then w=$((w+2)); else w=$((w+1)); fi
-      i=$((i+1))
-    fi
-  done
-  DW="${w}"
-}
+
 

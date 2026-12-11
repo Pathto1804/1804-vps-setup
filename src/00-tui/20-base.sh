@@ -77,16 +77,6 @@ maybe_reboot() {
   return 0
 }
 
-apt_update_index() {
-  log "apt-get update"
-  if ! DEBIAN_FRONTEND=noninteractive apt-get update; then
-    die_action "apt-get update 失败（检查网络与软件源）"
-    return 1
-  fi
-  APT_UPDATED=1
-  return 0
-}
-
 apt_full_upgrade() {
   local n
   n="$(apt_pending_count)"
@@ -314,39 +304,6 @@ base_do_journald_limit() {
     return 1
   fi
   log "已将 journald SystemMaxUse 设为 ${new_lim}（${JOURNALD_LIMIT_CONF}，当前占用：$(journald_disk_usage)）"
-  return 0
-}
-
-exec_linuxmirrors_script() {   # exec_linuxmirrors_script <标签> <URL> [额外参数...]
-  local label="$1" url="$2"
-  shift 2
-  local tmp rc=0
-  if ! command -v curl >/dev/null 2>&1; then
-    warn "缺少 curl 命令，无法自动拉取${label}脚本"
-    if ! ask_yesno "现在安装 curl？" y; then
-      die_action "已取消（请先安装 curl 或手动执行）"
-      return 1
-    fi
-    apt_update_index || return 1
-    if ! DEBIAN_FRONTEND=noninteractive apt-get install -y curl; then
-      die_action "安装 curl 失败"
-      return 1
-    fi
-  fi
-  tmp="$(mktemp "${TMPDIR:-/tmp}/linuxmirrors.XXXXXX.sh")" || { die_action "创建临时脚本失败"; return 1; }
-  log "拉取 ${url}"
-  if ! curl -fsSL -o "${tmp}" "${url}" || [[ ! -s "${tmp}" ]]; then
-    rm -f -- "${tmp}"
-    die_action "下载${label}脚本失败（检查网络或手动执行上方命令）"
-    return 1
-  fi
-  bash "${tmp}" "$@" || rc=$?
-  rm -f -- "${tmp}"
-  if (( rc != 0 )); then
-    die_action "${label}脚本退出异常（exit ${rc}）"
-    return 1
-  fi
-  log "${label}脚本执行完成"
   return 0
 }
 

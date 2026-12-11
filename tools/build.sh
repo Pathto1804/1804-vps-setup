@@ -18,25 +18,18 @@ elif [[ -n "${1:-}" ]]; then
 fi
 
 assemble_target() {
-  local out_file="$1"
+  local out_file="$1" part ok=0
   shift
-  local part
   local -a parts_abs=()
-  for part in "$@"; do
-    parts_abs+=("${ROOT}/${part}")
-  done
+  for part in "$@"; do parts_abs+=("${ROOT}/${part}"); done
   BUILD_TMP="$(mktemp "${ROOT}/.${out_file}.XXXXXX")"
   cat "${parts_abs[@]}" > "${BUILD_TMP}"
   if [[ "${MODE}" == "check" ]]; then
-    if [[ ! -f "${ROOT}/${out_file}" ]] || ! cmp -s "${BUILD_TMP}" "${ROOT}/${out_file}"; then
-      rm -f -- "${BUILD_TMP}"
-      BUILD_TMP=""
-      printf '❌ %s 与 src/ 构建产物不一致；请运行 bash tools/build.sh 重新生成\n' "${out_file}" >&2
-      return 1
-    fi
-    rm -f -- "${BUILD_TMP}"
-    BUILD_TMP=""
-    return 0
+    [[ -f "${ROOT}/${out_file}" ]] && cmp -s "${BUILD_TMP}" "${ROOT}/${out_file}" && ok=1
+    rm -f -- "${BUILD_TMP}"; BUILD_TMP=""
+    (( ok )) && return 0
+    printf '❌ %s 与 src/ 构建产物不一致；请运行 bash tools/build.sh 重新生成\n' "${out_file}" >&2
+    return 1
   fi
   mv -f -- "${BUILD_TMP}" "${ROOT}/${out_file}"
   BUILD_TMP=""
@@ -51,6 +44,7 @@ declare -a BASE_PARTS=(
   "src/00-tui/10-probes.sh"
   "src/lib/prompts.sh"
   "src/lib/backup.sh"
+  "src/lib/sys_common.sh"
   "src/00-tui/20-base.sh"
   "src/00-tui/30-users.sh"
   "src/00-tui/40-ssh_ufw.sh"
@@ -67,6 +61,7 @@ declare -a COMFY_PARTS=(
   "src/comfyui/10-probes_pkg.sh"
   "src/lib/prompts.sh"
   "src/lib/backup.sh"
+  "src/lib/sys_common.sh"
   "src/comfyui/20-driver.sh"
   "src/comfyui/30-python.sh"
   "src/comfyui/40-comfyui.sh"

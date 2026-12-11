@@ -63,43 +63,14 @@ elif [[ "${needs_full}" -eq 0 ]]; then
   done
 fi
 
-find_shellcheck() {
-  if command -v shellcheck >/dev/null 2>&1; then
-    command -v shellcheck
-    return 0
-  fi
-  local base="" cand=""
-  if [[ -n "${APPDATA:-}" ]] && command -v cygpath >/dev/null 2>&1; then
-    base="$(cygpath -u "${APPDATA}")"
-  elif [[ -n "${HOME:-}" && -d "${HOME}/AppData/Roaming" ]]; then
-    base="${HOME}/AppData/Roaming"
-  fi
-  if [[ -n "${base}" ]]; then
-    for cand in "${base}/Python"/Python*/Scripts/shellcheck.exe; do
-      if [[ -x "${cand}" ]]; then
-        printf '%s' "${cand}"
-        return 0
-      fi
-    done
-  fi
-  return 1
-}
-
-use_wsl=0
-if [[ "${PRE_PUSH_NO_WSL:-0}" != "1" ]] \
-   && [[ "$(uname -s)" == MINGW* || "$(uname -s)" == MSYS* ]] \
-   && command -v wsl.exe >/dev/null 2>&1 \
-   && command -v cygpath >/dev/null 2>&1 \
-   && wsl.exe -e true >/dev/null 2>&1; then
-  use_wsl=1
-fi
-
 run_in_env() {
   local cmd="$1"
-  if [[ "${use_wsl}" -eq 1 ]]; then
-    local win_root
-    win_root="$(cygpath -w "${ROOT_DIR}")"
-    wsl.exe --cd "${win_root}" bash -lc "${cmd}"
+  if [[ "${PRE_PUSH_NO_WSL:-0}" != "1" ]] \
+     && [[ "$(uname -s)" == MINGW* || "$(uname -s)" == MSYS* ]] \
+     && command -v wsl.exe >/dev/null 2>&1 \
+     && command -v cygpath >/dev/null 2>&1 \
+     && wsl.exe -e true >/dev/null 2>&1; then
+    wsl.exe --cd "$(cygpath -w "${ROOT_DIR}")" bash -lc "${cmd}"
   else
     bash -lc "${cmd}"
   fi
@@ -107,20 +78,10 @@ run_in_env() {
 
 if [[ "${needs_full}" -eq 0 ]]; then
   echo "[pre-push] 仅检测到文档/配置变更，运行轻量一致性校验（设置 PRE_PUSH_FULL=1 可强制全量）..."
-  run_in_env 'set -euo pipefail; bash tools/sync_check.sh'
+  run_in_env 'bash tools/sync_check.sh'
   echo "[pre-push] 轻量校验通过。"
-  exit 0
-fi
-
-echo "[pre-push] 运行本地校验门禁..."
-if sc_bin="$(find_shellcheck)"; then
-  "${sc_bin}" -S warning 00-tui.sh comfyui-tui.sh tunnel-tui.sh tools/build.sh tools/sync_check.sh tools/install_hooks.sh tools/hooks/pre-push tests/run.sh tests/lib/*.sh tests/test_*.sh
 else
-  echo "[pre-push] 提示：未找到 shellcheck，已跳过本地静态检查（CI 会复核）。" >&2
+  echo "[pre-push] 运行本地校验门禁..."
+  run_in_env 'SYNC_CHECK_ALLOW_NO_SHELLCHECK=1 bash tools/sync_check.sh --full'
+  echo "[pre-push] 全部本地校验通过。"
 fi
-
-run_in_env 'set -euo pipefail
-  bash -n 00-tui.sh comfyui-tui.sh tunnel-tui.sh tools/build.sh tools/sync_check.sh tools/install_hooks.sh tools/hooks/pre-push tests/run.sh tests/lib/*.sh tests/test_*.sh
-  bash tools/sync_check.sh
-  bash tests/run.sh'
-echo "[pre-push] 全部本地校验通过。"

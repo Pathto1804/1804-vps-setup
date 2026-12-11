@@ -512,15 +512,6 @@ verify_menu() {
     page_wait "按回车返回终检菜单…"
   done
 }
-mirror_instructions() {
-  printf '  第三方来源：SuperManito 的 LinuxMirrors（%s）\n' "${LINUXMIRRORS_URL}"
-  printf '  免责声明：本项目不提供或维护该脚本，也未对当前在线版本完成全量安全审计。\n'
-  printf '  只有在你自行审阅并接受以 root 执行第三方代码的风险后才运行。\n'
-  printf '  运行前确认已创建 Snapshot；对应命令：\n'
-  printf '    bash <(curl -fsSL %s)\n' "${LINUXMIRRORS_URL}"
-  printf '  若随后继续本流程，请在第三方脚本中选择不升级软件包；本流程稍后会处理升级。\n'
-}
-
 mirror_execute_linuxmirrors() {
   exec_linuxmirrors_script "换源" "${LINUXMIRRORS_URL}"
 }

@@ -58,29 +58,13 @@ jobs:
             sudo apt-get update && sudo apt-get install -y shellcheck
           fi
 
-      - name: Syntax check
-        if: needs.changes.outputs.docs_only != 'true'
-        run: |
-          bash -n 00-tui.sh
-          bash -n comfyui-tui.sh
-          bash -n tunnel-tui.sh
-          bash -n tools/build.sh
-          bash -n tools/sync_check.sh
-          bash -n tools/install_hooks.sh
-          bash -n tools/hooks/pre-push
-          bash -n tests/run.sh
-          for f in tests/lib/*.sh tests/test_*.sh; do bash -n "$f"; done
-
-      - name: ShellCheck
-        if: needs.changes.outputs.docs_only != 'true'
-        run: shellcheck -S warning 00-tui.sh comfyui-tui.sh tunnel-tui.sh tools/build.sh tools/sync_check.sh tools/install_hooks.sh tools/hooks/pre-push tests/run.sh tests/lib/*.sh tests/test_*.sh
-
-      - name: Sync check
+      - name: Sync check (docs-only)
+        if: needs.changes.outputs.docs_only == 'true'
         run: bash tools/sync_check.sh
 
-      - name: Isolated stub and CLI tests
+      - name: Full verification gates
         if: needs.changes.outputs.docs_only != 'true'
-        run: bash tests/run.sh
+        run: bash tools/sync_check.sh --full
 
   debian12-smoke:
     needs: changes

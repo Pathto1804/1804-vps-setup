@@ -309,15 +309,4 @@ ui_rule() {
   _ui_rep "${UI_RHR}" "${UI_W}"
   printf '%s%s%s\n' "${C_C}" "${_UI_REP}" "${C_0}"
 }
-ui_kv() {
-  local label="$1" val="$2" pad
-  _disp_w "${label}"; pad=$(( 12 - DW ))
-  (( pad < 1 )) && pad=1
-  printf '  %s%*s%s\n' "${label}" "${pad}" '' "${val}"
-}
-ui_item() { printf '  %s%s%s) %s\n' "${C_G}" "$1" "${C_0}" "$2"; }
-ui_quit() { printf '  %s0%s) %s\n' "${C_R}" "${C_0}" "${1:-返回主菜单}"; }
-ui_yes()  { printf '%s%s%s' "${C_G}" "$1" "${C_0}"; }
-ui_no()   { printf '%s%s%s' "${C_Y}" "$1" "${C_0}"; }
-
 ui_init_caps

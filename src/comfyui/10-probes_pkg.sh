@@ -1,26 +1,8 @@
 # ============ 环境前置检查 ============
-require_root() { [[ "${EUID}" -eq 0 ]] || die "需要 root 运行，请用：sudo -i 后重跑"; }
-require_tty() { [[ -t 0 ]] || die "需要交互终端运行，不支持无人值守"; }
 require_x86_64() { [[ "$(uname -m)" == "x86_64" ]] || die "仅支持 x86_64，当前：$(uname -m)"; }
-
-distro_id() { awk -F= '/^ID=/{gsub(/"/,"",$2); print $2; exit}' /etc/os-release 2>/dev/null || true; }
-distro_version() { awk -F= '/^VERSION_ID=/{gsub(/"/,"",$2); print $2; exit}' /etc/os-release 2>/dev/null || true; }
-distro_pretty() { awk -F= '/^PRETTY_NAME=/{gsub(/"/,"",$2); print $2; exit}' /etc/os-release 2>/dev/null || true; }
-distro_major() { local v; v="$(distro_version)"; printf '%s' "${v%%.*}"; }
-
-require_distro() {
-  local id major
-  id="$(distro_id)"; major="$(distro_major)"
-  [[ "${major}" =~ ^[0-9]+$ ]] || major=0
-  case "${id}" in
-    ubuntu) (( 10#${major} >= 20 )) || die "需要 Ubuntu 20.04+，当前：$(distro_version)" ;;
-    debian) (( 10#${major} >= 11 )) || die "需要 Debian 11+，当前：$(distro_version)" ;;
-    *) die "仅支持 Debian/Ubuntu，当前：${id:-未知}" ;;
-  esac
-}
-
-is_ubuntu() { [[ "$(distro_id)" == "ubuntu" ]]; }
-is_debian() { [[ "$(distro_id)" == "debian" ]]; }
+distro_pretty()  { awk -F= '/^PRETTY_NAME=/{gsub(/"/,"",$2); print $2; exit}' /etc/os-release 2>/dev/null || true; }
+is_ubuntu()      { [[ "$(distro_id)" == "ubuntu" ]]; }
+is_debian()      { [[ "$(distro_id)" == "debian" ]]; }
 
 # 校验器
 v_nonempty() { [[ -n "$1" ]] || { printf '不能为空\n' >&2; return 1; }; }
@@ -34,60 +16,14 @@ v_pybin() {
 }
 v_comfy_dir() { [[ -f "$1/main.py" ]] || { printf '未在该目录找到 main.py：%s\n' "$1" >&2; return 1; }; }
 
-# 显示宽度：CJK/全角按 2 列
-_disp_w() {
-  local s="$1" i=0 w=0 c n
-  while (( i < ${#s} )); do
-    c="${s:i:1}"
-    printf -v n '%d' "'${c}"
-    (( n < 0 )) && n=$(( n + 256 ))
-    if (( n < 128 )); then
-      w=$((w+1)); i=$((i+1))
-    elif (( n <= 255 )); then
-      if (( n >= 240 )); then w=$((w+2)); i=$((i+4))
-      elif (( n >= 224 )); then w=$((w+2)); i=$((i+3))
-      elif (( n >= 192 )); then w=$((w+1)); i=$((i+2))
-      else w=$((w+1)); i=$((i+1)); fi
-    else
-      if (( (n>=0x1100&&n<=0x115F) || (n>=0x2E80&&n<=0xA4CF) || (n>=0xAC00&&n<=0xD7A3) \
-             || (n>=0xF900&&n<=0xFAFF) || (n>=0xFE30&&n<=0xFE6F) || (n>=0xFF00&&n<=0xFF60) \
-             || (n>=0xFFE0&&n<=0xFFE6) )); then w=$((w+2)); else w=$((w+1)); fi
-      i=$((i+1))
-    fi
-  done
-  DW="${w}"
-}
 ui_sep()  { printf '%s\n' "${C_D}───────────────────────────────────${C_0}"; }
 ui_rule() { printf '%s\n' "${C_D}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${C_0}"; }
-ui_kv() {
-  local label="$1" val="$2" pad
-  _disp_w "${label}"; pad=$(( 12 - DW ))
-  (( pad < 1 )) && pad=1
-  printf '  %s%*s%s\n' "${label}" "${pad}" '' "${val}"
-}
-ui_item() { printf '  %s%s%s) %s\n' "${C_G}" "$1" "${C_0}" "$2"; }
-ui_quit() { printf '  %s0%s) 返回主菜单\n' "${C_R}" "${C_0}"; }
-ui_yes()  { printf '%s%s%s' "${C_G}" "$1" "${C_0}"; }
-ui_no()   { printf '%s%s%s' "${C_Y}" "$1" "${C_0}"; }
 
 # ============ 包管理 ============
 pkg_installed() {
   local st
   st="$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null)" || true
   [[ "${st}" == *"install ok installed"* ]]
-}
-missing_pkgs() {
-  local out pkg st p
-  local -A installed=()
-  (( $# > 0 )) || return 0
-  out="$(dpkg-query -W -f='${Package}\t${Status}\n' "$@" 2>/dev/null || true)"
-  while IFS=$'\t' read -r pkg st; do
-    [[ -n "${pkg}" ]] || continue
-    [[ "${st}" == *"install ok installed"* ]] && installed["${pkg}"]=1
-  done <<< "${out}"
-  for p in "$@"; do
-    [[ -n "${installed[${p}]:-}" ]] || printf '%s ' "${p}"
-  done
 }
 run_with_timeout() {
   local secs="$1"
@@ -99,21 +35,8 @@ run_with_timeout() {
   fi
 }
 
-apt_run() {
-  DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 "$@"
-}
-
 apt_clean_archives() {
   apt-get clean >/dev/null 2>&1 || true
-}
-
-apt_update_index() {
-  log "apt-get update"
-  if ! apt_run update; then
-    die_action "apt-get update 失败（检查网络与软件源）"
-    return 1
-  fi
-  return 0
 }
 
 ensure_cmd() {
@@ -303,10 +226,6 @@ fw_has_port() {
   fw_has_port_from_raw "${out}"
 }
 
-systemd_present() {
-  [[ -d /run/systemd/system ]] && return 0
-  [[ "$(ps -p 1 -o comm= 2>/dev/null || true)" == "systemd" ]]
-}
 unit_exists() { [[ -f "${UNIT_FILE}" ]]; }
 startd_exists() { [[ -d "${STARTD_DIR}" ]]; }
 startd_configured() { startd_exists && [[ -x "${STARTD_FILE}" ]]; }

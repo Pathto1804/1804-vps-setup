@@ -41,32 +41,65 @@ ui_abort() {
 }
 trap 'ui_abort' INT
 
-# ============ 屏幕契约 ============
-# 仅在 stdout 是 TTY 且 TERM 可用、非 dumb 时清屏。动作输出、错误诊断与闸门提示
-# 在用户按键确认前不清屏；非法输入不整页重绘。
+# ============ 屏幕契约与通用显示原语 ============
 SCR_CLEAR=0
 if [[ -t 1 ]]; then
   case "${TERM:-}" in
-    ''|dumb|unknown) SCR_CLEAR=0 ;;
+    ''|dumb|unknown) ;;
     *) SCR_CLEAR=1 ;;
   esac
 fi
+DW=0
 
-scr_clear() {
-  if (( SCR_CLEAR )); then printf '\e[H\e[2J'; fi
-  return 0
+scr_clear() { (( SCR_CLEAR )) && printf '\e[H\e[2J'; return 0; }
+scr_pause() { local _x; printf '%s%s%s' "${C_D}" "${1:-按回车继续…}" "${C_0}"; read -r _x || true; }
+page_wait() { scr_pause "${1:-按回车返回…}"; scr_clear; }
+
+# 显示宽度写入全局 DW：CJK/全角按 2 列，不依赖 wc 或 locale 子进程
+_disp_w() {
+  local s="$1" i=0 w=0 c n
+  while (( i < ${#s} )); do
+    c="${s:i:1}"
+    printf -v n '%d' "'${c}"
+    (( n < 0 )) && n=$(( n + 256 ))
+    if (( n < 128 )); then
+      w=$((w+1)); i=$((i+1))
+    elif (( n <= 255 )); then
+      # C locale：按 UTF-8 字节序列长度推进，宽字符仍按 2 列
+      if (( n >= 240 )); then w=$((w+2)); i=$((i+4))
+      elif (( n >= 224 )); then w=$((w+2)); i=$((i+3))
+      elif (( n >= 192 )); then w=$((w+1)); i=$((i+2))
+      else w=$((w+1)); i=$((i+1)); fi
+    else
+      if (( (n>=0x1100&&n<=0x115F) || (n>=0x2E80&&n<=0xA4CF) || (n>=0xAC00&&n<=0xD7A3) \
+             || (n>=0xF900&&n<=0xFAFF) || (n>=0xFE30&&n<=0xFE6F) || (n>=0xFF00&&n<=0xFF60) \
+             || (n>=0xFFE0&&n<=0xFFE6) )); then w=$((w+2)); else w=$((w+1)); fi
+      i=$((i+1))
+    fi
+  done
+  DW="${w}"
 }
 
-scr_pause() {   # scr_pause [提示]：等用户看完输出再继续
-  local msg="${1:-按回车继续…}" _x
-  printf '%s%s%s' "${C_D}" "${msg}" "${C_0}"
-  read -r _x || true
-  return 0
+ui_kv() {
+  local label="$1" val="$2" pad
+  _disp_w "${label}"; pad=$(( 12 - DW ))
+  (( pad < 1 )) && pad=1
+  printf '  %s%*s%s\n' "${label}" "${pad}" '' "${val}"
 }
+ui_item() { printf '  %s%s%s) %s\n' "${C_G}" "$1" "${C_0}" "$2"; }
+ui_quit() { printf '  %s0%s) %s\n' "${C_R}" "${C_0}" "${1:-返回主菜单}"; }
+ui_yes()  { printf '%s%s%s' "${C_G}" "$1" "${C_0}"; }
+ui_no()   { printf '%s%s%s' "${C_Y}" "$1" "${C_0}"; }
 
-page_wait() {   # page_wait [提示]：确认看完输出 -> 清屏 -> 回上层
-  scr_pause "${1:-按回车返回…}"
-  scr_clear
-  return 0
+handle_cli_meta() {
+  (( $# > 0 )) || return 1
+  case "$1" in
+    -v|--version) printf '%s v%s\n' "${SCRIPT_NAME}" "${APP_VERSION}"; return 0 ;;
+    -h|--help)    print_usage; return 0 ;;
+    *)
+      printf '%s: 未知参数：%s（使用 --help 查看用法；本工具不支持无人值守参数）\n' "${SCRIPT_NAME}" "$1" >&2
+      exit 2
+      ;;
+  esac
 }
 

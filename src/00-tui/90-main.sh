@@ -93,18 +93,6 @@ draw_main_menu() {
   ui_box_end
 }
 
-ask_main() {
-  local input
-  while :; do
-    read -rp "选择 [0-9]（q=退出）: " input || die "输入中断"
-    case "${input}" in
-      q|Q) MAIN_REPLY="q"; return 0 ;;
-      0|1|2|3|4|5|6|7|8|9) MAIN_REPLY="${input}"; return 0 ;;
-      *) warn "无效输入：请输入 0-9，或 q 退出" ;;
-    esac
-  done
-}
-
 print_usage() {
   cat <<EOF
 ${SCRIPT_NAME} v${APP_VERSION} — Debian/Ubuntu 个人 VPS 基础安全初始化与运维 TUI
@@ -120,18 +108,9 @@ EOF
 }
 
 main() {
-  if (( $# > 0 )); then
-    case "$1" in
-      -v|--version) printf '%s v%s\n' "${SCRIPT_NAME}" "${APP_VERSION}"; return 0 ;;
-      -h|--help)    print_usage; return 0 ;;
-      *)
-        printf '%s: 未知参数：%s（使用 --help 查看用法；本工具不支持无人值守参数）\n' "${SCRIPT_NAME}" "$1" >&2
-        exit 2
-        ;;
-    esac
-  fi
-  require_root
-  require_tty
+  if handle_cli_meta "$@"; then return 0; fi
+  require_root "需要 root 运行，请用：sudo bash ${SCRIPT_NAME}"
+  require_tty "需要交互终端运行，不支持无人值守（防锁死设计）"
   require_distro
   while :; do
     draw_main_menu

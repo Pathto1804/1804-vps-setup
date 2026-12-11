@@ -20,32 +20,19 @@ ask_yesno() {
   done
 }
 
-ask_input() {
-  local prompt="$1" v="$2" val
+_ask_loop() {
+  local prompt_str="$1" v="$2" def="${3:-}" has_def=0 val
+  (( $# >= 3 )) && has_def=1
   while :; do
-    read -rp "${prompt}（必填）: " val || die "输入中断"
+    read -rp "${prompt_str}" val || die "输入中断"
+    if (( has_def )) && [[ -z "${val}" ]]; then val="${def}"; fi
     if "${v}" "${val}"; then printf '%s' "${val}"; return 0; fi
   done
 }
 
-ask_input_def() {
-  # ask_input_def <提示> <校验函数名> <默认值>——空输入取默认值
-  local prompt="$1" v="$2" def="$3" val
-  while :; do
-    read -rp "${prompt}（回车=默认 ${def}）: " val || die "输入中断"
-    val="${val:-${def}}"
-    if "${v}" "${val}"; then printf '%s' "${val}"; return 0; fi
-  done
-}
-
-ask_input_opt() {
-  # ask_input_opt <提示> <校验函数名> <留空含义>——空输入返回空串（不是默认值）
-  local prompt="$1" v="$2" blank="$3" val
-  while :; do
-    read -rp "${prompt}（可留空=${blank}）: " val || die "输入中断"
-    if "${v}" "${val}"; then printf '%s' "${val}"; return 0; fi
-  done
-}
+ask_input()     { _ask_loop "$1（必填）: " "$2"; }
+ask_input_def() { _ask_loop "$1（回车=默认 $3）: " "$2" "$3"; }
+ask_input_opt() { _ask_loop "$1（可留空=$3）: " "$2"; }
 
 # ask_menu <提示> <最大编号> [零号含义]：结果写入全局 UI_REPLY（0..max）
 # 空回车 = 0（子菜单返回）；非法输入原地重问，不重绘菜单
@@ -59,6 +46,18 @@ ask_menu() {
       UI_REPLY="$((10#${input}))"; return 0
     fi
     warn "无效输入：请输入 0-${max}"
+  done
+}
+
+ask_main() {
+  local input
+  while :; do
+    read -rp "选择 [0-9]（q=退出）: " input || die "输入中断"
+    case "${input}" in
+      q|Q) MAIN_REPLY="q"; return 0 ;;
+      0|1|2|3|4|5|6|7|8|9) MAIN_REPLY="${input}"; return 0 ;;
+      *) warn "无效输入：请输入 0-9，或 q 退出" ;;
+    esac
   done
 }
 

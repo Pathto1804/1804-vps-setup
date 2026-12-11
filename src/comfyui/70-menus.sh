@@ -62,48 +62,17 @@ status_menu() {
 }
 
 # ============ 菜单：基础包与镜像 ============
-mirror_instructions() {
-  printf '\n'
-  ui_sep
-  printf '%s第三方系统换源说明（LinuxMirrors）%s\n' "${C_B}" "${C_0}"
-  printf '  脚本来源：%s\n' "${LINUXMIRRORS_URL}"
-
-  printf '\n  %s免责声明：%s\n' "${C_Y}" "${C_0}"
-  printf '    - 本项目不提供或维护该脚本，也未对当前在线版本完成全量安全审计。\n'
-  printf '    - 仅在你已审阅脚本内容，并接受以 root 权限执行第三方代码的风险时运行。\n'
-  printf '    - 执行前请确认已在云平台创建 Snapshot。\n'
-
-  printf '\n  %s手动执行命令：%s\n' "${C_D}" "${C_0}"
-  printf '    %sbash <(curl -fsSL %s)%s\n' "${C_G}" "${LINUXMIRRORS_URL}" "${C_0}"
-
-  printf '\n  %s操作提示：%s\n' "${C_D}" "${C_0}"
-  printf '    - 若随后继续本部署流程，请在换源脚本中选择「跳过软件包升级」，\n'
-  printf '      本脚本稍后会按需安装必要组件。\n'
-  ui_sep
-}
-
 mirror_execute_linuxmirrors() {
-  local tmp="${TMPD}/linuxmirrors.sh" rc=0
-  ensure_cmd curl curl || return 1
-  log "拉取 ${LINUXMIRRORS_URL}"
-  if ! curl -fsSL --connect-timeout 15 --max-time 60 -o "${tmp}" "${LINUXMIRRORS_URL}" || [[ ! -s "${tmp}" ]]; then
-    rm -f -- "${tmp}"
-    die_action "下载换源脚本失败（检查网络或手动执行上方命令）"
-    return 1
-  fi
-  bash "${tmp}" || rc=$?
-  rm -f -- "${tmp}"
-  if (( rc != 0 )); then
-    die_action "换源脚本退出异常（exit ${rc}）"
-    return 1
-  fi
-  log "系统换源脚本执行完成"
-  return 0
+  exec_linuxmirrors_script "系统换源" "${LINUXMIRRORS_URL}"
 }
 
 # 返回：0 已执行成功；1 执行失败；2 用户未执行（仅展示说明）
 mirror_change_action() {
+  printf '\n'
+  ui_sep
+  printf '%s第三方系统换源说明（LinuxMirrors）%s\n' "${C_B}" "${C_0}"
   mirror_instructions
+  ui_sep
   printf '\n'
   if ask_yesno "已阅读以上免责声明并自愿承担风险，是否立即执行换源命令？" n; then
     mirror_execute_linuxmirrors || return 1

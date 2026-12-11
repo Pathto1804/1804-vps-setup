@@ -8,10 +8,19 @@
 #   4. 项目私有状态文件不得复活：/root/.vps-init.conf、/root/.comfyui-tui.conf、~/.tunnel-tui.conf
 #   5. 两套文档树存在（docs/、comfyui-docs/）
 #   6. 源码构建一致性：tools/build.sh --check
+#   [--full] 追加：逐文件 bash -n、shellcheck -S warning、bash tests/run.sh
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${ROOT_DIR}"
+
+FULL_MODE=0
+case "${1:-}" in
+  "") ;;
+  --full) FULL_MODE=1 ;;
+  *) echo "用法：$0 [--full]" >&2; exit 2 ;;
+esac
+
 ENTRY="00-tui.sh"
 COMFY_ENTRY="comfyui-tui.sh"
 TUNNEL_ENTRY="tunnel-tui.sh"
@@ -19,9 +28,9 @@ RETIRED="01-base.sh 04-user.sh 05-ufw-ssh.sh 07-fail2ban.sh 08-swap.sh 09-bbr.sh
 declare -i BAD=0
 
 # ---- 1. 入口存在；旧步骤脚本不得复活 ----
-[[ -f "${ENTRY}" ]] || { echo "❌ 缺少入口脚本：${ENTRY}"; BAD+=1; }
-[[ -f "${COMFY_ENTRY}" ]] || { echo "❌ 缺少入口脚本：${COMFY_ENTRY}"; BAD+=1; }
-[[ -f "${TUNNEL_ENTRY}" ]] || { echo "❌ 缺少入口脚本：${TUNNEL_ENTRY}"; BAD+=1; }
+for f in "${ENTRY}" "${COMFY_ENTRY}" "${TUNNEL_ENTRY}"; do
+  [[ -f "${f}" ]] || { echo "❌ 缺少入口脚本：${f}"; BAD+=1; }
+done
 for f in ${RETIRED}; do
   [[ -f "${f}" ]] && { echo "❌ 已退役的步骤脚本仍在：${f}（功能应已并入 ${ENTRY}）"; BAD+=1; }
 done
@@ -45,14 +54,10 @@ if [[ ! "${BASE_VER}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "❌ ${ENTRY} 的 APP_VERSION 缺失或格式非法（须为单行 X.Y.Z）：${BASE_VER:-<空>}"
   BAD+=1
 else
-  [[ "${COMFY_VER}" == "${BASE_VER}" ]] || {
-    echo "❌ ${COMFY_ENTRY} 的 APP_VERSION (${COMFY_VER:-<空>}) 与 ${ENTRY} (${BASE_VER}) 不一致"
-    BAD+=1
-  }
-  [[ "${TUNNEL_VER}" == "${BASE_VER}" ]] || {
-    echo "❌ ${TUNNEL_ENTRY} 的 APP_VERSION (${TUNNEL_VER:-<空>}) 与 ${ENTRY} (${BASE_VER}) 不一致"
-    BAD+=1
-  }
+  for pair in "${COMFY_ENTRY}:${COMFY_VER}" "${TUNNEL_ENTRY}:${TUNNEL_VER}"; do
+    n="${pair%%:*}" v="${pair#*:}"
+    [[ "${v}" == "${BASE_VER}" ]] || { echo "❌ ${n} 的 APP_VERSION (${v:-<空>}) 与 ${ENTRY} (${BASE_VER}) 不一致"; BAD+=1; }
+  done
 fi
 
 # ---- 3. 包清单一致性 ----
@@ -113,3 +118,39 @@ if [[ -f "${SCRIPT_DIR}/build.sh" ]]; then
 fi
 
 [[ $BAD -eq 0 ]] && echo "=== 一致性 OK ===" || { echo "=== ${BAD} 处仍有差异 ==="; exit 1; }
+
+if (( FULL_MODE )); then
+  find_shellcheck() {
+    command -v shellcheck 2>/dev/null && return 0
+    local cand base=""
+    if [[ -n "${APPDATA:-}" ]] && command -v cygpath >/dev/null 2>&1; then
+      base="$(cygpath -u "${APPDATA}")/Python"
+    elif [[ -d "${HOME:-}/AppData/Roaming/Python" ]]; then
+      base="${HOME}/AppData/Roaming/Python"
+    fi
+    for cand in ${base:+${base}/Python*/Scripts/shellcheck.exe} /mnt/c/Users/*/AppData/Roaming/Python/Python*/Scripts/shellcheck.exe; do
+      [[ -x "${cand}" ]] && { printf '%s' "${cand}"; return 0; }
+    done
+    return 1
+  }
+
+  declare -a ALL_SCRIPTS=(
+    00-tui.sh comfyui-tui.sh tunnel-tui.sh
+    tools/build.sh tools/sync_check.sh tools/install_hooks.sh tools/hooks/pre-push
+    tests/run.sh tests/lib/*.sh tests/test_*.sh
+  )
+  for f in "${ALL_SCRIPTS[@]}"; do
+    bash -n "${f}" || BAD+=1
+  done
+  if sc_bin="$(find_shellcheck)"; then
+    "${sc_bin}" -S warning "${ALL_SCRIPTS[@]}" || BAD+=1
+  elif [[ "${SYNC_CHECK_ALLOW_NO_SHELLCHECK:-0}" == "1" ]]; then
+    echo "[sync_check] 提示：未找到 shellcheck，已跳过本地静态检查（CI 会复核）。" >&2
+  else
+    echo "❌ 未找到 shellcheck" >&2
+    BAD+=1
+  fi
+  bash tests/run.sh || BAD+=1
+  (( BAD == 0 )) || { echo "=== 全量校验失败（${BAD} 处）==="; exit 1; }
+  echo "=== 全量校验 OK ==="
+fi

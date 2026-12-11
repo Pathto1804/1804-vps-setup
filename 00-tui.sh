@@ -80,33 +80,66 @@ ui_abort() {
 }
 trap 'ui_abort' INT
 
-# ============ 屏幕契约 ============
-# 仅在 stdout 是 TTY 且 TERM 可用、非 dumb 时清屏。动作输出、错误诊断与闸门提示
-# 在用户按键确认前不清屏；非法输入不整页重绘。
+# ============ 屏幕契约与通用显示原语 ============
 SCR_CLEAR=0
 if [[ -t 1 ]]; then
   case "${TERM:-}" in
-    ''|dumb|unknown) SCR_CLEAR=0 ;;
+    ''|dumb|unknown) ;;
     *) SCR_CLEAR=1 ;;
   esac
 fi
+DW=0
 
-scr_clear() {
-  if (( SCR_CLEAR )); then printf '\e[H\e[2J'; fi
-  return 0
+scr_clear() { (( SCR_CLEAR )) && printf '\e[H\e[2J'; return 0; }
+scr_pause() { local _x; printf '%s%s%s' "${C_D}" "${1:-按回车继续…}" "${C_0}"; read -r _x || true; }
+page_wait() { scr_pause "${1:-按回车返回…}"; scr_clear; }
+
+# 显示宽度写入全局 DW：CJK/全角按 2 列，不依赖 wc 或 locale 子进程
+_disp_w() {
+  local s="$1" i=0 w=0 c n
+  while (( i < ${#s} )); do
+    c="${s:i:1}"
+    printf -v n '%d' "'${c}"
+    (( n < 0 )) && n=$(( n + 256 ))
+    if (( n < 128 )); then
+      w=$((w+1)); i=$((i+1))
+    elif (( n <= 255 )); then
+      # C locale：按 UTF-8 字节序列长度推进，宽字符仍按 2 列
+      if (( n >= 240 )); then w=$((w+2)); i=$((i+4))
+      elif (( n >= 224 )); then w=$((w+2)); i=$((i+3))
+      elif (( n >= 192 )); then w=$((w+1)); i=$((i+2))
+      else w=$((w+1)); i=$((i+1)); fi
+    else
+      if (( (n>=0x1100&&n<=0x115F) || (n>=0x2E80&&n<=0xA4CF) || (n>=0xAC00&&n<=0xD7A3) \
+             || (n>=0xF900&&n<=0xFAFF) || (n>=0xFE30&&n<=0xFE6F) || (n>=0xFF00&&n<=0xFF60) \
+             || (n>=0xFFE0&&n<=0xFFE6) )); then w=$((w+2)); else w=$((w+1)); fi
+      i=$((i+1))
+    fi
+  done
+  DW="${w}"
 }
 
-scr_pause() {   # scr_pause [提示]：等用户看完输出再继续
-  local msg="${1:-按回车继续…}" _x
-  printf '%s%s%s' "${C_D}" "${msg}" "${C_0}"
-  read -r _x || true
-  return 0
+ui_kv() {
+  local label="$1" val="$2" pad
+  _disp_w "${label}"; pad=$(( 12 - DW ))
+  (( pad < 1 )) && pad=1
+  printf '  %s%*s%s\n' "${label}" "${pad}" '' "${val}"
 }
+ui_item() { printf '  %s%s%s) %s\n' "${C_G}" "$1" "${C_0}" "$2"; }
+ui_quit() { printf '  %s0%s) %s\n' "${C_R}" "${C_0}" "${1:-返回主菜单}"; }
+ui_yes()  { printf '%s%s%s' "${C_G}" "$1" "${C_0}"; }
+ui_no()   { printf '%s%s%s' "${C_Y}" "$1" "${C_0}"; }
 
-page_wait() {   # page_wait [提示]：确认看完输出 -> 清屏 -> 回上层
-  scr_pause "${1:-按回车返回…}"
-  scr_clear
-  return 0
+handle_cli_meta() {
+  (( $# > 0 )) || return 1
+  case "$1" in
+    -v|--version) printf '%s v%s\n' "${SCRIPT_NAME}" "${APP_VERSION}"; return 0 ;;
+    -h|--help)    print_usage; return 0 ;;
+    *)
+      printf '%s: 未知参数：%s（使用 --help 查看用法；本工具不支持无人值守参数）\n' "${SCRIPT_NAME}" "$1" >&2
+      exit 2
+      ;;
+  esac
 }
 
 # ============ 极客终端 ASCII TUI 渲染层（00-tui 专属，不落盘） ============
@@ -420,27 +453,7 @@ ui_rule() {
   _ui_rep "${UI_RHR}" "${UI_W}"
   printf '%s%s%s\n' "${C_C}" "${_UI_REP}" "${C_0}"
 }
-ui_kv() {
-  local label="$1" val="$2" pad
-  _disp_w "${label}"; pad=$(( 12 - DW ))
-  (( pad < 1 )) && pad=1
-  printf '  %s%*s%s\n' "${label}" "${pad}" '' "${val}"
-}
-ui_item() { printf '  %s%s%s) %s\n' "${C_G}" "$1" "${C_0}" "$2"; }
-ui_quit() { printf '  %s0%s) %s\n' "${C_R}" "${C_0}" "${1:-返回主菜单}"; }
-ui_yes()  { printf '%s%s%s' "${C_G}" "$1" "${C_0}"; }
-ui_no()   { printf '%s%s%s' "${C_Y}" "$1" "${C_0}"; }
-
 ui_init_caps
-# ============ 环境前置检查 ============
-require_root()   { [[ "${EUID}" -eq 0 ]] || die "需要 root 运行，请用：sudo bash ${SCRIPT_NAME}"; }
-require_tty()    { [[ -t 0 ]] || die "需要交互终端运行，不支持无人值守（防锁死设计）"; }
-require_distro() {
-  local id
-  id="$(. /etc/os-release 2>/dev/null && printf '%s' "${ID:-}")"
-  [[ "${id}" == "debian" || "${id}" == "ubuntu" ]] || die "仅支持 Debian/Ubuntu，当前发行版：${id:-未知}"
-}
-
 # ============ 公共校验器：合法返回 0，非法打印原因返回 1 ============
 v_ssh_port() {
   local p="$1"
@@ -1198,10 +1211,6 @@ gai_state() {
     printf 'IPv6 优先（系统默认）'
   fi
 }
-systemd_present() {
-  [[ -d /run/systemd/system ]] && return 0
-  [[ "$(ps -p 1 -o comm= 2>/dev/null || true)" == "systemd" ]]
-}
 ua_enabled() {
   [[ -f "${UA_FILE}" ]] || return 1
   grep -qE '^[[:space:]]*APT::Periodic::Update-Package-Lists "[1-9]' "${UA_FILE}" || return 1
@@ -1277,19 +1286,6 @@ pkg_installed() {
   local st
   st="$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null)" || true
   [[ "${st}" == *"install ok installed"* ]]
-}
-missing_pkgs() {   # 输出未安装的包名（空格分隔，单次 dpkg-query 批量查询）
-  local out pkg st p
-  local -A installed=()
-  (( $# > 0 )) || return 0
-  out="$(dpkg-query -W -f='${Package}\t${Status}\n' "$@" 2>/dev/null || true)"
-  while IFS=$'\t' read -r pkg st; do
-    [[ -n "${pkg}" ]] || continue
-    [[ "${st}" == *"install ok installed"* ]] && installed["${pkg}"]=1
-  done <<< "${out}"
-  for p in "$@"; do
-    [[ -n "${installed[${p}]:-}" ]] || printf '%s ' "${p}"
-  done
 }
 apt_pending_count() {
   local out n
@@ -1830,31 +1826,7 @@ bk_target_path() {
   esac
 }
 
-# ============ 交互原语（显示层） ============
-# 显示宽度写入全局 DW：CJK/全角按 2 列，不依赖 wc 或 locale 子进程
-_disp_w() {
-  local s="$1" i=0 w=0 c n
-  while (( i < ${#s} )); do
-    c="${s:i:1}"
-    printf -v n '%d' "'${c}"
-    (( n < 0 )) && n=$(( n + 256 ))
-    if (( n < 128 )); then
-      w=$((w+1)); i=$((i+1))
-    elif (( n <= 255 )); then
-      # C locale：按 UTF-8 字节序列长度推进，宽字符仍按 2 列
-      if (( n >= 240 )); then w=$((w+2)); i=$((i+4))
-      elif (( n >= 224 )); then w=$((w+2)); i=$((i+3))
-      elif (( n >= 192 )); then w=$((w+1)); i=$((i+2))
-      else w=$((w+1)); i=$((i+1)); fi
-    else
-      if (( (n>=0x1100&&n<=0x115F) || (n>=0x2E80&&n<=0xA4CF) || (n>=0xAC00&&n<=0xD7A3) \
-             || (n>=0xF900&&n<=0xFAFF) || (n>=0xFE30&&n<=0xFE6F) || (n>=0xFF00&&n<=0xFF60) \
-             || (n>=0xFFE0&&n<=0xFFE6) )); then w=$((w+2)); else w=$((w+1)); fi
-      i=$((i+1))
-    fi
-  done
-  DW="${w}"
-}
+
 
 # ============ 交互原语 ============
 # 提示后缀口径（四种，全脚本只允许这四种；中文圆括号，方括号只放输入类别/编号区间）：
@@ -1878,32 +1850,19 @@ ask_yesno() {
   done
 }
 
-ask_input() {
-  local prompt="$1" v="$2" val
+_ask_loop() {
+  local prompt_str="$1" v="$2" def="${3:-}" has_def=0 val
+  (( $# >= 3 )) && has_def=1
   while :; do
-    read -rp "${prompt}（必填）: " val || die "输入中断"
+    read -rp "${prompt_str}" val || die "输入中断"
+    if (( has_def )) && [[ -z "${val}" ]]; then val="${def}"; fi
     if "${v}" "${val}"; then printf '%s' "${val}"; return 0; fi
   done
 }
 
-ask_input_def() {
-  # ask_input_def <提示> <校验函数名> <默认值>——空输入取默认值
-  local prompt="$1" v="$2" def="$3" val
-  while :; do
-    read -rp "${prompt}（回车=默认 ${def}）: " val || die "输入中断"
-    val="${val:-${def}}"
-    if "${v}" "${val}"; then printf '%s' "${val}"; return 0; fi
-  done
-}
-
-ask_input_opt() {
-  # ask_input_opt <提示> <校验函数名> <留空含义>——空输入返回空串（不是默认值）
-  local prompt="$1" v="$2" blank="$3" val
-  while :; do
-    read -rp "${prompt}（可留空=${blank}）: " val || die "输入中断"
-    if "${v}" "${val}"; then printf '%s' "${val}"; return 0; fi
-  done
-}
+ask_input()     { _ask_loop "$1（必填）: " "$2"; }
+ask_input_def() { _ask_loop "$1（回车=默认 $3）: " "$2" "$3"; }
+ask_input_opt() { _ask_loop "$1（可留空=$3）: " "$2"; }
 
 # ask_menu <提示> <最大编号> [零号含义]：结果写入全局 UI_REPLY（0..max）
 # 空回车 = 0（子菜单返回）；非法输入原地重问，不重绘菜单
@@ -1920,52 +1879,159 @@ ask_menu() {
   done
 }
 
+ask_main() {
+  local input
+  while :; do
+    read -rp "选择 [0-9]（q=退出）: " input || die "输入中断"
+    case "${input}" in
+      q|Q) MAIN_REPLY="q"; return 0 ;;
+      0|1|2|3|4|5|6|7|8|9) MAIN_REPLY="${input}"; return 0 ;;
+      *) warn "无效输入：请输入 0-9，或 q 退出" ;;
+    esac
+  done
+}
+
 # ============ 备份 ============
+_bk_dirs() {
+  [[ -d "${BK_ROOT}" ]] || return 0
+  local sort_opt=""
+  [[ "${1:-}" == "-r" ]] && sort_opt="-r"
+  find "${BK_ROOT}" -mindepth 1 -maxdepth 1 -type d \
+    -regextype posix-extended -regex '.*/[0-9]{8}-[0-9]{6}' 2>/dev/null | LC_ALL=C sort ${sort_opt} || true
+}
+
 backup_file() {
   local path="$1" stamp dir newest base
   [[ -e "${path}" ]] || { printf ''; return 0; }
   base="$(basename "${path}")"
   # 最新一份内容相同则不新建目录，只把它的时间戳刷新为当前时刻
-  # （不刷新会被后续备份挤成最旧，20 次后被裁剪逻辑删掉）
-  newest="$(find "${BK_ROOT}" -mindepth 1 -maxdepth 1 -type d \
-    -regextype posix-extended -regex '.*/[0-9]{8}-[0-9]{6}' 2>/dev/null | sort | tail -n 1)" || true
+  newest="$(_bk_dirs | tail -n 1)" || true
+  stamp="$(date +%Y%m%d-%H%M%S)"
+  dir="${BK_ROOT}/${stamp}"
   if [[ -n "${newest}" && -f "${newest}/${base}" ]] && cmp -s "${path}" "${newest}/${base}"; then
-    stamp="$(date +%Y%m%d-%H%M%S)"
-    dir="${BK_ROOT}/${stamp}"
     if [[ "${dir}" != "${newest}" ]]; then
       mkdir -p "${dir}" || return 1
       mv "${newest}/${base}" "${dir}/${base}" || return 1
-      # 只在原目录已空时移除，绝不删掉同目录里的其他备份
       rmdir -- "${newest}" 2>/dev/null || true
     fi
-    bk_prune
     printf '%s%s 内容未变，复用备份 %s/%s%s\n' "${C_G}" "${path}" "${BK_ROOT}" "${stamp}" "${C_0}" >&2
-    printf '%s' "${dir}"
-    return 0
+  else
+    mkdir -p "${dir}" || return 1
+    cp -a "${path}" "${dir}/" || return 1
+    printf '%s已备份 %s -> %s/%s\n' "${C_G}" "${path}" "${dir}" "${C_0}" >&2
   fi
-  stamp="$(date +%Y%m%d-%H%M%S)"
-  dir="${BK_ROOT}/${stamp}"
-  mkdir -p "${dir}" || return 1
-  cp -a "${path}" "${dir}/" || return 1
   bk_prune
-  printf '%s已备份 %s -> %s/%s\n' "${C_G}" "${path}" "${dir}" "${C_0}" >&2
   printf '%s' "${dir}"
 }
 
 # bk_prune：只保留最近 BK_KEEP 份时间戳备份目录
-# 只删严格匹配 YYYYmmdd-HHMMSS 的目录，BK_ROOT 下的其他内容一律不碰
 bk_prune() {
   local -a dirs=()
   local i
-  [[ -d "${BK_ROOT}" ]] || return 0
-  mapfile -t dirs < <(find "${BK_ROOT}" -mindepth 1 -maxdepth 1 -type d \
-    -regextype posix-extended -regex '.*/[0-9]{8}-[0-9]{6}' 2>/dev/null | sort)
+  mapfile -t dirs < <(_bk_dirs)
   (( ${#dirs[@]} > BK_KEEP )) || return 0
   for (( i = 0; i < ${#dirs[@]} - BK_KEEP; i++ )); do
     rm -rf -- "${dirs[$i]}"
   done
 }
 
+# atomic_write_file <目标路径> [权限=644]：从 stdin 原子写入（自动 mkdir/备份/chmod）
+atomic_write_file() {
+  local path="$1" mode="${2:-644}" dir tmp=""
+  dir="$(dirname "${path}")"
+  mkdir -p "${dir}" || { die_action "创建目录 ${dir} 失败"; return 1; }
+  if [[ -e "${path}" ]]; then
+    backup_file "${path}" >/dev/null || { die_action "备份 ${path} 失败，已中止写入"; return 1; }
+  fi
+  tmp="$(mktemp "${path}.tmp.XXXXXX")" || { die_action "创建临时文件失败"; return 1; }
+  if ! cat > "${tmp}" || ! chmod "${mode}" "${tmp}" || ! mv -f -- "${tmp}" "${path}"; then
+    rm -f -- "${tmp}"
+    die_action "写入 ${path} 失败"
+    return 1
+  fi
+  return 0
+}
+
+# ============ 共享系统前置、包管理与换源原语 ============
+require_root() { [[ "${EUID}" -eq 0 ]] || die "${1:-需要 root 运行，请用：sudo -i 后重跑}"; }
+require_tty()  { [[ -t 0 ]] || die "${1:-需要交互终端运行，不支持无人值守}"; }
+
+distro_id()      { awk -F= '/^ID=/{gsub(/"/,"",$2); print $2; exit}' /etc/os-release 2>/dev/null || true; }
+distro_version() { awk -F= '/^VERSION_ID=/{gsub(/"/,"",$2); print $2; exit}' /etc/os-release 2>/dev/null || true; }
+distro_major()   { local v; v="$(distro_version)"; printf '%s' "${v%%.*}"; }
+
+require_distro() {
+  local min_u="${1:-0}" min_d="${2:-0}" id major
+  id="$(distro_id)"; major="$(distro_major)"
+  [[ "${major}" =~ ^[0-9]+$ ]] || major=0
+  case "${id}" in
+    ubuntu) (( min_u == 0 || 10#${major} >= min_u )) || die "需要 Ubuntu ${min_u}.04+，当前：$(distro_version)" ;;
+    debian) (( min_d == 0 || 10#${major} >= min_d )) || die "需要 Debian ${min_d}+，当前：$(distro_version)" ;;
+    *) die "仅支持 Debian/Ubuntu，当前：${id:-未知}" ;;
+  esac
+}
+
+systemd_present() {
+  [[ -d /run/systemd/system ]] || [[ "$(ps -p 1 -o comm= 2>/dev/null || true)" == "systemd" ]]
+}
+
+missing_pkgs() {   # 输出未安装的包名（空格分隔，单次 dpkg-query 批量查询）
+  local out pkg st p
+  local -A installed=()
+  (( $# > 0 )) || return 0
+  out="$(dpkg-query -W -f='${Package}\t${Status}\n' "$@" 2>/dev/null || true)"
+  while IFS=$'\t' read -r pkg st; do
+    [[ -n "${pkg}" ]] || continue
+    [[ "${st}" == *"install ok installed"* ]] && installed["${pkg}"]=1
+  done <<< "${out}"
+  for p in "$@"; do
+    [[ -n "${installed[${p}]:-}" ]] || printf '%s ' "${p}"
+  done
+}
+
+apt_run() {
+  DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 "$@"
+}
+
+apt_update_index() {
+  log "apt-get update"
+  apt_run update || { die_action "apt-get update 失败（检查网络与软件源）"; return 1; }
+  # shellcheck disable=SC2034
+  APT_UPDATED=1
+  return 0
+}
+
+mirror_instructions() {
+  printf '  第三方来源：SuperManito 的 LinuxMirrors（%s）\n' "${LINUXMIRRORS_URL}"
+  printf '  免责声明：本项目不提供或维护该脚本，也未对当前在线版本完成全量安全审计。\n'
+  printf '  只有在你自行审阅并接受以 root 执行第三方代码的风险后才运行。\n'
+  printf '  运行前确认已创建 Snapshot；对应命令：\n'
+  printf '    bash <(curl -fsSL %s)\n' "${LINUXMIRRORS_URL}"
+  printf '  若随后继续本流程，请在第三方脚本中选择不升级软件包；本流程稍后会处理升级。\n'
+}
+
+exec_linuxmirrors_script() {   # exec_linuxmirrors_script <标签> <URL> [额外参数...]
+  local label="$1" url="$2" tmp rc=0
+  shift 2
+  if ! command -v curl >/dev/null 2>&1; then
+    warn "缺少 curl 命令，无法自动拉取${label}脚本"
+    ask_yesno "现在安装 curl？" y || { die_action "已取消（请先安装 curl 或手动执行）"; return 1; }
+    apt_update_index || return 1
+    apt_run install -y curl || { die_action "安装 curl 失败"; return 1; }
+  fi
+  tmp="$(mktemp "${TMPDIR:-/tmp}/linuxmirrors.XXXXXX.sh")" || { die_action "创建临时脚本失败"; return 1; }
+  log "拉取 ${url}"
+  if ! curl -fsSL --connect-timeout 15 --max-time 60 -o "${tmp}" "${url}" || [[ ! -s "${tmp}" ]]; then
+    rm -f -- "${tmp}"
+    die_action "下载${label}脚本失败（检查网络或手动执行上方命令）"
+    return 1
+  fi
+  bash "${tmp}" "$@" || rc=$?
+  rm -f -- "${tmp}"
+  (( rc == 0 )) || { die_action "${label}脚本退出异常（exit ${rc}）"; return 1; }
+  log "${label}脚本执行完成"
+  return 0
+}
 # ============ 模块 2：系统更新与基础工具 ============
 APT_UPDATED=0
 
@@ -2042,16 +2108,6 @@ maybe_reboot() {
     exit 0
   fi
   warn "跳过重启：后续安全基线建立在旧内核上，建议尽快手动重启"
-  return 0
-}
-
-apt_update_index() {
-  log "apt-get update"
-  if ! DEBIAN_FRONTEND=noninteractive apt-get update; then
-    die_action "apt-get update 失败（检查网络与软件源）"
-    return 1
-  fi
-  APT_UPDATED=1
   return 0
 }
 
@@ -2282,39 +2338,6 @@ base_do_journald_limit() {
     return 1
   fi
   log "已将 journald SystemMaxUse 设为 ${new_lim}（${JOURNALD_LIMIT_CONF}，当前占用：$(journald_disk_usage)）"
-  return 0
-}
-
-exec_linuxmirrors_script() {   # exec_linuxmirrors_script <标签> <URL> [额外参数...]
-  local label="$1" url="$2"
-  shift 2
-  local tmp rc=0
-  if ! command -v curl >/dev/null 2>&1; then
-    warn "缺少 curl 命令，无法自动拉取${label}脚本"
-    if ! ask_yesno "现在安装 curl？" y; then
-      die_action "已取消（请先安装 curl 或手动执行）"
-      return 1
-    fi
-    apt_update_index || return 1
-    if ! DEBIAN_FRONTEND=noninteractive apt-get install -y curl; then
-      die_action "安装 curl 失败"
-      return 1
-    fi
-  fi
-  tmp="$(mktemp "${TMPDIR:-/tmp}/linuxmirrors.XXXXXX.sh")" || { die_action "创建临时脚本失败"; return 1; }
-  log "拉取 ${url}"
-  if ! curl -fsSL -o "${tmp}" "${url}" || [[ ! -s "${tmp}" ]]; then
-    rm -f -- "${tmp}"
-    die_action "下载${label}脚本失败（检查网络或手动执行上方命令）"
-    return 1
-  fi
-  bash "${tmp}" "$@" || rc=$?
-  rm -f -- "${tmp}"
-  if (( rc != 0 )); then
-    die_action "${label}脚本退出异常（exit ${rc}）"
-    return 1
-  fi
-  log "${label}脚本执行完成"
   return 0
 }
 
@@ -5698,15 +5721,6 @@ verify_menu() {
     page_wait "按回车返回终检菜单…"
   done
 }
-mirror_instructions() {
-  printf '  第三方来源：SuperManito 的 LinuxMirrors（%s）\n' "${LINUXMIRRORS_URL}"
-  printf '  免责声明：本项目不提供或维护该脚本，也未对当前在线版本完成全量安全审计。\n'
-  printf '  只有在你自行审阅并接受以 root 执行第三方代码的风险后才运行。\n'
-  printf '  运行前确认已创建 Snapshot；对应命令：\n'
-  printf '    bash <(curl -fsSL %s)\n' "${LINUXMIRRORS_URL}"
-  printf '  若随后继续本流程，请在第三方脚本中选择不升级软件包；本流程稍后会处理升级。\n'
-}
-
 mirror_execute_linuxmirrors() {
   exec_linuxmirrors_script "换源" "${LINUXMIRRORS_URL}"
 }
@@ -6399,18 +6413,6 @@ draw_main_menu() {
   ui_box_end
 }
 
-ask_main() {
-  local input
-  while :; do
-    read -rp "选择 [0-9]（q=退出）: " input || die "输入中断"
-    case "${input}" in
-      q|Q) MAIN_REPLY="q"; return 0 ;;
-      0|1|2|3|4|5|6|7|8|9) MAIN_REPLY="${input}"; return 0 ;;
-      *) warn "无效输入：请输入 0-9，或 q 退出" ;;
-    esac
-  done
-}
-
 print_usage() {
   cat <<EOF
 ${SCRIPT_NAME} v${APP_VERSION} — Debian/Ubuntu 个人 VPS 基础安全初始化与运维 TUI
@@ -6426,18 +6428,9 @@ EOF
 }
 
 main() {
-  if (( $# > 0 )); then
-    case "$1" in
-      -v|--version) printf '%s v%s\n' "${SCRIPT_NAME}" "${APP_VERSION}"; return 0 ;;
-      -h|--help)    print_usage; return 0 ;;
-      *)
-        printf '%s: 未知参数：%s（使用 --help 查看用法；本工具不支持无人值守参数）\n' "${SCRIPT_NAME}" "$1" >&2
-        exit 2
-        ;;
-    esac
-  fi
-  require_root
-  require_tty
+  if handle_cli_meta "$@"; then return 0; fi
+  require_root "需要 root 运行，请用：sudo bash ${SCRIPT_NAME}"
+  require_tty "需要交互终端运行，不支持无人值守（防锁死设计）"
   require_distro
   while :; do
     draw_main_menu

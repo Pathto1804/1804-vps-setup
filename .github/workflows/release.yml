@@ -21,11 +21,7 @@ jobs:
           fi
 
       - name: Run full verification gates
-        run: |
-          bash -n 00-tui.sh comfyui-tui.sh tunnel-tui.sh tools/build.sh tools/sync_check.sh tools/install_hooks.sh tools/hooks/pre-push tests/run.sh tests/lib/*.sh tests/test_*.sh
-          shellcheck -S warning 00-tui.sh comfyui-tui.sh tunnel-tui.sh tools/build.sh tools/sync_check.sh tools/install_hooks.sh tools/hooks/pre-push tests/run.sh tests/lib/*.sh tests/test_*.sh
-          bash tools/sync_check.sh
-          bash tests/run.sh
+        run: bash tools/sync_check.sh --full
 
       - name: Verify tag matches APP_VERSION
         run: |
