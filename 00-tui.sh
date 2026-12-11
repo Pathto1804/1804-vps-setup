@@ -2504,8 +2504,9 @@ _ssh_harden_abort() {
   return 1
 }
 
-ssh_harden() {   # ssh_harden <目标端口>：写 drop-in + 双闸门；成功 0，拒绝 1
-  local target="$1" cur actual listening ports migration=0 HARDEN_ALLOWUSERS="" eff_now login_hint_user gate1_prompt
+ssh_harden() {   # ssh_harden <目标端口> [--key-verified]：写 drop-in + 闸门；成功 0，拒绝 1
+  local target="$1" key_verified=0 cur actual listening ports migration=0 HARDEN_ALLOWUSERS="" eff_now login_hint_user gate1_prompt
+  [[ "${2:-}" == "--key-verified" ]] && key_verified=1
   local hard_existed=0 prev_bak="" port_listening=1 desired eff_after pwd_after root_after
   [[ -f "${SSHD_CFG}" ]] || { die_action "未找到 ${SSHD_CFG}"; return 1; }
   grep -qiE '^[[:space:]]*Include[[:space:]]' "${SSHD_CFG}" \
@@ -2560,16 +2561,20 @@ ssh_harden() {   # ssh_harden <目标端口>：写 drop-in + 双闸门；成功 
   }
   log "sshd -T 确认：端口 ${actual}、禁密码/禁 root 生效、debug 通过"
 
-  # 闸门一：密钥登录验证（铁律 2）
-  if [[ "${HARDEN_ALLOWUSERS}" == *" "* ]]; then
-    gate1_prompt="已确认白名单用户（${HARDEN_ALLOWUSERS}）均可通过密钥登录且具备 sudo 权限吗？"
+  # 闸门一：密钥登录验证（铁律 2；标准初始化第 4 步已验证单用户时跳过重复确认）
+  if (( key_verified )) && [[ "${HARDEN_ALLOWUSERS}" != *" "* ]]; then
+    log "第 4 步已验证 ${HARDEN_ALLOWUSERS%%@*} 密钥登录与 sudo，跳过重复闸门"
   else
-    gate1_prompt="已用新终端验证过 ${HARDEN_ALLOWUSERS%%@*} 的密钥登录吗？"
-  fi
-  if ! ask_yesno "${gate1_prompt}" n; then
-    ssh_harden_restore_hard "${hard_existed}" "${prev_bak}"
-    warn "先验证密钥登录再加固。已还原 ${HARD} 且未 reload ssh，当前 ssh 配置未变，可安全返回"
-    return 1
+    if [[ "${HARDEN_ALLOWUSERS}" == *" "* ]]; then
+      gate1_prompt="已确认白名单用户（${HARDEN_ALLOWUSERS}）均可通过密钥登录且具备 sudo 权限吗？"
+    else
+      gate1_prompt="已用新终端验证过 ${HARDEN_ALLOWUSERS%%@*} 的密钥登录吗？"
+    fi
+    if ! ask_yesno "${gate1_prompt}" n; then
+      ssh_harden_restore_hard "${hard_existed}" "${prev_bak}"
+      warn "先验证密钥登录再加固。已还原 ${HARD} 且未 reload ssh，当前 ssh 配置未变，可安全返回"
+      return 1
+    fi
   fi
 
   # Ubuntu 22.10+ ssh.socket 会覆盖 sshd_config Port；统一转回标准 ssh.service
@@ -4355,7 +4360,7 @@ do_standard_init() {
     target="${cur}"; log "sshd 已在自定义端口 ${cur}：沿用该端口"
   fi
   fw_prepare_for_ssh "${cur}" "${target}" || return 1
-  ssh_harden "${target}" || { flow_abort "SSH 加固未通过闸门，未继续 fail2ban"; return 1; }
+  ssh_harden "${target}" --key-verified || { flow_abort "SSH 加固未通过闸门，未继续 fail2ban"; return 1; }
 
   # ---- 步骤 6：fail2ban ----
   step_banner 6 "fail2ban"
@@ -4394,18 +4399,19 @@ do_standard_init() {
     log "跳过 BBR（本程序不写入任何 sysctl 调优参数）"
   fi
 
-  # ---- 步骤 9：自动更新复核 + Docker 提示 + 终检 ----
-  step_banner 9 "自动更新复核、Docker 提示与终检"
+  # ---- 步骤 9：自动更新复核 + Docker 询问 + 终检 ----
+  step_banner 9 "自动更新复核、Docker 与终检"
   ua_enabled && log "自动安全更新：已启用（已满足）" || warn "自动安全更新未启用：可回主菜单 2 启用"
-  cat <<EOF
-
-  ${C_D}Docker（可选，标准初始化不自动安装）：${C_0}
-    需要时可返回主菜单 2 → 项 7 受控拉起，或手动执行：
-      bash <(curl -fsSL ${LINUXMIRRORS_DOCKER_URL}) --close-firewall false
-    若交互询问"是否关闭防火墙"——${C_Y}必须选否${C_0}，否则前面配好的 ufw 会被关掉。
-    docker 组权限等价于 root，与"禁 root 登录"的目标冲突，知情即可。
-
-EOF
+  if command -v docker >/dev/null 2>&1; then
+    log "Docker：已安装（$(docker_state)），跳过安装询问"
+  else
+    printf '  %sDocker（可选）：%s将使用 LinuxMirrors 脚本安装（默认附加 --close-firewall false 保护 UFW）；docker 组权限等价 root。\n' "${C_D}" "${C_0}"
+    if ask_yesno "是否现在安装 / 配置 Docker（默认跳过，也可稍后在主菜单 2 → 项 7 操作）？" n; then
+      base_do_docker || warn "Docker 安装/配置未完成或 UFW 复查异常（见上方提示），继续终检"
+    else
+      log "跳过 Docker 安装（可随时回主菜单 2 → 项 7 受控安装）"
+    fi
+  fi
   run_verify && log "标准初始化完成" || warn "终检存在红灯：按报告逐项修复后可在主菜单 9 重跑终检"
   printf '\n  %s最后一步：到云平台核对安全组，并创建最终 Snapshot。%s\n' "${C_Y}" "${C_0}"
 }

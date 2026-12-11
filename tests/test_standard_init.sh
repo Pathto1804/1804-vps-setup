@@ -234,9 +234,16 @@ rm -f -- "${REPORT}"
 ADMIN_USER=""
 # 输入序列：
 # 换源=n | Snapshot=y | 可选工具=none | 第4步选用户=1(alice) | 第4步闸门=y
-# 第5步目标端口=23456 | 80/443=n | 额外端口="" | 闸门一=y | 闸门二=y | BBR=n
-run_cap act do_standard_init <<< $'n\ny\nnone\n1\ny\n23456\nn\n\ny\ny\nn\n'
+# 第5步目标端口=23456 | 80/443=n | 额外端口="" | 闸门二=y | BBR=n | Docker=n
+SAVED_PATH_INIT="${PATH}"
+NARROW_INIT_BIN="${TEST_TMP}/narrow_init_bin"
+make_narrow_bin "${NARROW_INIT_BIN}" bash awk sed grep tr cat mkdir mv rm chmod cp cmp find sort tail head wc basename dirname mktemp date nproc free df seq sleep cut id getent
+export PATH="${MOCK_BIN}:${NARROW_INIT_BIN}"
+run_cap act do_standard_init <<< $'n\ny\nnone\n1\ny\n23456\nn\n\ny\nn\nn\n'
+export PATH="${SAVED_PATH_INIT}"
 assert_eq "${CAP_RC}" "0" "do_standard_init 全流程打桩走通返回 0"
+assert_contains "${CAP_OUT}" "跳过重复闸门" "单用户标准初始化第 5 步应跳过重复密钥闸门"
+assert_contains "${CAP_OUT}" "跳过 Docker 安装" "第 9 步未安装 Docker 时应询问并支持跳过"
 assert_rc 0 grep -qxF "Port 23456" "${HARD}"
 assert_rc 0 grep -qxF "AllowUsers alice" "${HARD}"
 assert_rc 1 grep -qxF "22/tcp" "${UFW_STATE_DIR}/rules"

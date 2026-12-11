@@ -22,11 +22,11 @@
 | 2 | `apt-get update`；`apt-get -s full-upgrade` 有事务才 `full-upgrade -y`；补齐 `BASE`（安装前确认）；选装可选工具；`ua_enable`；`maybe_reboot` | 需要重启时询问，选重启即结束；拒绝安装必要包则中止后续步骤 |
 | 3 | 检查当前时区、NTP 与主机名 `hosts` 映射 | 时区须是 `timedatectl list-timezones` 返回的有效值；菜单 `3` 修改时只提供固定常用选项并将 `Asia/Shanghai` 标为推荐；NTP 未 active 时暂停复检，仍未 active 即中止；不自动改 NTP 或主机名；当前 RFC 1123 主机名未在 `/etc/hosts` 映射回环地址时提示确认（默认 `y`）后同步写入 `127.0.1.1` |
 | 4 | 固定选择器列出可登录用户（`0` 创建新用户，已有用户按字典序从 `1` 开始）→ `adduser` + 复查存在性 + 加入 sudo 组 → 密码 / sudo 免密 → 公钥 | 必须在新终端强制公钥登录并通过 `sudo -v`；有效 `AllowUsers` 仅允许 root 或未包含当前管理员用户时停止，不写 SSH 加固配置 |
-| 5 | 读 sshd 实际端口；22/2222 时给随机建议并要求确认/输入目标端口，已是自定义端口则沿用 → `fw_prepare_for_ssh` → `ssh_harden` | 双闸门；闸门一/二任一拒绝即中止且不进入第 6 步；闸门二拒绝时旧端口规则保留 |
+| 5 | 读 sshd 实际端口；22/2222 时给随机建议并要求确认/输入目标端口，已是自定义端口则沿用 → `fw_prepare_for_ssh` → `ssh_harden --key-verified` | 单用户沿用第 4 步密钥验证（跳过重复闸门一），多用户白名单仍过闸门一；闸门二拒绝时旧端口规则保留且中止后续步骤 |
 | 6 | jail 未就绪或端口不一致才 `f2b_apply` | 读不到 sshd 端口或 jail 未就绪即中止 |
 | 7 | swap 未启用时按内存定档（≤2048MB → 2048，否则 4096）自动创建 `/swapfile` 并设 `vm.swappiness=10`（`run_swap_auto`） | 一次确认；btrfs/ZFS、OpenVZ/LXC、`/swapfile` 已存在但 fstab 无条目、空间不足等情况说明原因后跳过并继续 |
 | 8 | 显示拥塞控制与 qdisc，打印外部来源与风险说明（不写任何 sysctl） | 答"已自行应用"则重读一次并记录，未变成 bbr 只 warn；答否则继续 |
-| 9 | 复核自动更新 → Docker 提示（引导至菜单 `2` 项 `7` 或手动命令，必须选"不关闭防火墙"）→ 终检 → 提示创建最终 Snapshot | — |
+| 9 | 复核自动更新 → Docker 询问（未安装且确认后直接调用受控 `base_do_docker`，默认跳过）→ 终检 → 提示创建最终 Snapshot | — |
 
 `fw_prepare_for_ssh` 的细节：ufw 未启用时写默认策略（deny incoming / allow outgoing）；迁移期临时放行当前端口；放行目标端口；**仅首次初始化（ufw 未启用）时**先问是否放行 80/443（默认否），再问额外端口列表（可留空=不放行，仅 `tcp`）。业务端口统一经 `fw_allow_business_port`：**每次放行前重新取一次规则快照**（`fw_refresh`），已存在就跳过——跨步骤沿用旧快照会重复执行 `ufw allow` 并谎报"已放行"。启用前自检目标端口在规则里，否则拒绝 `enable`。
 
