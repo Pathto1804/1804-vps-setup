@@ -1305,6 +1305,23 @@ HOSTNAME_FILE="${HOSTNAME_FILE:-/etc/hostname}"
 LOCALTIME_FILE="${LOCALTIME_FILE:-/etc/localtime}"
 JOURNALD_LIMIT_CONF="${JOURNALD_LIMIT_CONF:-/etc/systemd/journald.conf.d/99-limit.conf}"
 
+hosts_has_hostname() {
+  local h="${1:-}"
+  [[ -n "${h}" && "${h}" != "不可用" && -r "${HOSTS_FILE}" ]] || return 1
+  awk -v target="${h}" '
+    {
+      sub(/\r$/, "")
+      sub(/#.*$/, "")
+      if ($0 ~ /^[[:space:]]*$/) next
+      if ($1 !~ /^(127\.[0-9]+\.[0-9]+\.[0-9]+|::1)$/) next
+      for (i = 2; i <= NF; i++) {
+        if ($i == target) { found = 1; exit 0 }
+      }
+    }
+    END { exit (found ? 0 : 1) }
+  ' "${HOSTS_FILE}" 2>/dev/null
+}
+
 bk_list_dirs() {
   local d name
   local -a valid=()

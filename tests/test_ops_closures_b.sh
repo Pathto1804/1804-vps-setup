@@ -115,6 +115,34 @@ assert_eq "$(cat "${HOSTNAME_FILE}")" "vps-edge" "非 systemd 降级写入 HOSTN
 assert_rc 0 grep -qxF "127.0.1.1 vps-edge" "${HOSTS_FILE}"
 assert_rc 0 grep -qxF "192.168.1.50 cache.local" "${HOSTS_FILE}"
 
+# 1d. hosts_has_hostname 精确回环探测（忽略注释、非回环 IP 与前缀子串）
+cat > "${HOSTS_FILE}" <<'EOF'
+127.0.0.1 localhost
+127.0.1.1 vm-846e.cs1local vm-846e # cloudstack host
+# 127.0.1.1 commented-host
+10.0.0.8 db.internal
+::1 ip6-host
+EOF
+assert_rc 0 hosts_has_hostname "vm-846e.cs1local"
+assert_rc 0 hosts_has_hostname "vm-846e"
+assert_rc 0 hosts_has_hostname "ip6-host"
+assert_rc 1 hosts_has_hostname "vm-846"
+assert_rc 1 hosts_has_hostname "commented-host"
+assert_rc 1 hosts_has_hostname "db.internal"
+assert_rc 1 hosts_has_hostname "不可用"
+assert_rc 1 hosts_has_hostname ""
+
+# 1e. 输入同名主机名且缺少 hosts 映射时，可确认直接补齐 /etc/hosts
+systemd_present() { return 0; }
+printf 'vm-1234.cs1local\n' > "${CUR_HOST_STATE}"
+cat > "${HOSTS_FILE}" <<'EOF'
+127.0.0.1 localhost
+127.0.1.1 debian
+EOF
+assert_rc 0 act hostname_do_set <<< $'vm-1234.cs1local\ny\n'
+assert_rc 0 hosts_has_hostname "vm-1234.cs1local"
+assert_rc 0 grep -qxF "127.0.1.1 vm-1234.cs1local vm-1234" "${HOSTS_FILE}"
+
 # ============ 2. 手动 NTP 修复（菜单 3 项 3）与标准初始化第 3 步只读约束 ============
 systemd_present() { return 0; }
 NTP_STATE="${TEST_TMP}/ntp_state"
@@ -201,11 +229,24 @@ contains_str "${ntp_fail_out}" "仍显示 NTP 未 active" "输出未 active 警�
 contains_str "${ntp_fail_out}" "容器环境" "输出容器/防火墙诊断提示"
 unset NTP_FAIL_CONTAINER
 
-# 2e. 标准初始化第 3 步保持只读 NTP 检查语义（不调用 ntp_do_repair / hostname_do_set）
+# 2e. 标准初始化第 3 步保持不自动修改 NTP/主机名语义，且包含 hosts 映射缺口检查与确认同步
 init_body="$(sed -n '/^do_standard_init()/,/^}/p' "${REPO_ROOT}/00-tui.sh")"
 contains_str "${init_body}" "本程序不修改 NTP" "标准初始化第 3 步保持不自动修改 NTP 语义"
 not_contains_str "${init_body}" "ntp_do_repair" "标准初始化第 3 步绝不自动调用 ntp_do_repair"
 not_contains_str "${init_body}" "hostname_do_set" "标准初始化第 3 步绝不自动调用 hostname_do_set"
+contains_str "${init_body}" "hosts_has_hostname" "标准初始化第 3 步检查当前主机名是否在 hosts 中映射"
+contains_str "${init_body}" "hostname_sync_hosts" "标准初始化第 3 步在确认后同步 hosts 映射"
+
+# 2f. 菜单 3 主机名状态在 hosts 未映射时标黄提示，映射后恢复正常
+printf 'vm-1234.cs1local\n' > "${CUR_HOST_STATE}"
+cat > "${HOSTS_FILE}" <<'EOF'
+127.0.0.1 localhost
+EOF
+tz_unmapped_out="$(act timezone_menu <<< $'0\n' 2>&1)"
+contains_str "${tz_unmapped_out}" "hosts 未映射" "hosts 缺少当前主机名时菜单 3 标黄提醒"
+assert_rc 0 hostname_sync_hosts "vm-1234.cs1local"
+tz_mapped_out="$(act timezone_menu <<< $'0\n' 2>&1)"
+not_contains_str "${tz_mapped_out}" "hosts 未映射" "hosts 已映射后菜单 3 恢复正常状态"
 
 # ============ 3. journald 日志上限持久化（菜单 2 项 6） ============
 assert_rc 0 v_journal_size "100M"
