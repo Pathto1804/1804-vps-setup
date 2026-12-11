@@ -53,7 +53,7 @@ bash <(curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/Pathto18
 
 ### 菜单 `2` 包清单
 
-必要项：`sudo ca-certificates curl wget gnupg ufw fail2ban unattended-upgrades vim nano unzip htop needrestart ncdu mtr-tiny bind9-dnsutils`；可选工具默认 `jq tmux lsof rsync zip`。缺包时先列出清单并确认后再安装；菜单 `2` 项 `5` 提供系统安全清理（`autoremove` 预览确认、`apt-get clean` 及可选 `journalctl` 日志裁剪），项 `6` 可配置 `systemd-journald` 持久化容量上限（`/etc/systemd/journald.conf.d/99-limit.conf`），项 `7` 支持确认免责声明后受控拉起 [LinuxMirrors Docker 脚本](https://linuxmirrors.cn/docker.sh)（默认附加 `--close-firewall false` 保护 UFW，支持安装/升级与 `--only-registry` 仅换镜像加速）。
+必要项：`sudo ca-certificates curl gnupg ufw fail2ban unattended-upgrades needrestart iproute2 procps iputils-ping cron tzdata nano`；可选工具默认 `git wget vim tmux htop ncdu rsync lsof unzip zip xz-utils less jq`。缺包时先列出清单并确认后再安装；菜单 `2` 项 `5` 提供系统安全清理（`autoremove` 预览确认、`apt-get clean` 及可选 `journalctl` 日志裁剪），项 `6` 可配置 `systemd-journald` 持久化容量上限（`/etc/systemd/journald.conf.d/99-limit.conf`），项 `7` 支持确认免责声明后受控拉起 [LinuxMirrors Docker 脚本](https://linuxmirrors.cn/docker.sh)（默认附加 `--close-firewall false` 保护 UFW，支持安装/升级与 `--only-registry` 仅换镜像加速）。
 
 ### 三条铁律
 

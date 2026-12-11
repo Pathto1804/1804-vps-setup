@@ -49,7 +49,7 @@
 | `7` 安装 / 配置 Docker | 只读展示 `docker_state` 与 `UFW` 状态、LinuxMirrors 来源（`https://linuxmirrors.cn/docker.sh`）、免责声明、`docker` 组等价 root 警告；可选 `1` 安装/升级（`--close-firewall false`）或 `2` 仅换加速（`--only-registry`），二次确认（默认 `n`）后复用 `exec_linuxmirrors_script`；执行前后比对 `fw_state_quick` 与 `sshd_port`，异常则高亮告警并返回 1 |
 
 **写**：`/etc/apt/apt.conf.d/20auto-upgrades`、`/etc/systemd/journald.conf.d/99-limit.conf`、apt 包集合与缓存、可选 systemd journal；项 `7` 确认执行第三方脚本后由上游写入 Docker 套件及 `/etc/docker/daemon.json`。
-**不写**：不装 git、tcpdump/strace/sysstat，不直接修改 `/etc/systemd/journald.conf`，不自维护 Docker apt 源或自动将用户加入 `docker` 组。
+**不写**：不装 tcpdump/strace/sysstat，不直接修改 `/etc/systemd/journald.conf`，不自维护 Docker apt 源或自动将用户加入 `docker` 组。
 
 ---
 

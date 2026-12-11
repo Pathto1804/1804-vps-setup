@@ -37,12 +37,12 @@ cat /var/run/reboot-required 2>/dev/null     # 文件存在则 reboot
 ### 基础工具
 
 ```bash
-apt install -y sudo ca-certificates curl wget gnupg ufw fail2ban \
-  unattended-upgrades vim nano unzip htop needrestart ncdu mtr-tiny \
-  bind9-dnsutils jq tmux lsof rsync zip
+apt install -y sudo ca-certificates curl gnupg ufw fail2ban unattended-upgrades \
+  needrestart iproute2 procps iputils-ping cron tzdata nano git wget vim tmux \
+  htop ncdu rsync lsof unzip zip xz-utils less jq
 ```
 
-必要包缺失时脚本会先列出清单并确认；回答否不安装且标准初始化中止。`needrestart` 用于提示升级后重启受影响服务，`ncdu`/`mtr-tiny`/`bind9-dnsutils` 对应磁盘/链路/DNS 检查；`tcpdump`/`strace`/`sysstat` 等按需自装。较老系统（< Debian 11 / Ubuntu 20.04）可能缺少 `bind9-dnsutils`。
+必要包缺失时脚本会先列出清单并确认；回答否不安装且标准初始化中止。`needrestart` 用于提示升级后重启受影响服务，`iproute2`/`procps`/`iputils-ping`/`cron`/`tzdata`/`nano` 兜底极简 Debian 系统缺失底座，`git`/`wget`/`vim`/`tmux`/`htop`/`ncdu`/`rsync`/`lsof`/`unzip`/`zip`/`xz-utils`/`less`/`jq` 属于长期运维推荐包（脚本中为可跳过或自选的可选工具）；`mtr-tiny`/`bind9-dnsutils` 及 `tcpdump`/`strace`/`sysstat` 等按需自装。
 
 ### 系统安全清理与 journald 日志上限（菜单 `2` 项 `5`、`6`）
 

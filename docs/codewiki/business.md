@@ -22,7 +22,7 @@
 
 ## 支持矩阵与产品边界
 
-- **平台**：一等 Debian 12（验收基线）/ 13；兼容 Debian 11、Ubuntu 20.04+（硬依赖 `sshd_config.d` 与 `bind9-dnsutils`；Ubuntu 22.10+ 自动切出 `ssh.socket`）。
+- **平台**：一等 Debian 12（验收基线）/ 13；兼容 Debian 11、Ubuntu 20.04+（硬依赖 `sshd_config.d`；Ubuntu 22.10+ 自动切出 `ssh.socket`）。
 - **明确不做**：不含 ComfyUI 部署（由 `comfyui-tui.sh` 负责，无共享私有状态）；**不保存私有状态文件**（不读写 `/root/.vps-init.conf`）；**不支持无人值守**（强制 TTY）；**不自维护 Docker 源/安装逻辑**（仅菜单 `2` 项 `7` 受控拉起 `linuxmirrors.cn/docker.sh`）；**不装诊断提权工具**（`tcpdump`/`strace`/`sysstat`）；**不自动改 NTP/时区**（仅菜单 `3` 显式操作或标准初始化确认同步 `127.0.1.1`）；**不自动回滚**（两处例外见 [architecture.md](architecture.md#失败与恢复语义)）；**不自动推断历史旧端口或收敛业务端口**。
 
 ## 成功标准
