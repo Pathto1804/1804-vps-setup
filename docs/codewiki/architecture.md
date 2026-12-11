@@ -28,7 +28,7 @@ graph TD
   M[主菜单<br/>实时状态] -->|0| SI[标准初始化<br/>9 步固定顺序]
   M -->|1| MI[第三方换源说明]
   M -->|2| B[系统更新与基础工具]
-  M -->|3| TZ[时区]
+  M -->|3| TZ[主机名、时区与时间同步]
   M -->|4| U[用户、密码、sudo、密钥]
   M -->|5| F[UFW 与 SSH]
   M -->|6| J[fail2ban]
@@ -60,14 +60,14 @@ graph TD
 | 密码状态 | `passwd -S <用户>`（含 `P`/`L`/`NP`；`/etc/shadow` 不可反查明文） |
 | sudo 组与免密 | `id -nG <用户>`（`sudo` 组归属）+ `LC_ALL=C sudo -l -U <用户>`（有效 NOPASSWD，不靠文件存在性推断） |
 | 系统用户总览与在线会话（菜单 4 项 7/8） | `getent passwd`、`id`、`sshd -T`（`AllowUsers`）、`who`、`logname`、`SUDO_USER`、`pgrep -u` / `ps -u` |
-| fail2ban | `systemctl is-active fail2ban` + `fail2ban-client status sshd` + `/etc/fail2ban/jail.local` |
+| fail2ban | `systemctl is-active fail2ban` + `fail2ban-client status sshd` + `/etc/fail2ban/jail.local`（含 `[sshd]` 参数与 `ignoreip` 白名单） |
 | Swap | `/proc/swaps`、`/etc/fstab`、`sysctl vm.swappiness` |
 | BBR | `sysctl net.ipv4.tcp_congestion_control`、`net.core.default_qdisc` |
 | 出站优先级 | `/etc/gai.conf`（是否存在未注释 `precedence ::ffff:0:0/96 100`） |
 | 本机只读概览（菜单 9 项 3） | `/etc/os-release`、`/proc/{cpuinfo,loadavg,uptime,net/dev}`、`free`、`df`、`ip`、`ss`（缺失降级显示“不可用”，不外连） |
-| 服务与登录审计、日志、磁盘与定时任务排障（菜单 9 项 4–7） | `systemctl --failed` / `is-active` / `is-enabled` / `list-timers --all`、`last`、`lastb`、`journalctl`、`ncdu` / `du`、`crontab -u <user> -l`、`/etc/cron.d/`（缺失或无记录降级返回 0，不外连） |
-| 时区 | `timedatectl show -p Timezone --value`；有效值来自 `timedatectl list-timezones` |
-| 自动更新 | `/etc/apt/apt.conf.d/20auto-upgrades` + `apt-daily*.timer` |
+| 服务与登录审计、日志、磁盘、定时任务、进程与 OOM、备份浏览（菜单 9 项 4–9） | `systemctl --failed` / `is-active` / `is-enabled` / `list-timers --all`、`last`、`lastb`、`journalctl`、`dmesg`、`ps`、`ncdu` / `du`、`crontab -u <user> -l`、`/etc/cron.d/`、`/root/vps-init-backups/<时间戳>/` + `diff -u`（缺失或无记录降级返回 0，只读不外连） |
+| 主机名、时区与 NTP | `hostname` / `/proc/sys/kernel/hostname`、`/etc/hosts`、`timedatectl show -p Timezone --value`、`timedatectl list-timezones`、`timedatectl`、`systemctl`（探测 `chrony`/`systemd-timesyncd` 等） |
+| 自动更新与 journald 上限 | `/etc/apt/apt.conf.d/20auto-upgrades` + `apt-daily*.timer`、`/etc/systemd/journald.conf.d/99-limit.conf` + `journalctl --disk-usage` |
 | 已装包 | `dpkg-query -W -f='${Status}'` |
 | 待升级事务 | `apt-get -s full-upgrade` 的 `Inst`/`Remv` 行 |
 
@@ -82,12 +82,13 @@ graph TD
 | `/etc/ssh/sshd_config.d/01-hardening.conf` | 菜单 5 / 标准初始化第 5 步 | sshd 回到未加固状态 |
 | `/etc/fail2ban/jail.local` | 菜单 6 / 标准初始化第 6 步 | 回到 fail2ban 默认（盯 22，等于失效） |
 | `/etc/apt/apt.conf.d/20auto-upgrades` | 菜单 2 / 标准初始化第 2 步 | 自动安全更新关闭，终检判红 |
+| `/etc/systemd/journald.conf.d/99-limit.conf` | 菜单 2 项 6（写/删前先 `backup_file` 备份，原子替换） | 恢复 systemd-journald 默认容量上限 |
 | `/etc/sysctl.d/99-bbr.conf` | 无（菜单 8 项 1/2 只读，文件由用户按外部说明自建） | 与 `sysctl` 当前值一起显示；缺失不影响终检，只按 `tcp_congestion_control` 判黄 |
 | `/etc/gai.conf` | 菜单 8 项 3（存在时先 `backup_file` 备份，临时文件原子替换） | 恢复 glibc 默认（IPv6 优先） |
 | `/etc/sysctl.d/99-swappiness.conf`、`/etc/fstab` | 菜单 7（Swap） | swap 持久化丢失 |
 | `/etc/sudoers.d/<用户>` | 菜单 4（开启写文件 + `visudo -c`；关闭或删户前 `backup_file` 并删除后 `visudo -c`） | sudo 免密关闭 |
 | `~/.ssh/authorized_keys` | 菜单 4 | 公钥丢失 |
-| `/etc/localtime` | 菜单 3（先备份到 `/root/vps-init-backups/<时间戳>/`） | 可从备份人工恢复原时区 |
+| `/etc/localtime`、`/etc/hosts`、`/etc/hostname` | 菜单 3（修改前 `backup_file` 备份到 `/root/vps-init-backups/<时间戳>/`） | 可从备份人工恢复原时区或 hosts 映射 |
 
 备份目录只保留最近 `BK_KEEP`=20 份，超出由 `bk_prune` 删最旧；内容与最新一份相同则复用该目录并刷新时间戳。裁剪只匹配 `YYYYmmdd-HHMMSS` 目录名。
 
@@ -103,7 +104,7 @@ graph TD
 | 菜单 5 加固 | `sshd_config` 已启用 `Include` drop-in；有效多用户 `AllowUsers`（>=2）可确认沿用，否则 `ADMIN_USER` 存在且 UID 非 0 | 拒绝写 `AllowUsers` |
 | 菜单 5 加固 | UFW `active` 时强制目标端口与迁移期旧端口已放行；UFW 未安装/`inactive` 时警告并要求显式确认外部防火墙 | 拒绝改 sshd |
 | 菜单 5 / 标准初始化第 5 步 | 启用 ufw 前必须能在规则里看到目标端口 | 拒绝 enable |
-| 菜单 6 应用 | `sshd -T` 可读且 jail 端口与之一致 | **拒绝写 jail.local**（fail closed） |
+| 菜单 6 应用 / 修改参数 / 白名单 | `sshd -T` 可读且 jail 端口与之一致 | **拒绝写 jail.local**（fail closed） |
 | 菜单 3 设置时区 | 输入值必须在 `timedatectl list-timezones` 中；`/etc/localtime` 备份可确认 | 拒绝修改 |
 | 标准初始化第 3 步 | 当前时区是系统列出的有效值且 NTP active | 中止剩余步骤 |
 | 标准初始化第 4 步 | 管理员 UID 非 0；`authorized_keys` 非空且用户确认公钥登录与 `sudo -v` 可用 | 中止剩余步骤；有效 `AllowUsers` 仅允许 root 时不改 SSH |

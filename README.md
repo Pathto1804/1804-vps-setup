@@ -49,20 +49,20 @@ bash <(curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/Pathto18
 | `0` | 标准初始化 |
 | `1` | 系统换源（LinuxMirrors 第三方脚本） |
 | `2` | 系统更新与基础工具 |
-| `3` | 时区 |
+| `3` | 主机名、时区与时间同步 |
 | `4` | 用户、密码、sudo 和密钥（含 root/锁定改密、sudo 组管理、系统用户总览与安全删户） |
 | `5` | UFW 与 SSH |
-| `6` | fail2ban |
+| `6` | fail2ban（含 `ignoreip` 白名单管理与 IPv4/IPv6 封禁/解封） |
 | `7` | Swap |
 | `8` | 网络与 BBR（BBR 只读检查、`/etc/gai.conf` IPv4/IPv6 优先级切换） |
-| `9` | 终检与报告 / 排障（含本机概览、服务与登录审计、日志查看、磁盘定位与定时任务总览） |
+| `9` | 终检与报告 / 排障（含本机概览、服务与登录审计、日志、磁盘、定时任务、进程与 OOM 排查、备份浏览与差异对比） |
 | `q` | 退出 |
 
 进入编号只打开状态页或子菜单，不自动写入；主菜单空回车重问，子菜单 `0` 或空回车返回主菜单。
 
 ### 菜单 `2` 包清单
 
-必要项：`sudo ca-certificates curl wget gnupg ufw fail2ban unattended-upgrades vim nano unzip htop needrestart ncdu mtr-tiny bind9-dnsutils`；可选工具默认 `jq tmux lsof rsync zip`。缺包时先列出清单并确认后再安装；菜单 `2` 项 `5` 另提供系统安全清理（`autoremove` 预览确认、`apt-get clean` 及可选 `journalctl` 日志裁剪）。
+必要项：`sudo ca-certificates curl wget gnupg ufw fail2ban unattended-upgrades vim nano unzip htop needrestart ncdu mtr-tiny bind9-dnsutils`；可选工具默认 `jq tmux lsof rsync zip`。缺包时先列出清单并确认后再安装；菜单 `2` 项 `5` 提供系统安全清理（`autoremove` 预览确认、`apt-get clean` 及可选 `journalctl` 日志裁剪），项 `6` 可配置 `systemd-journald` 持久化容量上限（`/etc/systemd/journald.conf.d/99-limit.conf`）。
 
 ### 三条铁律
 

@@ -316,7 +316,7 @@ ui_kv() {
   printf '  %s%*s%s\n' "${label}" "${pad}" '' "${val}"
 }
 ui_item() { printf '  %s%s%s) %s\n' "${C_G}" "$1" "${C_0}" "$2"; }
-ui_quit() { printf '  %s0%s) 返回主菜单\n' "${C_R}" "${C_0}"; }
+ui_quit() { printf '  %s0%s) %s\n' "${C_R}" "${C_0}" "${1:-返回主菜单}"; }
 ui_yes()  { printf '%s%s%s' "${C_G}" "$1" "${C_0}"; }
 ui_no()   { printf '%s%s%s' "${C_Y}" "$1" "${C_0}"; }
 

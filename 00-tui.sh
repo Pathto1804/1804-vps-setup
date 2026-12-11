@@ -426,7 +426,7 @@ ui_kv() {
   printf '  %s%*s%s\n' "${label}" "${pad}" '' "${val}"
 }
 ui_item() { printf '  %s%s%s) %s\n' "${C_G}" "$1" "${C_0}" "$2"; }
-ui_quit() { printf '  %s0%s) 返回主菜单\n' "${C_R}" "${C_0}"; }
+ui_quit() { printf '  %s0%s) %s\n' "${C_R}" "${C_0}" "${1:-返回主菜单}"; }
 ui_yes()  { printf '%s%s%s' "${C_G}" "$1" "${C_0}"; }
 ui_no()   { printf '%s%s%s' "${C_Y}" "$1" "${C_0}"; }
 
@@ -464,16 +464,98 @@ v_ports_list() {
   return 0
 }
 v_posint() { [[ "$1" =~ ^[1-9][0-9]*$ ]] || { printf '须为正整数\n' >&2; return 1; }; }
-v_ip() {
-  # 仅 IPv4（a.b.c.d）；fail2ban 的 banip/unbanip 也接受 IPv6，本脚本不处理
+v_ipv4() {
   local ip="$1" IFS=. parts p
-  [[ "${ip}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || { printf 'IP 格式须为 a.b.c.d\n' >&2; return 1; }
+  [[ "${ip}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
   IFS=. read -r -a parts <<< "${ip}"
   for p in "${parts[@]}"; do
-    (( 10#${p} <= 255 )) || { printf 'IP 每段须在 0-255\n' >&2; return 1; }
+    [[ "${p}" =~ ^(0|[1-9][0-9]{0,2})$ ]] && (( 10#${p} <= 255 )) || return 1
   done
   return 0
 }
+v_ipv6() {
+  local ip="$1" left right rest g count=0 has_v4=0
+  local -a lparts=() rparts=() all_parts=()
+  [[ -n "${ip}" && "${ip}" == *:* ]] || return 1
+  [[ "${ip}" =~ ^[0-9A-Fa-f:.]+$ ]] || return 1
+  [[ "${ip}" != *:::* ]] || return 1
+  if [[ "${ip}" == :* && "${ip}" != ::* ]]; then return 1; fi
+  if [[ "${ip}" == *: && "${ip}" != *:: ]]; then return 1; fi
+
+  if [[ "${ip}" == *::* ]]; then
+    left="${ip%%::*}"
+    rest="${ip#*::}"
+    [[ "${rest}" != *::* ]] || return 1
+    right="${rest}"
+    [[ "${left}" != *.* ]] || return 1
+    if [[ -n "${left}" ]]; then
+      IFS=: read -r -a lparts <<< "${left}"
+    fi
+    if [[ -n "${right}" ]]; then
+      IFS=: read -r -a rparts <<< "${right}"
+    fi
+    if (( ${#rparts[@]} > 0 )) && [[ "${rparts[$(( ${#rparts[@]} - 1 ))]}" == *.* ]]; then
+      v_ipv4 "${rparts[$(( ${#rparts[@]} - 1 ))]}" || return 1
+      unset 'rparts[$(( ${#rparts[@]} - 1 ))]'
+      has_v4=1
+    fi
+    all_parts=("${lparts[@]}" "${rparts[@]}")
+    for g in "${all_parts[@]}"; do
+      [[ "${g}" =~ ^[0-9A-Fa-f]{1,4}$ ]] || return 1
+    done
+    count=$(( ${#all_parts[@]} + (has_v4 ? 2 : 0) ))
+    (( count <= 7 )) || return 1
+    return 0
+  fi
+
+  IFS=: read -r -a all_parts <<< "${ip}"
+  if (( ${#all_parts[@]} > 0 )) && [[ "${all_parts[$(( ${#all_parts[@]} - 1 ))]}" == *.* ]]; then
+    v_ipv4 "${all_parts[$(( ${#all_parts[@]} - 1 ))]}" || return 1
+    unset 'all_parts[$(( ${#all_parts[@]} - 1 ))]'
+    has_v4=1
+  fi
+  for g in "${all_parts[@]}"; do
+    [[ "${g}" =~ ^[0-9A-Fa-f]{1,4}$ ]] || return 1
+  done
+  count=$(( ${#all_parts[@]} + (has_v4 ? 2 : 0) ))
+  (( count == 8 )) || return 1
+  return 0
+}
+v_ip() {
+  local ip="$1"
+  if v_ipv4 "${ip}" || v_ipv6 "${ip}"; then
+    return 0
+  fi
+  printf 'IP 格式不合法（须为有效 IPv4 如 1.2.3.4 或 IPv6 如 2001:db8::1）\n' >&2
+  return 1
+}
+v_ip_or_cidr() {
+  local entry="$1" addr mask
+  [[ -n "${entry}" ]] || { printf '地址不能为空\n' >&2; return 1; }
+  if [[ "${entry}" == */* ]]; then
+    addr="${entry%%/*}"
+    mask="${entry#*/}"
+    [[ "${mask}" != */* ]] || { printf 'CIDR 格式非法（仅允许一个 /）：%s\n' "${entry}" >&2; return 1; }
+    [[ "${mask}" =~ ^(0|[1-9][0-9]*)$ ]] || { printf 'CIDR 掩码须为非负整数：%s\n' "${mask}" >&2; return 1; }
+    if v_ipv4 "${addr}"; then
+      (( 10#${mask} >= 0 && 10#${mask} <= 32 )) && return 0
+      printf 'IPv4 CIDR 掩码须在 0-32：%s\n' "${entry}" >&2
+      return 1
+    elif v_ipv6 "${addr}"; then
+      (( 10#${mask} >= 0 && 10#${mask} <= 128 )) && return 0
+      printf 'IPv6 CIDR 掩码须在 0-128：%s\n' "${entry}" >&2
+      return 1
+    fi
+    printf 'CIDR 地址部分不合法：%s\n' "${entry}" >&2
+    return 1
+  fi
+  if v_ipv4 "${entry}" || v_ipv6 "${entry}"; then
+    return 0
+  fi
+  printf '地址格式不合法（须为有效 IPv4/IPv6 或 CIDR，如 1.2.3.4、10.0.0.0/8、2001:db8::/32）\n' >&2
+  return 1
+}
+v_ip_or_cidr_opt() { [[ -z "$1" ]] && return 0; v_ip_or_cidr "$1"; }
 v_pubkey() {
   local line
   while IFS= read -r line; do
@@ -496,6 +578,36 @@ v_scan_path() {
   [[ -d "${p}" ]] || { printf '目录不存在：%s\n' "${p}" >&2; return 1; }
   return 0
 }
+v_hostname() {
+  local h="$1"
+  [[ -n "${h}" ]] || { printf '主机名不能为空\n' >&2; return 1; }
+  (( ${#h} <= 64 )) || { printf '主机名总长度不能超过 64 个字符\n' >&2; return 1; }
+  [[ "${h}" =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(\.([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*$ ]] || {
+    printf '主机名不合法（遵循 RFC 1123：仅允许字母、数字、连字符和点分标签，禁止首尾连字符、下划线与空格）\n' >&2
+    return 1
+  }
+  return 0
+}
+v_hostname_opt() { [[ -z "$1" ]] && return 0; v_hostname "$1"; }
+v_journal_size() {
+  local s="$1" unit num
+  [[ "${s}" =~ ^[1-9][0-9]*[MGmg]$ ]] || {
+    printf '容量格式须为正整数加 M 或 G（如 100M、200M、1G）\n' >&2
+    return 1
+  }
+  unit="${s: -1}"
+  num="${s%?}"
+  case "${unit}" in
+    M|m)
+      (( 10#${num} >= 16 )) || { printf '容量不能低于 16M（避免 journal 无法轮转）\n' >&2; return 1; }
+      ;;
+    G|g)
+      (( 10#${num} >= 1 && 10#${num} <= 1024 )) || { printf 'G 单位容量需在 1G-1024G 之间\n' >&2; return 1; }
+      ;;
+  esac
+  return 0
+}
+v_journal_size_opt() { [[ -z "$1" ]] && return 0; v_journal_size "$1"; }
 
 # ============ 状态探测：sshd ============
 ssh_eff() {   # sshd -T 全量输出；失败输出空串
@@ -1031,6 +1143,15 @@ f2b_param() {   # f2b_param <键> <默认值>：jail.local 有值优先，否则
   if [[ -n "${v}" ]]; then printf '%s' "${v}"; else printf '%s' "$2"; fi
 }
 
+f2b_ignoreip_tokens() {   # 从 jail.local [sshd] 提取 ignoreip 条目（每行一个）
+  local raw tok
+  raw="$(jail_val ignoreip)"
+  raw="${raw//,/ }"
+  for tok in ${raw}; do
+    [[ -n "${tok}" ]] && printf '%s\n' "${tok}"
+  done
+}
+
 # ============ 状态探测：其他 ============
 swap_active() { [[ -n "$(swapon --show 2>/dev/null)" ]]; }
 swap_summary() {
@@ -1091,6 +1212,53 @@ ntp_active() {
   local out
   out="$(LC_ALL=C timedatectl 2>/dev/null)" || true
   grep -q 'NTP service: active' <<<"${out}"
+}
+ntp_detect_service() {
+  local svc
+  command -v systemctl >/dev/null 2>&1 || return 0
+  for svc in chrony chronyd ntpsec ntp systemd-timesyncd; do
+    if systemctl is-active --quiet "${svc}" 2>/dev/null \
+       || systemctl is-enabled "${svc}" >/dev/null 2>&1 \
+       || systemctl cat "${svc}" >/dev/null 2>&1; then
+      printf '%s' "${svc}"
+      return 0
+    fi
+  done
+  return 0
+}
+journald_limit_val() {
+  local v=""
+  [[ -f "${JOURNALD_LIMIT_CONF}" ]] || { printf ''; return 0; }
+  v="$(awk '
+    /^[[:space:]]*\[/ {
+      sec = $0
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", sec)
+      in_sec = (sec == "[Journal]")
+      next
+    }
+    in_sec && $0 ~ /^[[:space:]]*[^#;[:space:]]+[[:space:]]*=/ {
+      pos = index($0, "=")
+      key = substr($0, 1, pos - 1)
+      val = substr($0, pos + 1)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", val)
+      if (key == "SystemMaxUse") v = val
+    }
+    END { print v }
+  ' "${JOURNALD_LIMIT_CONF}" 2>/dev/null | tr -d '\r')" || true
+  printf '%s' "${v}"
+}
+journald_disk_usage() {
+  local out="" u=""
+  if ! command -v journalctl >/dev/null 2>&1 || ! systemd_present; then
+    printf '不可用'
+    return 0
+  fi
+  out="$(LC_ALL=C journalctl --disk-usage 2>/dev/null)" || true
+  out="${out//$'\r'/}"
+  [[ -n "${out}" ]] || { printf '不可用'; return 0; }
+  u="$(awk '{for(i=1;i<=NF;i++) if($i=="up" && i<NF && u=="") u=$(i+1)} END{print u}' <<<"${out}")" || true
+  printf '%s' "${u:-${out%%$'\n'*}}"
 }
 cur_tz() {
   local out
@@ -1481,6 +1649,140 @@ diag_cron_d() {
   printf '%s' "${out%$'\n'}"
 }
 
+diag_top_mem() {
+  local out=""
+  command -v ps >/dev/null 2>&1 || { printf '不可用（缺少 ps 命令）'; return 0; }
+  out="$(LC_ALL=C ps -eo pid,user,%mem,%cpu,rss,comm --sort=-%mem 2>/dev/null)" || true
+  out="${out//$'\r'/}"
+  if [[ -z "${out}" ]]; then
+    out="$(LC_ALL=C ps -eo pid,user,%mem,%cpu,comm 2>/dev/null)" || true
+    out="${out//$'\r'/}"
+  fi
+  if [[ -z "${out}" ]]; then
+    out="$(LC_ALL=C ps aux 2>/dev/null)" || true
+    out="${out//$'\r'/}"
+  fi
+  if [[ -z "${out}" ]]; then
+    printf '不可用（ps 查询失败或无输出）'
+    return 0
+  fi
+  awk 'NR <= 11 { print }' <<<"${out}"
+}
+
+diag_top_cpu() {
+  local out=""
+  command -v ps >/dev/null 2>&1 || { printf '不可用（缺少 ps 命令）'; return 0; }
+  out="$(LC_ALL=C ps -eo pid,user,%cpu,%mem,time,comm --sort=-%cpu 2>/dev/null)" || true
+  out="${out//$'\r'/}"
+  if [[ -z "${out}" ]]; then
+    out="$(LC_ALL=C ps -eo pid,user,%cpu,%mem,comm 2>/dev/null)" || true
+    out="${out//$'\r'/}"
+  fi
+  if [[ -z "${out}" ]]; then
+    out="$(LC_ALL=C ps aux 2>/dev/null)" || true
+    out="${out//$'\r'/}"
+  fi
+  if [[ -z "${out}" ]]; then
+    printf '不可用（ps 查询失败或无输出）'
+    return 0
+  fi
+  awk 'NR <= 11 { print }' <<<"${out}"
+}
+
+diag_oom_events() {
+  local raw="" matched="" rc=0
+  if command -v journalctl >/dev/null 2>&1 && systemd_present; then
+    raw="$(LC_ALL=C journalctl -k -n 500 --no-pager 2>/dev/null)" || rc=$?
+    raw="${raw//$'\r'/}"
+    if (( rc == 0 )) && [[ -n "${raw}" ]]; then
+      matched="$(grep -iE 'Out of memory|Killed process|oom-killer|invoked oom-killer|oom_reaper' <<<"${raw}" || true)"
+      if [[ -n "${matched}" ]]; then
+        awk '{a[NR]=$0} END{s=NR-19; if(s<1) s=1; for(i=s;i<=NR;i++) print a[i]}' <<<"${matched}"
+      else
+        printf '近期无 OOM Killer 记录（来源：journalctl -k）'
+      fi
+      return 0
+    fi
+  fi
+  if command -v dmesg >/dev/null 2>&1; then
+    rc=0
+    raw="$(LC_ALL=C dmesg -T 2>/dev/null)" || rc=$?
+    if (( rc != 0 )) || [[ -z "${raw}" ]]; then
+      rc=0
+      raw="$(LC_ALL=C dmesg 2>/dev/null)" || rc=$?
+    fi
+    raw="${raw//$'\r'/}"
+    if (( rc != 0 )) && [[ -z "${raw}" ]]; then
+      printf '不可用（dmesg 无权限或查询失败）'
+      return 0
+    fi
+    if [[ -z "${raw}" ]]; then
+      printf '无内核环形缓冲区记录（来源：dmesg）'
+      return 0
+    fi
+    matched="$(grep -iE 'Out of memory|Killed process|oom-killer|invoked oom-killer|oom_reaper' <<<"${raw}" || true)"
+    if [[ -n "${matched}" ]]; then
+      awk '{a[NR]=$0} END{s=NR-19; if(s<1) s=1; for(i=s;i<=NR;i++) print a[i]}' <<<"${matched}"
+    else
+      printf '近期无 OOM Killer 记录（来源：dmesg）'
+    fi
+    return 0
+  fi
+  printf '不可用（缺少 journalctl 与 dmesg）'
+  return 0
+}
+
+# ============ 状态探测：只读备份中心（菜单 9） ============
+HOSTS_FILE="${HOSTS_FILE:-/etc/hosts}"
+HOSTNAME_FILE="${HOSTNAME_FILE:-/etc/hostname}"
+LOCALTIME_FILE="${LOCALTIME_FILE:-/etc/localtime}"
+JOURNALD_LIMIT_CONF="${JOURNALD_LIMIT_CONF:-/etc/systemd/journald.conf.d/99-limit.conf}"
+
+bk_list_dirs() {
+  local d name
+  local -a valid=()
+  [[ -d "${BK_ROOT}" ]] || return 0
+  while IFS= read -r d; do
+    [[ -n "${d}" ]] || continue
+    name="$(basename "${d}")"
+    [[ "${name}" =~ ^[0-9]{8}-[0-9]{6}$ ]] || continue
+    valid+=("${d}")
+  done < <(find "${BK_ROOT}" -mindepth 1 -maxdepth 1 -type d 2>/dev/null || true)
+  (( ${#valid[@]} > 0 )) || return 0
+  printf '%s\n' "${valid[@]}" | LC_ALL=C sort -r
+}
+
+bk_list_files() {
+  local dir="$1"
+  [[ -d "${dir}" ]] || return 0
+  find "${dir}" -mindepth 1 -maxdepth 1 \( -type f -o -type l \) 2>/dev/null | LC_ALL=C sort || true
+}
+
+bk_target_path() {
+  local bak_file="$1" base
+  base="$(basename "${bak_file}")"
+  case "${base}" in
+    01-hardening.conf) printf '%s' "${HARD}" ;;
+    sshd_config)       printf '%s' "${SSHD_CFG}" ;;
+    jail.local)        printf '%s' "${JAIL}" ;;
+    20auto-upgrades)   printf '%s' "${UA_FILE}" ;;
+    fstab|fstab.[0-9]*) printf '%s' "${SWAP_FSTAB:-/etc/fstab}" ;;
+    99-swappiness.conf) printf '%s' "${SWAP_SYSCTL_CONF:-/etc/sysctl.d/99-swappiness.conf}" ;;
+    gai.conf)          printf '%s' "${GAI_CONF:-/etc/gai.conf}" ;;
+    localtime)         printf '%s' "${LOCALTIME_FILE:-/etc/localtime}" ;;
+    hosts)             printf '%s' "${HOSTS_FILE:-/etc/hosts}" ;;
+    99-limit.conf)     printf '%s' "${JOURNALD_LIMIT_CONF:-/etc/systemd/journald.conf.d/99-limit.conf}" ;;
+    authorized_keys)   printf '' ;;
+    *)
+      if [[ -e "${SUDOERS_D_DIR}/${base}" ]] || { v_user "${base}" >/dev/null 2>&1 && grep -qE 'NOPASSWD:|ALL=\(ALL\)' "${bak_file}" 2>/dev/null; }; then
+        printf '%s/%s' "${SUDOERS_D_DIR}" "${base}"
+      else
+        printf ''
+      fi
+      ;;
+  esac
+}
+
 # ============ 交互原语（显示层） ============
 # 显示宽度写入全局 DW：CJK/全角按 2 列，不依赖 wc 或 locale 子进程
 _disp_w() {
@@ -1826,8 +2128,118 @@ base_do_clean() {
   return 0
 }
 
+base_do_journald_limit() {
+  local cur_lim cur_use choice new_lim="" conf_dir tmp
+  if ! command -v journalctl >/dev/null 2>&1 || ! command -v systemctl >/dev/null 2>&1 || ! systemd_present; then
+    warn "未检测到运行中的 systemd 或 journalctl，跳过 journald 日志上限配置"
+    return 0
+  fi
+
+  cur_lim="$(journald_limit_val)"
+  cur_use="$(journald_disk_usage)"
+  printf '配置文件：%s\n' "${JOURNALD_LIMIT_CONF}"
+  if [[ -n "${cur_lim}" ]]; then
+    printf '当前上限：SystemMaxUse=%s（当前占用：%s）\n' "${cur_lim}" "${cur_use}"
+  else
+    printf '当前上限：未配置（使用系统默认；当前占用：%s）\n' "${cur_use}"
+  fi
+
+  ui_item 1 "设为 100M（小盘 VPS 推荐）"
+  ui_item 2 "设为 200M"
+  ui_item 3 "设为 500M"
+  ui_item 4 "自定义上限（如 50M、1G，最低 16M）"
+  ui_item 5 "移除上限配置（恢复系统默认）"
+  ui_quit "返回系统更新菜单"
+  ask_menu "选择日志上限操作" 5 "返回系统更新菜单"
+  choice="${UI_REPLY}"
+  case "${choice}" in
+    0) return 0 ;;
+    1) new_lim="100M" ;;
+    2) new_lim="200M" ;;
+    3) new_lim="500M" ;;
+    4)
+      new_lim="$(ask_input_opt "输入 SystemMaxUse（如 50M、200M、1G，最低 16M）" v_journal_size_opt "取消")" \
+        || { die_action "输入中断"; return 1; }
+      if [[ -z "${new_lim}" ]]; then
+        log "已取消设置 journald 日志上限"
+        return 0
+      fi
+      new_lim="${new_lim^^}"
+      ;;
+    5)
+      if [[ ! -e "${JOURNALD_LIMIT_CONF}" ]]; then
+        log "未找到 ${JOURNALD_LIMIT_CONF}，当前已是系统默认"
+        return 0
+      fi
+      if ! ask_yesno "确认移除 ${JOURNALD_LIMIT_CONF} 并重启 systemd-journald 恢复默认？" n; then
+        log "已取消移除"
+        return 0
+      fi
+      backup_file "${JOURNALD_LIMIT_CONF}" >/dev/null || {
+        die_action "备份 ${JOURNALD_LIMIT_CONF} 失败，已中止移除"
+        return 1
+      }
+      if ! rm -f -- "${JOURNALD_LIMIT_CONF}"; then
+        die_action "移除 ${JOURNALD_LIMIT_CONF} 失败"
+        return 1
+      fi
+      if ! systemctl restart systemd-journald; then
+        die_action "重启 systemd-journald 失败；请检查 systemctl status systemd-journald"
+        return 1
+      fi
+      if [[ -n "$(journald_limit_val)" ]]; then
+        die_action "移除后复查仍检测到上限配置（${JOURNALD_LIMIT_CONF}）"
+        return 1
+      fi
+      log "已移除 ${JOURNALD_LIMIT_CONF} 并重启 systemd-journald，已恢复系统默认"
+      return 0
+      ;;
+  esac
+
+  if [[ "${cur_lim}" == "${new_lim}" ]]; then
+    log "journald 日志上限已是 ${new_lim}（已满足，未改动）"
+    return 0
+  fi
+  if ! ask_yesno "确认将 journald SystemMaxUse 设为 ${new_lim} 并重启 systemd-journald？" y; then
+    log "已取消设置 journald 日志上限"
+    return 0
+  fi
+
+  conf_dir="$(dirname "${JOURNALD_LIMIT_CONF}")"
+  if ! mkdir -p "${conf_dir}"; then
+    die_action "无法创建目录 ${conf_dir}"
+    return 1
+  fi
+  if [[ -e "${JOURNALD_LIMIT_CONF}" ]]; then
+    backup_file "${JOURNALD_LIMIT_CONF}" >/dev/null || {
+      die_action "备份 ${JOURNALD_LIMIT_CONF} 失败，已中止写入"
+      return 1
+    }
+  fi
+
+  tmp="${JOURNALD_LIMIT_CONF}.tmp.$$"
+  if ! printf '[Journal]\nSystemMaxUse=%s\n' "${new_lim}" > "${tmp}" \
+     || ! chmod 644 "${tmp}" \
+     || ! mv -f "${tmp}" "${JOURNALD_LIMIT_CONF}"; then
+    rm -f -- "${tmp}"
+    die_action "写入 ${JOURNALD_LIMIT_CONF} 失败"
+    return 1
+  fi
+
+  if ! systemctl restart systemd-journald; then
+    die_action "重启 systemd-journald 失败；请手动排查：systemctl status systemd-journald"
+    return 1
+  fi
+  if [[ "$(journald_limit_val)" != "${new_lim}" ]]; then
+    die_action "写入后复查 ${JOURNALD_LIMIT_CONF} 失败（当前值：$(journald_limit_val)）"
+    return 1
+  fi
+  log "已将 journald SystemMaxUse 设为 ${new_lim}（${JOURNALD_LIMIT_CONF}，当前占用：$(journald_disk_usage)）"
+  return 0
+}
+
 base_menu() {
-  local n miss all_miss extra_state ok_m no_m st_pend st_miss st_ua st_reb
+  local n miss all_miss extra_state ok_m no_m st_pend st_miss st_ua st_reb j_lim j_use st_jrn
   while :; do
     n="$(apt_pending_count)"
     # shellcheck disable=SC2086
@@ -1851,6 +2263,17 @@ base_menu() {
     else st_ua="$(ui_badge none "未启用")"; fi
     if [[ -f /var/run/reboot-required ]]; then st_reb="$(ui_badge warn "需要重启")"
     else st_reb="$(ui_badge ok "无")"; fi
+    if ! command -v journalctl >/dev/null 2>&1 || ! systemd_present; then
+      st_jrn="$(ui_badge none "非 systemd 环境")"
+    else
+      j_lim="$(journald_limit_val)"
+      j_use="$(journald_disk_usage)"
+      if [[ -n "${j_lim}" ]]; then
+        st_jrn="$(ui_badge ok "SystemMaxUse=${j_lim}（占用 ${j_use}）")"
+      else
+        st_jrn="$(ui_badge none "未限制（占用 ${j_use}）")"
+      fi
+    fi
 
     scr_clear
     ui_box_top "系统更新与基础工具"
@@ -1859,6 +2282,7 @@ base_menu() {
     ui_box_kv "必要包"   "${st_miss}"
     ui_box_kv "可选工具" "${extra_state:-$(ui_badge none "无")}"
     ui_box_kv "自动更新" "${st_ua}"
+    ui_box_kv "日志上限" "${st_jrn}"
     ui_box_kv "重启标记" "${st_reb}"
     ui_box_sec "操作"
     ui_box_item 1 "刷新索引并升级系统"
@@ -1866,9 +2290,10 @@ base_menu() {
     ui_box_item 3 "选择并安装可选工具"
     ui_box_item 4 "启用自动安全更新"
     ui_box_item 5 "系统安全清理"
+    ui_box_item 6 "配置 systemd-journald 日志上限"
     ui_box_quit
     ui_box_end
-    ask_menu "选择操作" 5
+    ask_menu "选择操作" 6
     case "${UI_REPLY}" in
       0) return 0 ;;
       1) act base_do_update ;;
@@ -1876,6 +2301,7 @@ base_menu() {
       3) act base_do_extra ;;
       4) act ua_enable ;;
       5) act base_do_clean ;;
+      6) act base_do_journald_limit || true ;;
     esac
     page_wait "按回车返回系统更新菜单…"
   done
@@ -3414,11 +3840,30 @@ fw_menu() {
 }
 
 # ============ 模块 6：fail2ban ============
-f2b_write_jail() {   # <端口> <bantime> <findtime> <maxretry>；jail 就绪返回 0，否则返回 1
-  local port="$1" bantime="$2" findtime="$3" maxretry="$4" jail_ok=0
-  backup_file "${JAIL}" >/dev/null || true
-  if ! printf '[sshd]\nenabled = true\nport = %s\nbackend = systemd\nbantime = %s\nfindtime = %s\nmaxretry = %s\n' \
-    "${port}" "${bantime}" "${findtime}" "${maxretry}" > "${JAIL}"; then
+f2b_write_jail() {   # <端口> <bantime> <findtime> <maxretry> [ignoreip]；jail 就绪返回 0，否则返回 1
+  local port="$1" bantime="$2" findtime="$3" maxretry="$4" ignoreip="${5-}" jail_ok=0
+  local jail_dir tmp
+  if (( $# < 5 )); then
+    ignoreip="$(jail_val ignoreip)"
+  fi
+  jail_dir="$(dirname "${JAIL}")"
+  if ! mkdir -p "${jail_dir}"; then
+    die_action "无法创建目录 ${jail_dir}"
+    return 1
+  fi
+  backup_file "${JAIL}" >/dev/null || {
+    die_action "备份 ${JAIL} 失败，已中止写入"
+    return 1
+  }
+  tmp="${JAIL}.tmp.$$"
+  if ! {
+    printf '[sshd]\nenabled = true\nport = %s\nbackend = systemd\nbantime = %s\nfindtime = %s\nmaxretry = %s\n' \
+      "${port}" "${bantime}" "${findtime}" "${maxretry}"
+    if [[ -n "${ignoreip}" ]]; then
+      printf 'ignoreip = %s\n' "${ignoreip}"
+    fi
+  } > "${tmp}" || ! chmod 644 "${tmp}" || ! mv -f "${tmp}" "${JAIL}"; then
+    rm -f -- "${tmp}"
     die_action "写入 ${JAIL} 失败"
     return 1
   fi
@@ -3539,13 +3984,13 @@ f2b_do_ban() {
     warn "fail2ban 未运行或 sshd jail 未启用，先应用配置"
     return 0
   fi
-  ui_item 1 "封禁 IP"
-  ui_item 2 "解封 IP"
+  ui_item 1 "封禁 IP（IPv4 / IPv6）"
+  ui_item 2 "解封 IP（IPv4 / IPv6）"
   ui_quit
   ask_menu "选择操作" 2
   op="${UI_REPLY}"
   [[ "${op}" == "0" ]] && return 0
-  ip="$(ask_input "IP 地址" v_ip)" || { warn "输入中断，已取消"; return 0; }
+  ip="$(ask_input "IP 地址（IPv4 或 IPv6）" v_ip)" || { warn "输入中断，已取消"; return 0; }
   if [[ "${op}" == "1" ]]; then
     if ask_yesno "确认封禁 ${ip}？" n; then
       if fail2ban-client set sshd banip "${ip}"; then
@@ -3568,8 +4013,115 @@ f2b_do_ban() {
   return 0
 }
 
+f2b_do_ignoreip() {
+  local op entry port cur_b cur_f cur_m new_ignore tok pick target i
+  local -a tokens=() next_tokens=()
+  if ! f2b_installed; then
+    warn "fail2ban 尚未安装：请先选 1 安装并初始化"
+    return 0
+  fi
+
+  mapfile -t tokens < <(f2b_ignoreip_tokens)
+  printf '当前白名单（%s）：\n' "${JAIL}"
+  if (( ${#tokens[@]} > 0 )); then
+    printf '  %s\n' "${tokens[*]}"
+  else
+    printf '  未显式配置（fail2ban 默认放行回环 127.0.0.1/8 ::1）\n'
+  fi
+
+  ui_item 1 "添加白名单 IP / CIDR（支持 IPv4 与 IPv6）"
+  ui_item 2 "移除白名单条目"
+  ui_quit "返回 fail2ban 菜单"
+  ask_menu "选择白名单操作" 2 "返回 fail2ban 菜单"
+  op="${UI_REPLY}"
+  [[ "${op}" == "0" ]] && return 0
+
+  if [[ "${op}" == "1" ]]; then
+    entry="$(ask_input_opt "输入白名单 IP 或 CIDR（如 1.2.3.4、10.0.0.0/8、2001:db8::/32）" v_ip_or_cidr_opt "取消")" \
+      || { die_action "输入中断"; return 1; }
+    if [[ -z "${entry}" ]]; then
+      log "已取消添加白名单"
+      return 0
+    fi
+    if (( ${#tokens[@]} == 0 )); then
+      tokens=("127.0.0.1/8" "::1")
+    fi
+    for tok in "${tokens[@]}"; do
+      if [[ "${tok}" == "${entry}" ]]; then
+        log "条目 ${entry} 已在白名单中，未修改"
+        return 0
+      fi
+    done
+    tokens+=("${entry}")
+    new_ignore="${tokens[*]}"
+    port="$(sshd_port)"
+    if [[ -z "${port}" ]]; then
+      warn "读不到 sshd 实际端口（sshd -T 失败），拒绝写入 ${JAIL}"
+      return 1
+    fi
+    if ! ask_yesno "确认将 ${entry} 加入白名单并写入 ${JAIL} 重启 fail2ban？" y; then
+      log "已取消"
+      return 0
+    fi
+    cur_b="$(f2b_param bantime 86400)"
+    cur_f="$(f2b_param findtime 600)"
+    cur_m="$(f2b_param maxretry 3)"
+    f2b_write_jail "${port}" "${cur_b}" "${cur_f}" "${cur_m}" "${new_ignore}" || return 1
+    log "已更新白名单：${new_ignore}"
+    fail2ban-client status sshd || true
+    return 0
+  fi
+
+  if (( ${#tokens[@]} == 0 )); then
+    log "当前 ${JAIL} 未配置自定义 ignoreip 条目，无需移除"
+    return 0
+  fi
+  printf '当前白名单条目：\n'
+  i=1
+  for tok in "${tokens[@]}"; do
+    printf '  %d) %s\n' "${i}" "${tok}"
+    i=$((i + 1))
+  done
+  ask_menu "选择要移除的条目" "${#tokens[@]}" "取消"
+  pick="${UI_REPLY}"
+  [[ "${pick}" == "0" ]] && return 0
+  target="${tokens[$((pick - 1))]}"
+
+  if [[ "${target}" == "127.0.0.1/8" || "${target}" == "127.0.0.1" || "${target}" == "::1" ]]; then
+    warn "警告：${target} 为本地回环地址，移除后本机服务可能被 fail2ban 误封"
+    if ! ask_yesno "仍确认移除回环地址 ${target}？" n; then
+      log "已取消移除 ${target}"
+      return 0
+    fi
+  else
+    if ! ask_yesno "确认从白名单移除 ${target} 并更新 ${JAIL}？" n; then
+      log "已取消"
+      return 0
+    fi
+  fi
+
+  for i in "${!tokens[@]}"; do
+    if (( i != pick - 1 )); then
+      next_tokens+=("${tokens[$i]}")
+    fi
+  done
+  new_ignore="${next_tokens[*]}"
+  port="$(sshd_port)"
+  if [[ -z "${port}" ]]; then
+    warn "读不到 sshd 实际端口（sshd -T 失败），拒绝写入 ${JAIL}"
+    return 1
+  fi
+  cur_b="$(f2b_param bantime 86400)"
+  cur_f="$(f2b_param findtime 600)"
+  cur_m="$(f2b_param maxretry 3)"
+  f2b_write_jail "${port}" "${cur_b}" "${cur_f}" "${cur_m}" "${new_ignore}" || return 1
+  log "已移除 ${target}；当前白名单：${new_ignore:-默认（未显式配置）}"
+  fail2ban-client status sshd || true
+  return 0
+}
+
 f2b_menu() {
-  local f2b_desc jail_desc p_desc port_desc a_port j_port st raw jb jf jm banned
+  local f2b_desc jail_desc p_desc port_desc ig_desc a_port j_port j_ignore st raw jb jf jm banned
   while :; do
     if ! f2b_installed; then
       f2b_desc="$(ui_badge none "未安装")"
@@ -3586,9 +4138,9 @@ f2b_menu() {
         jail_desc="$(ui_badge warn "未启用")"
       fi
     fi
-    jb=""; jf=""; jm=""; j_port=""
+    jb=""; jf=""; jm=""; j_port=""; j_ignore=""
     if [[ -f "${JAIL}" ]]; then
-      IFS=$'\t' read -r jb jf jm j_port < <(awk '
+      IFS=$'\t' read -r jb jf jm j_port j_ignore < <(awk '
         /^[[:space:]]*\[/ {
           sec = $0; gsub(/^[[:space:]]+|[[:space:]]+$/, "", sec)
           in_sec = (sec == "[sshd]"); next
@@ -3602,14 +4154,20 @@ f2b_menu() {
           else if (k == "findtime") f = v
           else if (k == "maxretry") m = v
           else if (k == "port") p = v
+          else if (k == "ignoreip") ig = v
         }
-        END { printf "%s\t%s\t%s\t%s\n", b, f, m, p }
+        END { printf "%s\t%s\t%s\t%s\t%s\n", b, f, m, p, ig }
       ' "${JAIL}" | tr -d '\r') || true
     fi
     if [[ -z "${jb}" && -z "${jf}" && -z "${jm}" ]]; then
       p_desc="$(ui_badge none "未写入 jail.local")"
     else
       p_desc="bantime ${jb:-?} / findtime ${jf:-?} / maxretry ${jm:-?}"
+    fi
+    if [[ -n "${j_ignore}" ]]; then
+      ig_desc="$(ui_badge ok "${j_ignore}")"
+    else
+      ig_desc="$(ui_badge none "默认（127.0.0.1/8 ::1）")"
     fi
     a_port="$(sshd_port)"
     if [[ -z "${a_port}" ]]; then
@@ -3627,21 +4185,24 @@ f2b_menu() {
     ui_box_kv "服务"      "${f2b_desc}"
     ui_box_kv "jail 状态" "${jail_desc}"
     ui_box_kv "参数"      "${p_desc}"
+    ui_box_kv "白名单"    "${ig_desc}"
     ui_box_kv "端口"      "${port_desc}"
     ui_box_sec "操作"
     ui_box_item 1 "应用 / 重新应用配置（安装 + 写 jail.local + 重启 + 验证）"
     ui_box_item 2 "查看状态详情（jail.local / 封禁列表 / 服务日志）"
     ui_box_item 3 "修改参数（封禁时长 / 统计窗口 / 重试次数）"
-    ui_box_item 4 "封禁 / 解封 IP"
+    ui_box_item 4 "封禁 / 解封 IP（支持 IPv4 / IPv6）"
+    ui_box_item 5 "管理白名单（ignoreip：IPv4 / IPv6 / CIDR）"
     ui_box_quit
     ui_box_end
-    ask_menu "选择操作" 4
+    ask_menu "选择操作" 5
     case "${UI_REPLY}" in
       0) return 0 ;;
       1) act f2b_apply || true ;;
       2) act f2b_do_status ;;
       3) act f2b_do_params ;;
       4) act f2b_do_ban ;;
+      5) act f2b_do_ignoreip || true ;;
     esac
     page_wait "按回车返回 fail2ban 菜单…"
   done
@@ -4680,12 +5241,196 @@ run_cron_audit() {
   return 0
 }
 
+run_proc_oom() {
+  printf '%s── 进程资源 Top 与 OOM Killer 排查（只读） ──%s\n' "${C_B}" "${C_0}"
+
+  printf '\n%s[内存占用 Top 10 进程（ps --sort=-%%mem）]%s\n' "${C_D}" "${C_0}"
+  _print_indented_block "$(diag_top_mem)"
+
+  printf '\n%s[CPU 占用 Top 10 进程（ps --sort=-%%cpu）]%s\n' "${C_D}" "${C_0}"
+  _print_indented_block "$(diag_top_cpu)"
+
+  printf '\n%s[内核 OOM Killer 记录（journalctl -k / dmesg）]%s\n' "${C_D}" "${C_0}"
+  _print_indented_block "$(diag_oom_events)"
+
+  printf '\n  %s提示：若服务无故退出且存在 OOM 记录，可回主菜单 7 检查或扩容 Swap。%s\n' "${C_D}" "${C_0}"
+  return 0
+}
+
+bk_restore_hint() {
+  local bak_file="$1" live_file="$2" base
+  base="$(basename "${bak_file}")"
+  printf '\n'
+  if [[ "${base}" == "authorized_keys" ]]; then
+    printf '  %s提示：%sauthorized_keys 属用户级文件，无法仅凭文件名确定所属账号（如 /home/<用户>/.ssh/authorized_keys 或 /root/.ssh/authorized_keys）。\n' "${C_Y}" "${C_0}"
+    printf '  人工恢复参考：cp -a %q /home/<用户>/.ssh/authorized_keys && chmod 600 /home/<用户>/.ssh/authorized_keys\n' "${bak_file}"
+    return 0
+  fi
+  if [[ -z "${live_file}" ]]; then
+    printf '  %s提示：%s未匹配到固定系统路径（若为 sudoers 片段请恢复至 %s/<用户> 并执行 chmod 0440 && visudo -c）。\n' "${C_Y}" "${C_0}" "${SUDOERS_D_DIR}"
+    printf '  人工恢复参考：cp -a %q <目标路径>\n' "${bak_file}"
+    return 0
+  fi
+  printf '  %s人工恢复命令（本中心只读，不自动写盘）：%s\n' "${C_D}" "${C_0}"
+  printf '    cp -a %q %q\n' "${bak_file}" "${live_file}"
+  case "${base}" in
+    01-hardening.conf)
+      printf '  后续校验：sshd -t && systemctl reload ssh（或使用主菜单 5 -> 9 恢复）\n'
+      ;;
+    jail.local)
+      printf '  后续校验：fail2ban-client -t && systemctl restart fail2ban\n'
+      ;;
+    fstab|fstab.[0-9]*)
+      printf '  后续校验：findmnt --verify\n'
+      ;;
+    99-swappiness.conf)
+      printf '  后续应用：sysctl -p %q\n' "${live_file}"
+      ;;
+    99-limit.conf)
+      printf '  后续应用：systemctl restart systemd-journald\n'
+      ;;
+    *)
+      if [[ "${live_file}" == "${SUDOERS_D_DIR}/"* ]]; then
+        printf '  后续校验：chmod 0440 %q && visudo -c\n' "${live_file}"
+      fi
+      ;;
+  esac
+}
+
+bk_inspect_file() {
+  local bak_file="$1" mode="${2:-diff}"
+  local live_file bak_link live_link diff_out="" diff_rc=0
+  [[ -e "${bak_file}" || -L "${bak_file}" ]] || { warn "备份文件不存在：${bak_file}"; return 1; }
+  live_file="$(bk_target_path "${bak_file}")"
+
+  printf '\n  备份文件：%s\n' "${bak_file}"
+  printf '  目标路径：%s\n' "${live_file:-未知（需人工确认所属路径）}"
+
+  if [[ -L "${bak_file}" ]]; then
+    bak_link="$(readlink "${bak_file}" 2>/dev/null || printf '未知')"
+    printf '  备份内容（符号链接）：-> %s\n' "${bak_link}"
+    if [[ -n "${live_file}" ]]; then
+      if [[ -L "${live_file}" ]]; then
+        live_link="$(readlink "${live_file}" 2>/dev/null || printf '未知')"
+        printf '  当前系统（符号链接）：-> %s\n' "${live_link}"
+        if [[ "${bak_link}" == "${live_link}" ]]; then
+          printf '  对比结果：符号链接目标一致（无差异）\n'
+        else
+          printf '  对比结果：符号链接目标不同\n'
+        fi
+      elif [[ -e "${live_file}" ]]; then
+        printf '  当前系统：存在常规文件或目录（非符号链接）\n'
+      else
+        printf '  当前系统文件不存在（%s）\n' "${live_file}"
+      fi
+    fi
+    bk_restore_hint "${bak_file}" "${live_file}"
+    return 0
+  fi
+
+  if [[ "${mode}" == "full" ]]; then
+    printf '\n%s[备份文件完整内容]%s\n' "${C_D}" "${C_0}"
+    cat "${bak_file}" 2>/dev/null || warn "读取备份文件失败：${bak_file}"
+    bk_restore_hint "${bak_file}" "${live_file}"
+    return 0
+  fi
+
+  if [[ -z "${live_file}" ]]; then
+    printf '\n%s[无法自动定位系统目标路径，以下展示备份文件内容]%s\n' "${C_D}" "${C_0}"
+    cat "${bak_file}" 2>/dev/null || warn "读取备份文件失败：${bak_file}"
+  elif [[ ! -e "${live_file}" && ! -L "${live_file}" ]]; then
+    printf '\n%s[当前系统对应文件不存在，以下展示备份文件内容]%s\n' "${C_D}" "${C_0}"
+    cat "${bak_file}" 2>/dev/null || warn "读取备份文件失败：${bak_file}"
+  elif ! command -v diff >/dev/null 2>&1; then
+    warn "未安装 diff 命令，以下展示备份文件内容"
+    cat "${bak_file}" 2>/dev/null || warn "读取备份文件失败：${bak_file}"
+  else
+    diff_out="$(LC_ALL=C diff -u "${bak_file}" "${live_file}" 2>&1)" || diff_rc=$?
+    if (( diff_rc == 0 )); then
+      printf '\n  对比结果：备份与当前系统文件完全一致（无差异）\n'
+    elif (( diff_rc == 1 )); then
+      printf '\n%s[unified diff: 备份 (-) vs 当前系统 (+)]%s\n' "${C_D}" "${C_0}"
+      printf '%s\n' "${diff_out}"
+    else
+      warn "diff 对比返回异常（exit ${diff_rc}），以下展示输出与备份文件内容"
+      [[ -n "${diff_out}" ]] && _print_indented_block "${diff_out}"
+      cat "${bak_file}" 2>/dev/null || true
+    fi
+  fi
+  bk_restore_hint "${bak_file}" "${live_file}"
+  return 0
+}
+
+run_backup_browser() {
+  local -a dirs=() files=()
+  local d f fname fnames tgt dir_pick dir file_pick file mode_pick i
+  printf '%s── 备份浏览与差异对比中心（只读） ──%s\n' "${C_B}" "${C_0}"
+  mapfile -t dirs < <(bk_list_dirs)
+  if (( ${#dirs[@]} == 0 )); then
+    log "暂无有效备份快照（目录 ${BK_ROOT} 不存在或无 YYYYmmdd-HHMMSS 备份）"
+    return 0
+  fi
+
+  while :; do
+    printf '\n可用备份快照（新 -> 旧，目录：%s）：\n' "${BK_ROOT}"
+    i=1
+    for d in "${dirs[@]}"; do
+      fnames=""
+      while IFS= read -r fname; do
+        [[ -n "${fname}" ]] || continue
+        fnames+="${fnames:+, }$(basename "${fname}")"
+      done < <(bk_list_files "${d}")
+      printf '  %d) %s  [%s]\n' "${i}" "$(basename "${d}")" "${fnames:-空目录}"
+      i=$((i + 1))
+    done
+    ask_menu "选择备份时间戳" "${#dirs[@]}" "返回"
+    dir_pick="${UI_REPLY}"
+    [[ "${dir_pick}" == "0" ]] && return 0
+    dir="${dirs[$((dir_pick - 1))]}"
+
+    while :; do
+      mapfile -t files < <(bk_list_files "${dir}")
+      if (( ${#files[@]} == 0 )); then
+        warn "该备份目录为空：$(basename "${dir}")"
+        break
+      fi
+      printf '\n备份目录 %s 中的文件：\n' "$(basename "${dir}")"
+      i=1
+      for f in "${files[@]}"; do
+        tgt="$(bk_target_path "${f}")"
+        printf '  %d) %s -> %s\n' "${i}" "$(basename "${f}")" "${tgt:-需人工确认目标路径}"
+        i=$((i + 1))
+      done
+      ask_menu "选择文件" "${#files[@]}" "返回快照列表"
+      file_pick="${UI_REPLY}"
+      [[ "${file_pick}" == "0" ]] && break
+      file="${files[$((file_pick - 1))]}"
+
+      while :; do
+        printf '\n已选文件：%s\n' "${file}"
+        ui_item 1 "与当前系统配置对比（diff -u + 人工恢复命令）"
+        ui_item 2 "查看备份文件完整内容（+ 人工恢复命令）"
+        ui_quit "返回文件列表"
+        ask_menu "选择操作" 2 "返回文件列表"
+        mode_pick="${UI_REPLY}"
+        case "${mode_pick}" in
+          0) break ;;
+          1) bk_inspect_file "${file}" "diff" ;;
+          2) bk_inspect_file "${file}" "full" ;;
+        esac
+      done
+    done
+  done
+}
+
 verify_menu() {
-  local r_state sshp fw_s st_ssh st_fw
+  local r_state sshp fw_s st_ssh st_fw st_bk
+  local -a bk_dirs=()
   while :; do
     fw_refresh
     fw_s="$(fw_state)"
     sshp="$(sshd_port)"
+    mapfile -t bk_dirs < <(bk_list_dirs)
     if [[ -f "${REPORT}" ]]; then
       r_state="$(ui_badge ok "已存在（$(date -r "${REPORT}" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || printf '时间未知')）")"
     else
@@ -4698,6 +5443,8 @@ verify_menu() {
       未安装) st_fw="$(ui_badge none "未安装")" ;;
       *)      st_fw="$(ui_badge warn "${fw_s}")" ;;
     esac
+    if (( ${#bk_dirs[@]} > 0 )); then st_bk="$(ui_badge ok "${#bk_dirs[@]} 份")"
+    else st_bk="$(ui_badge none "0 份")"; fi
 
     scr_clear
     ui_box_top "终检与报告 / 排障"
@@ -4706,6 +5453,7 @@ verify_menu() {
     ui_box_kv "报告状态" "${r_state}"
     ui_box_kv "SSH 端口" "${st_ssh}"
     ui_box_kv "UFW"      "${st_fw}"
+    ui_box_kv "备份快照" "${st_bk}"
     ui_box_sec "操作"
     ui_box_item 1 "运行终检并生成报告（只读检查）"
     ui_box_item 2 "查看当前报告"
@@ -4714,9 +5462,11 @@ verify_menu() {
     ui_box_item 5 "按服务名查看近期日志（journalctl，只读）"
     ui_box_item 6 "磁盘大目录定位（ncdu / du，只读）"
     ui_box_item 7 "定时任务总览（timers / cron，只读）"
+    ui_box_item 8 "进程资源 Top 与 OOM 排查（只读）"
+    ui_box_item 9 "备份浏览与差异对比中心（只读）"
     ui_box_quit
     ui_box_end
-    ask_menu "选择操作" 7
+    ask_menu "选择操作" 9
     case "${UI_REPLY}" in
       0) return 0 ;;
       1) act run_verify || true ;;
@@ -4728,6 +5478,8 @@ verify_menu() {
       5) act run_unit_journal || true ;;
       6) act run_disk_scan || true ;;
       7) act run_cron_audit || true ;;
+      8) act run_proc_oom || true ;;
+      9) act run_backup_browser || true ;;
     esac
     page_wait "按回车返回终检菜单…"
   done
@@ -4847,11 +5599,198 @@ timezone_do_set() {
   log "时区已设置为 ${tz}（复查通过）；原值备份位于 ${backup_dir}"
 }
 
+hostname_sync_hosts() {
+  local new_h="$1" short_h entry hosts_dir tmp backup_dir=""
+  short_h="${new_h%%.*}"
+  if [[ "${short_h}" != "${new_h}" ]]; then
+    entry="127.0.1.1 ${new_h} ${short_h}"
+  else
+    entry="127.0.1.1 ${new_h}"
+  fi
+
+  hosts_dir="$(dirname "${HOSTS_FILE}")"
+  if ! mkdir -p "${hosts_dir}"; then
+    die_action "无法创建目录 ${hosts_dir}"
+    return 1
+  fi
+  if [[ -e "${HOSTS_FILE}" ]]; then
+    backup_dir="$(backup_file "${HOSTS_FILE}")" || {
+      die_action "备份 ${HOSTS_FILE} 失败，未修改 hosts"
+      return 1
+    }
+    if [[ -z "${backup_dir}" || ! -e "${backup_dir}/$(basename "${HOSTS_FILE}")" ]]; then
+      die_action "未能确认 ${HOSTS_FILE} 备份，未修改 hosts"
+      return 1
+    fi
+  fi
+
+  tmp="${HOSTS_FILE}.tmp.$$"
+  if [[ -f "${HOSTS_FILE}" ]]; then
+    if ! awk -v entry="${entry}" '
+      {
+        sub(/\r$/, "")
+        if (!replaced && $0 ~ /^[[:space:]]*127\.0\.1\.1([[:space:]]|$)/) {
+          print entry
+          replaced = 1
+          next
+        }
+        print $0
+      }
+      END {
+        if (!replaced) print entry
+      }
+    ' "${HOSTS_FILE}" > "${tmp}"; then
+      rm -f -- "${tmp}"
+      die_action "生成临时 hosts 文件失败"
+      return 1
+    fi
+  else
+    if ! printf '127.0.0.1 localhost\n%s\n' "${entry}" > "${tmp}"; then
+      rm -f -- "${tmp}"
+      die_action "生成临时 hosts 文件失败"
+      return 1
+    fi
+  fi
+
+  if ! chmod 644 "${tmp}" || ! mv -f "${tmp}" "${HOSTS_FILE}"; then
+    rm -f -- "${tmp}"
+    die_action "替换 ${HOSTS_FILE} 失败"
+    return 1
+  fi
+  log "已同步 ${HOSTS_FILE}（${entry}）"
+  return 0
+}
+
+hostname_do_set() {
+  local cur new_h after h_dir tmp
+  cur="$(sys_hostname)"
+  printf '当前主机名：%s\n' "${cur}"
+  new_h="$(ask_input_opt "输入新主机名（RFC 1123，如 vps-01 或 node.example.com）" v_hostname_opt "取消")" \
+    || { die_action "输入中断"; return 1; }
+  if [[ -z "${new_h}" ]]; then
+    log "已取消主机名修改"
+    return 0
+  fi
+  if [[ "${new_h}" == "${cur}" ]]; then
+    log "主机名已是 ${new_h}，未修改"
+    return 0
+  fi
+  if ! ask_yesno "确认将主机名从 ${cur} 改为 ${new_h}（并同步更新 ${HOSTS_FILE}）？" n; then
+    log "已取消主机名修改"
+    return 0
+  fi
+
+  if command -v hostnamectl >/dev/null 2>&1 && systemd_present; then
+    if ! hostnamectl set-hostname "${new_h}"; then
+      die_action "hostnamectl set-hostname ${new_h} 失败"
+      return 1
+    fi
+  else
+    warn "未检测到运行中的 systemd 或 hostnamectl，使用降级方式更新 ${HOSTNAME_FILE}"
+    h_dir="$(dirname "${HOSTNAME_FILE}")"
+    if ! mkdir -p "${h_dir}"; then
+      die_action "无法创建目录 ${h_dir}"
+      return 1
+    fi
+    if [[ -e "${HOSTNAME_FILE}" ]]; then
+      backup_file "${HOSTNAME_FILE}" >/dev/null || {
+        die_action "备份 ${HOSTNAME_FILE} 失败，未修改主机名"
+        return 1
+      }
+    fi
+    tmp="${HOSTNAME_FILE}.tmp.$$"
+    if ! printf '%s\n' "${new_h}" > "${tmp}" || ! chmod 644 "${tmp}" || ! mv -f "${tmp}" "${HOSTNAME_FILE}"; then
+      rm -f -- "${tmp}"
+      die_action "写入 ${HOSTNAME_FILE} 失败"
+      return 1
+    fi
+    if command -v hostname >/dev/null 2>&1; then
+      hostname "${new_h}" 2>/dev/null || warn "当前环境无法直接调用 hostname 更新运行态（重启后生效）"
+    fi
+  fi
+
+  hostname_sync_hosts "${new_h}" || return 1
+
+  after="$(sys_hostname)"
+  if [[ "${after}" == "${new_h}" ]]; then
+    log "主机名已设置为 ${new_h}（复查通过）"
+  else
+    warn "主机名配置已写入并同步 ${HOSTS_FILE}，但当前探测返回 ${after}（预期 ${new_h}；容器环境或当前会话可能需重连生效）"
+  fi
+  return 0
+}
+
+ntp_do_repair() {
+  local svc="" st_out="" tries=0 rc=0
+  if ntp_active; then
+    log "NTP 时间同步已是 active（已满足，未修改）"
+    return 0
+  fi
+  if ! command -v timedatectl >/dev/null 2>&1 || ! command -v systemctl >/dev/null 2>&1 || ! systemd_present; then
+    warn "未检测到运行中的 systemd 或 timedatectl，无法通过 systemd 启用 NTP（容器环境通常共享宿主机时钟）"
+    return 0
+  fi
+
+  svc="$(ntp_detect_service)"
+  if [[ -n "${svc}" ]]; then
+    log "检测到现有时间同步服务：${svc}"
+    if ! ask_yesno "确认启用 ${svc} 并开启 NTP 时间同步？" y; then
+      log "已取消 NTP 修复"
+      return 0
+    fi
+    if ! systemctl enable --now "${svc}"; then
+      warn "systemctl enable --now ${svc} 返回异常，继续尝试 timedatectl set-ntp true"
+    fi
+    timedatectl set-ntp true 2>/dev/null || rc=$?
+    if (( rc != 0 )) && [[ "${svc}" == "systemd-timesyncd" ]]; then
+      die_action "启用 NTP 时间同步失败（timedatectl set-ntp true 失败）"
+      return 1
+    fi
+  else
+    warn "未检测到已安装的 chrony 或 systemd-timesyncd 服务"
+    if ! ask_yesno "是否安装 systemd-timesyncd 并开启 NTP 时间同步？" n; then
+      log "已取消安装，未修改 NTP 配置"
+      return 0
+    fi
+    apt_install_pkgs systemd-timesyncd || { die_action "安装 systemd-timesyncd 失败"; return 1; }
+    svc="systemd-timesyncd"
+    systemctl enable --now systemd-timesyncd || true
+    if ! timedatectl set-ntp true; then
+      die_action "启用 NTP 时间同步失败（timedatectl set-ntp true 失败）"
+      return 1
+    fi
+  fi
+
+  while (( tries < 2 )); do
+    if ntp_active; then
+      log "NTP 时间同步已启用（active，服务：${svc}）"
+      return 0
+    fi
+    (( tries == 0 )) && sleep 1
+    tries=$((tries + 1))
+  done
+
+  warn "已尝试启用 NTP（${svc}），但 timedatectl 仍显示 NTP 未 active"
+  st_out="$(LC_ALL=C timedatectl status 2>/dev/null || true)"
+  if [[ -n "${st_out}" ]]; then
+    _print_indented_block "${st_out//$'\r'/}"
+  fi
+  warn "可能原因：容器环境（LXC/OpenVZ）禁止修改系统时钟、UDP 123 出站被拦截，或服务尚未同步完成。"
+  warn "排查建议：systemctl status ${svc} && timedatectl timesync-status"
+  return 1
+}
+
 
 timezone_menu() {
-  local current st_tz st_ntp
+  local current hostn st_host st_tz st_ntp
   while :; do
+    hostn="$(sys_hostname)"
     current="$(cur_tz)"
+    if [[ "${hostn}" == "不可用" || -z "${hostn}" ]]; then
+      st_host="$(ui_badge warn "${hostn:-不可用}")"
+    else
+      st_host="$(ui_badge ok "${hostn}")"
+    fi
     if [[ "${current}" == "未知" || -z "${current}" ]]; then
       st_tz="$(ui_badge warn "${current:-未知}")"
     else
@@ -4863,20 +5802,25 @@ timezone_menu() {
       st_ntp="$(ui_badge warn "未 active")"
     fi
     scr_clear
-    ui_box_top "时区"
+    ui_box_top "主机名、时区与时间同步"
     ui_box_sec "当前状态"
+    ui_box_kv "主机名"   "${st_host}"
     ui_box_kv "当前时区" "${st_tz}"
     ui_box_kv "NTP"      "${st_ntp}"
     ui_box_sec "操作"
     ui_box_item 1 "修改时区（从常用时区中选择）"
+    ui_box_item 2 "修改主机名（同步更新 hosts 映射）"
+    ui_box_item 3 "启用 / 修复 NTP 时间同步"
     ui_box_quit
     ui_box_end
-    ask_menu "选择操作" 1
+    ask_menu "选择操作" 3
     case "${UI_REPLY}" in
       0) return 0 ;;
-      1) act timezone_do_set ;;
+      1) act timezone_do_set || true ;;
+      2) act hostname_do_set || true ;;
+      3) act ntp_do_repair || true ;;
     esac
-    page_wait "按回车返回时区菜单…"
+    page_wait "按回车返回主机名与时间菜单…"
   done
 }
 
@@ -5220,7 +6164,7 @@ draw_main_menu() {
   ui_box_item_primary 0 "标准初始化（按顺序引导全流程）"
   ui_box_item 1 "系统换源（LinuxMirrors 第三方脚本）"
   ui_box_item 2 "系统更新与基础工具"
-  ui_box_item 3 "时区"
+  ui_box_item 3 "主机名、时区与时间同步"
   ui_box_item 4 "用户、密码、sudo 和密钥"
   ui_box_item 5 "UFW 与 SSH"
   ui_box_item 6 "fail2ban"

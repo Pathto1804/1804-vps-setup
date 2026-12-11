@@ -15,7 +15,7 @@
 | `0` | 标准初始化 |
 | `1` | 系统换源（LinuxMirrors 第三方脚本；展示免责声明与命令，确认后可执行） |
 | `2` | 系统更新与基础工具 |
-| `3` | 时区 |
+| `3` | 主机名、时区与时间同步 |
 | `4` | 用户、密码、sudo 和密钥 |
 | `5` | UFW 与 SSH |
 | `6` | fail2ban |
@@ -59,15 +59,22 @@
 | `3` 选择并安装可选工具 | 回车取 `TOOLS_EXTRA_DEFAULT`（`jq tmux lsof rsync zip`），`none` 不装；只装缺的 |
 | `4` 启用自动安全更新 | `20auto-upgrades` 两行已为 `"1"` 则跳过写入；否则先备份再写；`systemctl enable --now apt-daily.timer apt-daily-upgrade.timer` |
 | `5` 系统安全清理 | `apt-get -s autoremove` 预览孤立包（无孤立包跳过，有则二次确认默认 `n` 后执行 `autoremove -y`）→ 显示 `/var/cache/apt/archives` 占用并确认（默认 `y`）执行 `apt-get clean` → 检测到运行中 `systemd` 与 `journalctl` 时显示占用并可选裁剪（默认 `n`，`journalctl --vacuum-time=7d --vacuum-size=100M`） |
+| `6` | 配置 systemd-journald 日志上限 | 非 systemd 或缺 `journalctl` 时降级跳过返回 0；否则提供预设（`100M` 推荐 / `200M` / `500M`）、自定义 `SystemMaxUse`（`M`/`G` 正整数且 `>= 16M`）或移除 drop-in；写/删 `/etc/systemd/journald.conf.d/99-limit.conf` 前先 `backup_file` 并原子替换（`chmod 644`），随后 `systemctl restart systemd-journald` 并复查生效值 |
 
-**写**：`/etc/apt/apt.conf.d/20auto-upgrades`、apt 包集合与缓存、可选 systemd journal。
-**不写**：不装 git、tcpdump/strace/sysstat。
+**写**：`/etc/apt/apt.conf.d/20auto-upgrades`、`/etc/systemd/journald.conf.d/99-limit.conf`、apt 包集合与缓存、可选 systemd journal。
+**不写**：不装 git、tcpdump/strace/sysstat，不直接修改 `/etc/systemd/journald.conf`。
 
 ---
 
-## `3` 时区
+## `3` 主机名、时区与时间同步
 
-显示当前时区与 NTP 状态。修改时只提供 `Asia/Shanghai（推荐）`、`UTC`、`Asia/Tokyo`、`Asia/Singapore`、`Europe/London`、`America/New_York` 六个选项；选择后先用 `backup_file` 备份 `/etc/localtime`，再 `timedatectl set-timezone` 并复查。失败时不自动回滚。该菜单不修改 NTP；标准初始化接受任一有效当前时区并要求 NTP active。
+顶部状态栏实时展示主机名（`hostname` / `/proc/sys/kernel/hostname`）、当前时区（`timedatectl`）与 NTP 同步状态。标准初始化第 3 步仍保持只读检查、绝不自动修改主机名或 NTP；仅用户在本菜单显式选择对应操作时才执行写入：
+
+| 项 | 行为 | 写什么 |
+|---|---|---|
+| `1` 修改时区 | 只提供 `Asia/Shanghai（推荐）`、`UTC`、`Asia/Tokyo`、`Asia/Singapore`、`Europe/London`、`America/New_York` 六个选项；先 `backup_file /etc/localtime`，再 `timedatectl set-timezone` 并复查，失败时不自动回滚 | `/etc/localtime` |
+| `2` 修改主机名 | 校验 RFC 1123 主机名（1–64 字符，点分标签 1–63 字符，禁止首尾连字符/下划线/空格）；确认后调用 `hostnamectl set-hostname`（非 systemd 降级原子写 `/etc/hostname` + `hostname`），先 `backup_file` 再原子更新 `/etc/hosts` 的 `127.0.1.1` 行（保留其余条目与注释）并复查 | 主机名、`/etc/hosts` |
+| `3` 启用 / 修复 NTP | 已为 `active` 则跳过；非 systemd 或缺 `timedatectl` 降级返回 0；优先探测已安装的 `chrony`/`chronyd`/`ntpsec`/`ntp`/`systemd-timesyncd` 并确认启用（无现成服务时需用户显式确认才安装 `systemd-timesyncd`），开启后复检 `ntp_active`；仍未激活时输出 `timedatectl status` 与容器/UDP 123 排查建议并返回 1 | 时间同步服务状态 |
 
 ## `4` 用户、密码、sudo 和密钥
 
@@ -124,12 +131,13 @@
 
 | 项 | 行为 |
 |---|---|
-| `1` 应用 / 重新应用 | 未装则 `apt-get install -y fail2ban` → **端口闸门**（`sshd -T` 读不到端口即拒绝写 jail）→ 逐项询问参数（默认取 `jail.local` 现值，缺失用 86400/600/3）→ 写 jail → enable + restart → 轮询 `fail2ban-client status sshd`（最多 10 秒） |
+| `1` 应用 / 重新应用 | 未装则 `apt-get install -y fail2ban` → **端口闸门**（`sshd -T` 读不到端口即拒绝写 jail）→ 逐项询问参数（默认取 `jail.local` 现值，缺失用 86400/600/3）→ 备份并原子写 jail（自动透传保留既有 `ignoreip`）→ enable + restart → 轮询 `fail2ban-client status sshd`（最多 10 秒） |
 | `2` 查看状态详情 | `jail.local` + 封禁列表 + 服务日志末 20 行 |
-| `3` 修改参数 | 当前值来自 `jail.local`；未变化则不改；确认后写 jail 并重启，端口同样先校验 |
-| `4` 封禁 / 解封 IP | `fail2ban-client set sshd banip\|unbanip`，仅 IPv4 |
+| `3` 修改参数 | 当前值来自 `jail.local`；未变化则不改；确认后备份并原子写 jail（自动透传保留既有 `ignoreip`）并重启，端口同样先校验 |
+| `4` 封禁 / 解封 IP | `fail2ban-client set sshd banip\|unbanip`，经 `v_ip` 校验支持 IPv4 与 IPv6（非法输入拒绝且不调用 `fail2ban-client`） |
+| `5` 管理白名单（ignoreip） | 查看与增删 `jail.local` `[sshd]` 的 `ignoreip`（支持 IPv4/IPv6/CIDR，首次追加默认保留 `127.0.0.1/8 ::1`，移除回环前强制警告确认）；写入前同样过 `sshd` 端口 fail-closed 闸门、`backup_file` 并保留 `bantime`/`findtime`/`maxretry`，原子写后重启并验证 jail 就绪 |
 
-**表头四行**：服务状态、jail 状态与封禁数、`jail.local` 生效参数、jail 端口 vs sshd 实际端口（读不到显示"未知"）。
+**表头五行**：服务状态、jail 状态与封禁数、`jail.local` 生效参数、白名单（`ignoreip`）、jail 端口 vs sshd 实际端口（读不到显示"未知"）。
 
 **为什么 fail closed**：让 fail2ban 盯一个 sshd 没在监听的端口是静默失效，比拒绝写入更危险。
 
@@ -161,14 +169,16 @@
 
 ## `9` 终检与报告 / 排障
 
-只读，严禁外连公网 API；所有探针在命令缺失、非 systemd 环境或无记录时均优雅降级并返回 0。子菜单提供七项：
+只读，严禁外连公网 API；所有探针在命令缺失、非 systemd 环境或无记录时均优雅降级并返回 0。子菜单顶部额外显示当前有效备份快照份数，并提供九项：
 - `1` 运行终检并生成报告（只读检查）；
 - `2` 查看当前 `/root/vps-init-report.md`；
 - `3` 本机硬件、流量与监听端口概览（只读）：纯本地采集主机名、发行版（`/etc/os-release`）、内核/架构（`uname`）、CPU 型号与核数（`/proc/cpuinfo` / `nproc`）、负载（`/proc/loadavg`）、运行时长（`/proc/uptime`）、内存与 Swap（`free -m`）、挂载点使用率（`df -h`）、网卡地址（`ip -br addr`）、网卡累计收发流量（`/proc/net/dev`）与监听端口进程（`ss -tulnp`）；缺工具或文件时降级显示“不可用”；
 - `4` 服务异常与登录审计排障（只读）：展示 `systemctl --failed --no-pager` 失败单元、关键服务（`ssh`、如启用则含 `ssh.socket`、`ufw`、`fail2ban`、`unattended-upgrades`、`cron`）的 `is-active`/`is-enabled` 状态、`last -n 10` 近期登录、`lastb -n 10` 失败登录以及 `journalctl -u ssh -u sshd -n 200 --no-pager` 中的认证失败摘要；
 - `5` 按服务名查看近期日志（只读）：`v_unit_name` 校验服务单元名（空回车取消），调用 `journalctl -u <unit> -n 50 --no-pager` 输出最近 50 行；
 - `6` 磁盘大目录定位（只读）：`v_scan_path` 校验绝对目录路径（默认 `/`），优先调用 `BASE` 预装的 `ncdu -r -x <path>` 只读交互扫描；缺 `ncdu` 或退出异常时降级运行 `du -x -h -d 1 <path> | sort -hr` 取 Top 20；
-- `7` 定时任务总览（只读）：展示 `systemctl list-timers --all --no-pager`、root 与当前管理员（由 `auto_detect_admin` 探测且非 root）的 `crontab -u <user> -l` 有效任务行，以及 `/etc/cron.d/` 下非隐藏文件的有效任务概览。
+- `7` 定时任务总览（只读）：展示 `systemctl list-timers --all --no-pager`、root 与当前管理员（由 `auto_detect_admin` 探测且非 root）的 `crontab -u <user> -l` 有效任务行，以及 `/etc/cron.d/` 下非隐藏文件的有效任务概览；
+- `8` 进程资源 Top 与 OOM 排查（只读）：展示 `ps` 内存 Top 10（`--sort=-%mem`）与 CPU Top 10（`--sort=-%cpu`，不支持 `--sort` 时回退），并从 `journalctl -k -n 500` 检索大小写无关的 OOM Killer 关键字（`Out of memory` / `Killed process` / `oom-killer` / `invoked oom-killer` / `oom_reaper`，限最近 20 条）；非 systemd、`journalctl` 缺失或失败时降级到 `dmesg -T` / `dmesg`，均缺失或无权限时优雅提示返回 0；
+- `9` 备份浏览与差异对比中心（只读）：按时间倒序列出 `${BK_ROOT}` 下合法 `YYYYmmdd-HHMMSS` 备份快照及内部文件（忽略非时间戳目录/文件，空目录优雅提示），通过静态路径映射表（覆盖 `01-hardening.conf`、`sshd_config`、`jail.local`、`20auto-upgrades`、`fstab`/`fstab.*`、`99-swappiness.conf`、`gai.conf`、`localtime`、`hosts`、`99-limit.conf` 与 `sudoers.d/<用户>`；`authorized_keys` 提示按所属用户手工处理）支持查看 `diff -u` 差异或备份完整内容并展示可复制的人工恢复命令，**不执行自动回滚**；当前文件或 `diff` 缺失时自动降级展示备份内容。
 
 **红灯**：`passwordauthentication` / `permitrootlogin` 不为 `no`；sshd 端口不可读；ufw 未安装/未启用/未放行当前 SSH 端口；fail2ban 未安装/未运行/jail 端口未写或与 sshd 不一致；`20auto-upgrades` 未启用；needrestart 未安装。
 
