@@ -50,202 +50,72 @@ export TEST_TMP SSHD_CFG SSHD_D HARD UFW_STATE_DIR SS_LISTEN_FILE SSHD_OVERRIDE_
        SSHD_EXTRA_AU_FILE SSH_RESTART_LOG ALICE_PW_STATE ALICE_SUDO_OUT HOME_ALICE HOME_DEPLOY
 
 make_mock_bin sshd '
-if [[ "${1:-}" == "-t" ]]; then
-  exit 0
-fi
+[[ "${1:-}" == "-t" ]] && exit 0
 if [[ "${1:-}" == "-T" ]]; then
-  port="22"
-  root_l="yes"
-  pwd_a="yes"
-  pub_a="yes"
-  max_t="6"
-  au=""
+  port=22 root_l=yes pwd_a=yes pub_a=yes max_t=6 au=""
   if [[ -f "${HARD}" ]]; then
     while IFS= read -r line; do
       case "${line}" in
-        Port\ *) port="${line#Port }" ;;
-        PermitRootLogin\ *) root_l="${line#PermitRootLogin }" ;;
-        PasswordAuthentication\ *) pwd_a="${line#PasswordAuthentication }" ;;
-        PubkeyAuthentication\ *) pub_a="${line#PubkeyAuthentication }" ;;
-        AllowUsers\ *) au="${line#AllowUsers }" ;;
-        MaxAuthTries\ *) max_t="${line#MaxAuthTries }" ;;
+        Port\ *) port="${line#Port }" ;; PermitRootLogin\ *) root_l="${line#PermitRootLogin }" ;;
+        PasswordAuthentication\ *) pwd_a="${line#PasswordAuthentication }" ;; PubkeyAuthentication\ *) pub_a="${line#PubkeyAuthentication }" ;;
+        AllowUsers\ *) au="${line#AllowUsers }" ;; MaxAuthTries\ *) max_t="${line#MaxAuthTries }" ;;
       esac
     done < "${HARD}"
   fi
   if [[ -s "${SSHD_OVERRIDE_FILE}" ]]; then
     while IFS= read -r ov; do
-      case "${ov}" in
-        passwordauthentication=*) pwd_a="${ov#passwordauthentication=}" ;;
-        permitrootlogin=*) root_l="${ov#permitrootlogin=}" ;;
-      esac
+      case "${ov}" in passwordauthentication=*) pwd_a="${ov#passwordauthentication=}" ;; permitrootlogin=*) root_l="${ov#permitrootlogin=}" ;; esac
     done < "${SSHD_OVERRIDE_FILE}"
   fi
-  if [[ -z "${au}" && -s "${SSHD_EXTRA_AU_FILE}" ]]; then
-    au="$(cat "${SSHD_EXTRA_AU_FILE}")"
-  fi
-  printf "port %s\npermitrootlogin %s\npasswordauthentication %s\npubkeyauthentication %s\nmaxauthtries %s\n" \
-    "${port}" "${root_l}" "${pwd_a}" "${pub_a}" "${max_t}"
-  if [[ -n "${au}" ]]; then
-    printf "allowusers %s\n" "${au}"
-  fi
-  exit 0
-fi
-exit 0
-'
-
-make_mock_bin ss '
-p="$(cat "${SS_LISTEN_FILE}")"
-printf "State Recv-Q Send-Q Local Address:Port Peer Address:Port\nLISTEN 0 128 0.0.0.0:%s 0.0.0.0:*\n" "${p}"
-'
-
+  [[ -z "${au}" && -s "${SSHD_EXTRA_AU_FILE}" ]] && au="$(cat "${SSHD_EXTRA_AU_FILE}")"
+  printf "port %s\npermitrootlogin %s\npasswordauthentication %s\npubkeyauthentication %s\nmaxauthtries %s\n" "${port}" "${root_l}" "${pwd_a}" "${pub_a}" "${max_t}"
+  [[ -n "${au}" ]] && printf "allowusers %s\n" "${au}" || true
+fi'
+make_mock_bin ss 'printf "State Recv-Q Send-Q Local Address:Port Peer Address:Port\nLISTEN 0 128 0.0.0.0:%s 0.0.0.0:*\n" "$(cat "${SS_LISTEN_FILE}")"'
 make_mock_bin ufw '
 st="$(cat "${UFW_STATE_DIR}/status")"
 case "${1:-}" in
-  default) exit 0 ;;
-  --force)
-    if [[ "${2:-}" == "enable" ]]; then
-      printf "active\n" > "${UFW_STATE_DIR}/status"
-    fi
-    exit 0
-    ;;
-  allow)
-    rule="${2:-}"
-    if ! grep -qxF "${rule}" "${UFW_STATE_DIR}/rules" 2>/dev/null; then
-      printf "%s\n" "${rule}" >> "${UFW_STATE_DIR}/rules"
-    fi
-    exit 0
-    ;;
-  delete)
-    if [[ "${2:-}" == "allow" ]]; then
-      rule="${3:-}"
-      grep -vxF "${rule}" "${UFW_STATE_DIR}/rules" > "${UFW_STATE_DIR}/rules.tmp" || true
-      mv -f "${UFW_STATE_DIR}/rules.tmp" "${UFW_STATE_DIR}/rules"
-    fi
-    exit 0
-    ;;
+  --force) [[ "${2:-}" == "enable" ]] && printf "active\n" > "${UFW_STATE_DIR}/status" ;;
+  allow)   rule="${2:-}"; grep -qxF "${rule}" "${UFW_STATE_DIR}/rules" 2>/dev/null || printf "%s\n" "${rule}" >> "${UFW_STATE_DIR}/rules" ;;
+  delete)  [[ "${2:-}" == "allow" ]] && { grep -vxF "${3:-}" "${UFW_STATE_DIR}/rules" > "${UFW_STATE_DIR}/rules.tmp" || true; mv -f "${UFW_STATE_DIR}/rules.tmp" "${UFW_STATE_DIR}/rules"; } ;;
   status)
     printf "Status: %s\n" "${st}"
     if [[ "${2:-}" == "verbose" && "${st}" == "active" ]]; then
       printf "Default: deny (incoming), allow (outgoing), disabled (routed)\n"
-      while IFS= read -r r; do
-        [[ -n "${r}" ]] && printf "%s ALLOW IN Anywhere\n" "${r}"
-      done < "${UFW_STATE_DIR}/rules"
+      while IFS= read -r r; do [[ -n "${r}" ]] && printf "%s ALLOW IN Anywhere\n" "${r}"; done < "${UFW_STATE_DIR}/rules"
     elif [[ "${2:-}" == "numbered" && "${st}" == "active" ]]; then
-      i=1
-      while IFS= read -r r; do
-        [[ -n "${r}" ]] && { printf "[ %d] %s ALLOW IN Anywhere\n" "${i}" "${r}"; i=$((i+1)); }
-      done < "${UFW_STATE_DIR}/rules"
-    fi
-    exit 0
-    ;;
-  show)
-    if [[ "${2:-}" == "added" ]]; then
-      while IFS= read -r r; do
-        [[ -n "${r}" ]] && printf "ufw allow %s\n" "${r}"
-      done < "${UFW_STATE_DIR}/rules"
-    fi
-    exit 0
-    ;;
-esac
-exit 0
-'
-
+      i=1; while IFS= read -r r; do [[ -n "${r}" ]] && { printf "[ %d] %s ALLOW IN Anywhere\n" "${i}" "${r}"; i=$((i+1)); }; done < "${UFW_STATE_DIR}/rules"
+    fi ;;
+  show) [[ "${2:-}" == "added" ]] && while IFS= read -r r; do [[ -n "${r}" ]] && printf "ufw allow %s\n" "${r}"; done < "${UFW_STATE_DIR}/rules" ;;
+esac; exit 0'
 make_mock_bin systemctl '
 case "${1:-}" in
-  is-enabled|is-active)
-    if [[ "${2:-}" == "ssh.socket" ]]; then
-      exit 3
-    fi
-    if [[ "${2:-}" == "fail2ban" ]]; then
-      echo "active"
-      exit 0
-    fi
-    exit 0
-    ;;
-  restart)
-    if [[ "${2:-}" == "ssh" ]]; then
-      echo "restart ssh" >> "${SSH_RESTART_LOG}"
-      if [[ -f "${HARD}" ]]; then
-        p="$(awk "/^Port /{print \$2}" "${HARD}")"
-        [[ -n "${p}" ]] && printf "%s\n" "${p}" > "${SS_LISTEN_FILE}"
-      fi
-    fi
-    exit 0
-    ;;
-  enable) exit 0 ;;
-esac
-exit 0
-'
-
+  is-enabled|is-active) [[ "${2:-}" == "ssh.socket" ]] && exit 3; [[ "${2:-}" == "fail2ban" ]] && echo "active"; exit 0 ;;
+  restart) [[ "${2:-}" == "ssh" ]] && { echo "restart ssh" >> "${SSH_RESTART_LOG}"; [[ -f "${HARD}" ]] && { p="$(awk "/^Port /{print \$2}" "${HARD}")"; [[ -n "${p}" ]] && printf "%s\n" "${p}" > "${SS_LISTEN_FILE}"; }; } ;;
+esac; exit 0'
 make_mock_bin getent '
-if [[ "${1:-}" == "passwd" && "${2:-}" == "alice" ]]; then
-  echo "alice:x:1000:1000::${HOME_ALICE}:/bin/bash"
-  exit 0
-fi
-if [[ "${1:-}" == "passwd" && "${2:-}" == "deploy" ]]; then
-  echo "deploy:x:1001:1001::${HOME_DEPLOY}:/bin/bash"
-  exit 0
-fi
-if [[ "${1:-}" == "passwd" && -z "${2:-}" ]]; then
-  echo "root:x:0:0::/root:/bin/bash"
-  echo "alice:x:1000:1000::${HOME_ALICE}:/bin/bash"
-  echo "deploy:x:1001:1001::${HOME_DEPLOY}:/bin/bash"
-  exit 0
-fi
-exit 2
-'
-
+[[ "${1:-}" == "passwd" ]] || exit 2
+case "${2:-}" in
+  alice)  echo "alice:x:1000:1000::${HOME_ALICE}:/bin/bash" ;;
+  deploy) echo "deploy:x:1001:1001::${HOME_DEPLOY}:/bin/bash" ;;
+  "")     printf "root:x:0:0::/root:/bin/bash\nalice:x:1000:1000::${HOME_ALICE}:/bin/bash\ndeploy:x:1001:1001::${HOME_DEPLOY}:/bin/bash\n" ;;
+  *)      exit 2 ;;
+esac'
 make_mock_bin id '
-if [[ "${1:-}" == "-u" ]]; then
-  case "${2:-}" in
-    root)   echo "0"; exit 0 ;;
-    alice)  echo "1000"; exit 0 ;;
-    deploy) echo "1001"; exit 0 ;;
-    *)      exit 1 ;;
-  esac
-fi
-if [[ "${1:-}" == "-g" ]]; then
-  echo "1000"; exit 0
-fi
-if [[ "${1:-}" == "-nG" ]]; then
-  echo "${2:-alice} sudo"; exit 0
-fi
-exit 0
-'
-
-make_mock_bin passwd '
-if [[ "${1:-}" == "-S" && "${2:-}" == "alice" ]]; then
-  printf "alice %s 01/01/2026 0 99999 7 -1\n" "$(cat "${ALICE_PW_STATE}")"
-  exit 0
-fi
-exit 0
-'
-
-make_mock_bin sudo '
-if [[ "${1:-}" == "-l" ]]; then
-  cat "${ALICE_SUDO_OUT}"
-  exit 0
-fi
-exit 0
-'
-
+case "${1:-}" in
+  -u) case "${2:-}" in root) echo 0;; alice) echo 1000;; deploy) echo 1001;; *) exit 1;; esac ;;
+  -g) echo 1000 ;;
+  -nG) echo "${2:-alice} sudo" ;;
+esac'
+make_mock_bin passwd '[[ "${1:-}" == "-S" && "${2:-}" == "alice" ]] && printf "alice %s 01/01/2026 0 99999 7 -1\n" "$(cat "${ALICE_PW_STATE}")"; exit 0'
+make_mock_bin sudo '[[ "${1:-}" == "-l" ]] && cat "${ALICE_SUDO_OUT}"; exit 0'
 make_mock_bin chown 'exit 0'
 make_mock_bin install '
-mode=""
-args=()
+mode="" args=()
 while (( $# > 0 )); do
-  case "$1" in
-    -m) mode="$2"; shift 2 ;;
-    -o|-g) shift 2 ;;
-    *) args+=("$1"); shift ;;
-  esac
+  case "$1" in -m) mode="$2"; shift 2 ;; -o|-g) shift 2 ;; *) args+=("$1"); shift ;; esac
 done
-src="${args[0]}"
-dst="${args[1]}"
-cp "${src}" "${dst}"
-[[ -n "${mode}" ]] && chmod "${mode}" "${dst}"
-exit 0
-'
+cp "${args[0]}" "${args[1]}"; [[ -n "${mode}" ]] && chmod "${mode}" "${args[1]}"; exit 0'
 
 # ============ 1. user_do_password 选 0 返回 1 & user_do_key_add 剥离 CR ============
 ADMIN_USER="alice"
@@ -254,12 +124,7 @@ assert_rc 1 act user_do_password <<< $'0\n'
 key_crlf=$'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest alice@host\r\n\r\n'
 assert_rc 0 act user_do_key_add <<< "${key_crlf}"
 assert_rc 0 grep -qxF "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest alice@host" "${HOME_ALICE}/.ssh/authorized_keys"
-if LC_ALL=C grep -q $'\r' "${HOME_ALICE}/.ssh/authorized_keys"; then
-  TEST_FAIL=$((TEST_FAIL + 1))
-  printf 'FAIL: authorized_keys 不应残留 CR 字符\n' >&2
-else
-  TEST_PASS=$((TEST_PASS + 1))
-fi
+assert_rc 1 env LC_ALL=C grep -q $'\r' "${HOME_ALICE}/.ssh/authorized_keys"
 
 # ============ 2. fw_prepare_for_ssh 首次启用与放行顺序 ============
 printf 'inactive\n' > "${UFW_STATE_DIR}/status"
@@ -275,25 +140,15 @@ done
 printf 'passwordauthentication=yes\n' > "${SSHD_OVERRIDE_FILE}"
 rm -f -- "${HARD}"
 : > "${SSH_RESTART_LOG}"
-rc=0
-ov_out="$(act ssh_harden 23456 2>&1)" || rc=$?
-assert_eq "${rc}" "1" "sshd -T 策略未达标时 ssh_harden 返回 1"
-if [[ "${ov_out}" == *"策略未达标"* && ! -e "${HARD}" && ! -s "${SSH_RESTART_LOG}" ]]; then
-  TEST_PASS=$((TEST_PASS + 1))
-else
-  TEST_FAIL=$((TEST_FAIL + 1))
-  printf 'FAIL: 策略未达标时应还原 %s 且不重启 ssh\n' "${HARD}" >&2
-fi
+run_cap act ssh_harden 23456
+assert_eq "${CAP_RC}" "1" "sshd -T 策略未达标时 ssh_harden 返回 1"
+assert_contains "${CAP_OUT}" "策略未达标" "策略未达标提示"
+assert_true "策略未达标时应还原 ${HARD} 且不重启 ssh" test ! -e "${HARD}" -a ! -s "${SSH_RESTART_LOG}"
 : > "${SSHD_OVERRIDE_FILE}"
 
 # 3b. 闸门一答 n -> 还原 01-hardening.conf，不重启 ssh
 assert_rc 1 act ssh_harden 23456 <<< $'n\n'
-if [[ ! -e "${HARD}" && ! -s "${SSH_RESTART_LOG}" ]]; then
-  TEST_PASS=$((TEST_PASS + 1))
-else
-  TEST_FAIL=$((TEST_FAIL + 1))
-  printf 'FAIL: 闸门一拒绝后应还原 %s 且不重启 ssh\n' "${HARD}" >&2
-fi
+assert_true "闸门一拒绝后应还原 ${HARD} 且不重启 ssh" test ! -e "${HARD}" -a ! -s "${SSH_RESTART_LOG}"
 
 # 3c. 闸门一 y + 闸门二 n -> 保留旧端口 22/tcp 规则且返回 1
 assert_rc 1 act ssh_harden 23456 <<< $'y\nn\n'
@@ -311,15 +166,10 @@ assert_rc 0 grep -qxF "AllowUsers alice" "${HARD}"
 
 # 3e. 幂等短路：再次执行 ssh_harden 23456，不再重启 ssh
 : > "${SSH_RESTART_LOG}"
-rc=0
-idem_ssh_out="$(act ssh_harden 23456 2>&1)" || rc=$?
-assert_eq "${rc}" "0" "已达标状态下重跑 ssh_harden 返回 0"
-if [[ "${idem_ssh_out}" == *"已满足"* && ! -s "${SSH_RESTART_LOG}" ]]; then
-  TEST_PASS=$((TEST_PASS + 1))
-else
-  TEST_FAIL=$((TEST_FAIL + 1))
-  printf 'FAIL: 已达标重跑不应重启 ssh\n' >&2
-fi
+run_cap act ssh_harden 23456
+assert_eq "${CAP_RC}" "0" "已达标状态下重跑 ssh_harden 返回 0"
+assert_contains "${CAP_OUT}" "已满足" "已达标重跑提示已满足"
+assert_true "已达标重跑不应重启 ssh" test ! -s "${SSH_RESTART_LOG}"
 
 # ============ 4. do_standard_init 全流程测试 ============
 # 4a. 拒绝 Snapshot 确认 -> 返回 1
@@ -366,15 +216,9 @@ printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgr
 
 # shellcheck disable=SC2034
 ADMIN_USER=""
-rc=0
-au_excl_out="$(act do_standard_init <<< $'n\ny\nnone\n1\ny\n' 2>&1)" || rc=$?
-assert_eq "${rc}" "1" "第 4 步现有 AllowUsers 未包含管理员时中止"
-if [[ "${au_excl_out}" == *"未包含 alice"* ]]; then
-  TEST_PASS=$((TEST_PASS + 1))
-else
-  TEST_FAIL=$((TEST_FAIL + 1))
-  printf 'FAIL: 应提示 AllowUsers 未包含 alice，实际：\n%s\n' "${au_excl_out}" >&2
-fi
+run_cap act do_standard_init <<< $'n\ny\nnone\n1\ny\n'
+assert_eq "${CAP_RC}" "1" "第 4 步现有 AllowUsers 未包含管理员时中止"
+assert_contains "${CAP_OUT}" "未包含 alice" "应提示 AllowUsers 未包含 alice"
 : > "${SSHD_EXTRA_AU_FILE}"
 
 # 4c. 全流程 happy path（步骤 1-9 走通至终检无红灯并生成报告）
@@ -391,18 +235,13 @@ ADMIN_USER=""
 # 输入序列：
 # 换源=n | Snapshot=y | 可选工具=none | 第4步选用户=1(alice) | 第4步闸门=y
 # 第5步目标端口=23456 | 80/443=n | 额外端口="" | 闸门一=y | 闸门二=y | BBR=n
-rc=0
-init_ok_out="$(act do_standard_init <<< $'n\ny\nnone\n1\ny\n23456\nn\n\ny\ny\nn\n' 2>&1)" || rc=$?
-assert_eq "${rc}" "0" "do_standard_init 全流程打桩走通返回 0"
+run_cap act do_standard_init <<< $'n\ny\nnone\n1\ny\n23456\nn\n\ny\ny\nn\n'
+assert_eq "${CAP_RC}" "0" "do_standard_init 全流程打桩走通返回 0"
 assert_rc 0 grep -qxF "Port 23456" "${HARD}"
 assert_rc 0 grep -qxF "AllowUsers alice" "${HARD}"
 assert_rc 1 grep -qxF "22/tcp" "${UFW_STATE_DIR}/rules"
 assert_rc 0 grep -qxF "23456/tcp" "${UFW_STATE_DIR}/rules"
-if [[ -s "${REPORT}" ]] && grep -q "红灯 0" "${REPORT}"; then
-  TEST_PASS=$((TEST_PASS + 1))
-else
-  TEST_FAIL=$((TEST_FAIL + 1))
-  printf 'FAIL: 终检报告应生成且红灯 0，输出：\n%s\n' "${init_ok_out}" >&2
-fi
+assert_true "终检报告应生成且红灯 0" test -s "${REPORT}"
+assert_rc 0 grep -q "红灯 0" "${REPORT}"
 
 finish_test_file "test_standard_init"

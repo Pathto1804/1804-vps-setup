@@ -33,31 +33,18 @@ exit 0
 systemd_present() { return 1; }
 SAVED_PATH="${PATH}"
 NARROW_BIN="${TEST_TMP}/narrow_bin"
-mkdir -p "${NARROW_BIN}"
-for tool in bash awk sed grep tr cat mkdir mv rm chmod cp cmp find sort tail head wc basename dirname mktemp du; do
-  tool_path="$(command -v "${tool}" 2>/dev/null || true)"
-  if [[ -n "${tool_path}" ]]; then
-    printf '#!/bin/sh\nexec "%s" "$@"\n' "${tool_path}" > "${NARROW_BIN}/${tool}"
-    chmod +x "${NARROW_BIN}/${tool}"
-  fi
-done
+make_narrow_bin "${NARROW_BIN}" bash awk sed grep tr cat mkdir mv rm chmod cp cmp find sort tail head wc basename dirname mktemp du
 export PATH="${MOCK_BIN}:${NARROW_BIN}"
 
 # 回车采用 clean 默认值 y
-rc=0
-clean_out="$(base_do_clean <<< "" 2>&1)" || rc=$?
+run_cap base_do_clean <<< ""
 export PATH="${SAVED_PATH}"
 
-assert_eq "${rc}" "0" "无孤立包且无 journalctl 时 base_do_clean 返回 0"
+assert_eq "${CAP_RC}" "0" "无孤立包且无 journalctl 时 base_do_clean 返回 0"
 assert_rc 0 grep -qF -- "-s autoremove" "${APT_CALLS}"
 assert_rc 1 grep -qF -- "autoremove -y" "${APT_CALLS}"
 assert_rc 0 grep -qF -- "clean" "${APT_CALLS}"
-if [[ "${clean_out}" == *"跳过日志裁剪"* ]]; then
-  TEST_PASS=$((TEST_PASS + 1))
-else
-  TEST_FAIL=$((TEST_FAIL + 1))
-  printf 'FAIL: 无 systemd/journalctl 时应提示跳过日志裁剪\n' >&2
-fi
+assert_contains "${CAP_OUT}" "跳过日志裁剪" "无 systemd/journalctl 时应提示跳过日志裁剪"
 
 # 1b. 有孤立包且均答 n（不删、不 clean、不裁剪日志）
 : > "${APT_CALLS}"
@@ -82,15 +69,9 @@ fi
 exit 0
 '
 
-rc=0
-clean_n_out="$(printf 'n\nn\nn\n' | base_do_clean 2>&1)" || rc=$?
-assert_eq "${rc}" "0" "有孤立包但全部答 n 时 base_do_clean 返回 0"
-if [[ "${clean_n_out}" == *"old-lib"* && "${clean_n_out}" == *"unused-pkg"* ]]; then
-  TEST_PASS=$((TEST_PASS + 1))
-else
-  TEST_FAIL=$((TEST_FAIL + 1))
-  printf 'FAIL: 有孤立包时应列出待移除包名\n' >&2
-fi
+run_cap base_do_clean <<< $'n\nn\nn\n'
+assert_eq "${CAP_RC}" "0" "有孤立包但全部答 n 时 base_do_clean 返回 0"
+assert_contains_all "${CAP_OUT}" "base_do_clean" "old-lib" "unused-pkg"
 assert_rc 1 grep -qF -- "autoremove -y" "${APT_CALLS}"
 assert_rc 1 grep -qF -- "clean" "${APT_CALLS}"
 assert_rc 1 grep -qF -- "--vacuum-time=7d" "${JRN_CALLS}"
@@ -116,12 +97,7 @@ assert_rc 1 gai_ipv4_preferred
 assert_eq "$(gai_state)" "IPv6 优先（系统默认）" "gai.conf 不存在时探测为 IPv6 优先（系统默认）"
 
 assert_rc 0 net_do_toggle_gai <<< "n"
-if [[ ! -e "${GAI_CONF}" ]]; then
-  TEST_PASS=$((TEST_PASS + 1))
-else
-  TEST_FAIL=$((TEST_FAIL + 1))
-  printf 'FAIL: 答 n 时不应创建 %s\n' "${GAI_CONF}" >&2
-fi
+assert_true "答 n 时不应创建 ${GAI_CONF}" test ! -e "${GAI_CONF}"
 
 assert_rc 0 net_do_toggle_gai <<< "y"
 assert_rc 0 gai_ipv4_preferred
@@ -159,20 +135,8 @@ assert_rc 0 grep -qxF "label ::1/128       0" "${GAI_CONF}"
 assert_rc 0 grep -qxF "precedence ::1/128  50" "${GAI_CONF}"
 assert_rc 1 grep -qE '^[[:space:]]*precedence[[:space:]]+::ffff:0:0/96[[:space:]]+100' "${GAI_CONF}"
 
-bk_file="$(find "${BK_ROOT}" -type f -name 'gai.conf' | head -n 1 || true)"
-if [[ -n "${bk_file}" ]] && grep -qxF "precedence ::ffff:0:0/96 100" "${bk_file}"; then
-  TEST_PASS=$((TEST_PASS + 1))
-else
-  TEST_FAIL=$((TEST_FAIL + 1))
-  printf 'FAIL: 切回默认前应先将原 gai.conf 备份到 %s\n' "${BK_ROOT}" >&2
-fi
-
-if [[ ! -s "${SYSCTL_LOG}" ]]; then
-  TEST_PASS=$((TEST_PASS + 1))
-else
-  TEST_FAIL=$((TEST_FAIL + 1))
-  printf 'FAIL: 切换 /etc/gai.conf 绝不应调用 sysctl，实际调用：\n%s\n' "$(cat "${SYSCTL_LOG}")" >&2
-fi
+assert_backup_has "${BK_ROOT}" gai.conf "precedence ::ffff:0:0/96 100" "切回默认前应先将原 gai.conf 备份到 ${BK_ROOT}"
+assert_true "切换 /etc/gai.conf 绝不应调用 sysctl" test ! -s "${SYSCTL_LOG}"
 
 # ============ 3. 菜单 2 项 7：Docker 受控第三方脚本 ============
 export TMPDIR="${TEST_TMP}"
@@ -183,14 +147,7 @@ export DOCKER_STUB_LOG CURL_STUB_LOG
 # 3a. docker_state 探针：未安装 / systemd 运行中 / systemd 未运行 / 非 systemd
 SAVED_PATH_DOC="${PATH}"
 NARROW_DOC_BIN="${TEST_TMP}/narrow_doc_bin"
-mkdir -p "${NARROW_DOC_BIN}"
-for tool in bash awk sed grep tr cat mkdir mv rm chmod cp cmp find sort tail head wc basename dirname mktemp; do
-  tool_path="$(command -v "${tool}" 2>/dev/null || true)"
-  if [[ -n "${tool_path}" ]]; then
-    printf '#!/bin/sh\nexec "%s" "$@"\n' "${tool_path}" > "${NARROW_DOC_BIN}/${tool}"
-    chmod +x "${NARROW_DOC_BIN}/${tool}"
-  fi
-done
+make_narrow_bin "${NARROW_DOC_BIN}" bash awk sed grep tr cat mkdir mv rm chmod cp cmp find sort tail head wc basename dirname mktemp
 export PATH="${MOCK_BIN}:${NARROW_DOC_BIN}"
 rm -f -- "${MOCK_BIN}/docker"
 assert_eq "$(docker_state)" "未安装" "未安装 docker 时 docker_state 返回未安装"
@@ -267,12 +224,7 @@ exit 0
 
 assert_rc 0 act base_do_docker <<< $'0\n'
 assert_rc 0 act base_do_docker <<< $'1\n\n'
-if [[ ! -s "${CURL_STUB_LOG}" && ! -s "${DOCKER_STUB_LOG}" ]]; then
-  TEST_PASS=$((TEST_PASS + 1))
-else
-  TEST_FAIL=$((TEST_FAIL + 1))
-  printf 'FAIL: 选 0 或默认回车 n 不应触发下载与执行\n' >&2
-fi
+assert_true "选 0 或默认回车 n 不应触发下载与执行" test ! -s "${CURL_STUB_LOG}" -a ! -s "${DOCKER_STUB_LOG}"
 
 # 3c. 安装模式（1 + y）：透传 --close-firewall false，UFW 复查通过且无临时脚本残留
 : > "${CURL_STUB_LOG}"
@@ -339,14 +291,8 @@ printf "inactive\n" > "${UFW_STATE_FILE}"
 INNER
 exit 0
 '
-rc=0
-ufw_drop_out="$(act base_do_docker <<< $'1\ny\n' 2>&1)" || rc=$?
-assert_eq "${rc}" "1" "第三方脚本意外关闭 UFW 时 base_do_docker 应返回 1"
-if [[ "${ufw_drop_out}" == *"安全告警"* && "${ufw_drop_out}" == *"ufw allow 23456/tcp"* ]]; then
-  TEST_PASS=$((TEST_PASS + 1))
-else
-  TEST_FAIL=$((TEST_FAIL + 1))
-  printf 'FAIL: UFW 被关闭时应输出恢复告警，实际：\n%s\n' "${ufw_drop_out}" >&2
-fi
+run_cap act base_do_docker <<< $'1\ny\n'
+assert_eq "${CAP_RC}" "1" "第三方脚本意外关闭 UFW 时 base_do_docker 应返回 1"
+assert_contains_all "${CAP_OUT}" "UFW 被关闭告警" "安全告警" "ufw allow 23456/tcp"
 
 finish_test_file "test_ops_extras"

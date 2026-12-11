@@ -9,32 +9,7 @@ setup_test_env
 load_script_functions "${REPO_ROOT}/00-tui.sh"
 
 # 1. 网络命令监视桩：确保阶段 A 只读排障与备份中心绝不触发任何外连命令
-NET_LOG="${TEST_TMP}/net_calls.log"
-: > "${NET_LOG}"
-export NET_LOG
-for net_cmd in curl wget ping ping6 dig nslookup nc; do
-  make_mock_bin "${net_cmd}" "echo \"${net_cmd} \$*\" >> \"\${NET_LOG}\"; exit 1"
-done
-
-contains_str() {
-  local haystack="$1" needle="$2" msg="$3"
-  if [[ "${haystack}" == *"${needle}"* ]]; then
-    TEST_PASS=$((TEST_PASS + 1))
-  else
-    TEST_FAIL=$((TEST_FAIL + 1))
-    printf 'FAIL: %s (缺少 [%s])\n' "${msg}" "${needle}" >&2
-  fi
-}
-
-not_contains_str() {
-  local haystack="$1" needle="$2" msg="$3"
-  if [[ "${haystack}" != *"${needle}"* ]]; then
-    TEST_PASS=$((TEST_PASS + 1))
-  else
-    TEST_FAIL=$((TEST_FAIL + 1))
-    printf 'FAIL: %s (不应包含 [%s])\n' "${msg}" "${needle}" >&2
-  fi
-}
+install_net_spy
 
 # ============ 2. 备份浏览与差异对比中心（菜单 9 项 9） ============
 BK_ROOT="${TEST_TMP}/vps-init-backups"
@@ -60,10 +35,9 @@ mkdir -p \
 # 2a. 备份目录不存在时的空态处理
 rm -rf -- "${BK_ROOT}"
 assert_eq "$(bk_list_dirs)" "" "BK_ROOT 不存在时 bk_list_dirs 返回空"
-rc=0
-empty_bk_out="$(act run_backup_browser 2>&1)" || rc=$?
-assert_eq "${rc}" "0" "无备份目录时 run_backup_browser 返回 0"
-contains_str "${empty_bk_out}" "暂无有效备份快照" "无备份目录时提示空态"
+run_cap act run_backup_browser
+assert_eq "${CAP_RC}" "0" "无备份目录时 run_backup_browser 返回 0"
+assert_contains "${CAP_OUT}" "暂无有效备份快照" "无备份目录时提示空态"
 
 # 2b. 多时间戳倒序排列 + 忽略非时间戳目录/文件
 mkdir -p \
@@ -105,33 +79,23 @@ assert_eq "$(bk_target_path "${BK_ROOT}/20261210-120000/authorized_keys")" "" "a
 
 # unified diff 对比（存在差异）
 diff_out="$(bk_inspect_file "${BK_ROOT}/20261210-120000/01-hardening.conf" "diff" 2>&1)"
-contains_str "${diff_out}" "-Port 22" "unified diff 包含备份旧行"
-contains_str "${diff_out}" "+Port 22222" "unified diff 包含当前新行"
-contains_str "${diff_out}" "cp -a" "diff 视图展示人工恢复命令"
-contains_str "${diff_out}" "sshd -t" "01-hardening.conf 展示后续校验命令"
+assert_contains_all "${diff_out}" "unified diff" "-Port 22" "+Port 22222" "cp -a" "sshd -t"
 
 # 一致无差异
-same_out="$(bk_inspect_file "${BK_ROOT}/20261210-120000/hosts" "diff" 2>&1)"
-contains_str "${same_out}" "完全一致（无差异）" "内容一致时提示无差异"
+assert_contains "$(bk_inspect_file "${BK_ROOT}/20261210-120000/hosts" "diff" 2>&1)" "完全一致（无差异）" "内容一致时提示无差异"
 
 # 当前文件缺失时降级展示完整备份内容
 missing_live_out="$(bk_inspect_file "${BK_ROOT}/20261210-120000/jail.local" "diff" 2>&1)"
-contains_str "${missing_live_out}" "当前系统对应文件不存在" "系统文件缺失时明确提示"
-contains_str "${missing_live_out}" "port = 22222" "系统文件缺失时展示备份完整内容"
-contains_str "${missing_live_out}" "fail2ban-client -t" "jail.local 展示后续校验命令"
+assert_contains_all "${missing_live_out}" "当前系统对应文件缺失" "当前系统对应文件不存在" "port = 22222" "fail2ban-client -t"
 
 # authorized_keys 提示说明
 ak_out="$(bk_inspect_file "${BK_ROOT}/20261210-120000/authorized_keys" "diff" 2>&1)"
-contains_str "${ak_out}" "chmod 600" "authorized_keys 展示 600 权限人工恢复提示"
-contains_str "${ak_out}" "AAAATestKey" "authorized_keys 展示备份公钥内容"
+assert_contains_all "${ak_out}" "authorized_keys" "chmod 600" "AAAATestKey"
 
 # 交互浏览：选第 1 个快照 -> 第 1 个文件(01-hardening.conf) -> 模式 1(diff) -> 模式 2(full) -> 0 -> 0 -> 0
-rc=0
-browser_out="$(printf '1\n1\n1\n2\n0\n0\n0\n' | act run_backup_browser 2>&1)" || rc=$?
-assert_eq "${rc}" "0" "run_backup_browser 交互浏览返回 0"
-contains_str "${browser_out}" "20261210-120000" "交互列表显示最新快照"
-contains_str "${browser_out}" "+Port 22222" "交互模式 1 输出 unified diff"
-contains_str "${browser_out}" "[备份文件完整内容]" "交互模式 2 输出备份完整内容"
+run_cap act run_backup_browser <<< $'1\n1\n1\n2\n0\n0\n0\n'
+assert_eq "${CAP_RC}" "0" "run_backup_browser 交互浏览返回 0"
+assert_contains_all "${CAP_OUT}" "run_backup_browser" "20261210-120000" "+Port 22222" "[备份文件完整内容]"
 assert_eq "$(cat "${BK_ROOT}/20261210-120000/01-hardening.conf")" $'Port 22\nPasswordAuthentication yes' "备份浏览中心严格只读，不改动备份文件"
 assert_eq "$(cat "${HARD}")" $'Port 22222\nPasswordAuthentication no' "备份浏览中心严格只读，不改动系统文件"
 
@@ -171,16 +135,11 @@ fi
 exit 0
 '
 
-rc=0
-proc_out="$(act run_proc_oom 2>&1)" || rc=$?
-assert_eq "${rc}" "0" "正常环境下 run_proc_oom 返回 0"
-contains_str "${proc_out}" "memproc_01" "输出包含内存 Top 1 进程"
-contains_str "${proc_out}" "memproc_10" "输出包含内存 Top 10 进程"
-not_contains_str "${proc_out}" "memproc_11" "内存 Top 应截断在 10 条以内"
-contains_str "${proc_out}" "cpuproc_01" "输出包含 CPU Top 1 进程"
-contains_str "${proc_out}" "cpuproc_10" "输出包含 CPU Top 10 进程"
-not_contains_str "${proc_out}" "cpuproc_11" "CPU Top 应截断在 10 条以内"
-contains_str "${proc_out}" "Out of memory: Killed process 1234" "输出包含 journalctl -k 的 OOM 记录"
+run_cap act run_proc_oom
+assert_eq "${CAP_RC}" "0" "正常环境下 run_proc_oom 返回 0"
+assert_contains_all "${CAP_OUT}" "run_proc_oom" "memproc_01" "memproc_10" "cpuproc_01" "cpuproc_10" "Out of memory: Killed process 1234"
+assert_not_contains "${CAP_OUT}" "memproc_11" "内存 Top 应截断在 10 条以内"
+assert_not_contains "${CAP_OUT}" "cpuproc_11" "CPU Top 应截断在 10 条以内"
 
 # 3b. journalctl 不可用时降级到 dmesg
 systemd_present() { return 1; }
@@ -190,44 +149,27 @@ cat <<EOF
 [ 1234.567890] Memory cgroup out of memory: Killed process 4567 (node)
 EOF
 '
-oom_dmesg="$(diag_oom_events)"
-contains_str "${oom_dmesg}" "Killed process 4567 (node)" "非 systemd 时 OOM 排查自动回退 dmesg"
+assert_contains "$(diag_oom_events)" "Killed process 4567 (node)" "非 systemd 时 OOM 排查自动回退 dmesg"
 
 # 3c. dmesg 有日志但无 OOM 记录
 make_mock_bin dmesg 'echo "[    0.000000] Booting Linux"'
-oom_none="$(diag_oom_events)"
-contains_str "${oom_none}" "近期无 OOM Killer 记录" "无 OOM 记录时输出明确提示"
+assert_contains "$(diag_oom_events)" "近期无 OOM Killer 记录" "无 OOM 记录时输出明确提示"
 
 # 3d. diff / ps / journalctl / dmesg 全缺失时优雅降级返回 0
 NARROW_BIN="${TEST_TMP}/narrow_bin"
-mkdir -p "${NARROW_BIN}"
-for tool in bash awk sed grep tr sort find basename cat mkdir; do
-  tool_path="$(command -v "${tool}" 2>/dev/null || true)"
-  if [[ -n "${tool_path}" ]]; then
-    printf '#!/bin/sh\nexec "%s" "$@"\n' "${tool_path}" > "${NARROW_BIN}/${tool}"
-    chmod +x "${NARROW_BIN}/${tool}"
-  fi
-done
+make_narrow_bin "${NARROW_BIN}" bash awk sed grep tr sort find basename cat mkdir
 
 SAVED_PATH="${PATH}"
 export PATH="${NARROW_BIN}"
 
-rc=0
-deg_proc="$(act run_proc_oom 2>&1)" || rc=$?
-assert_eq "${rc}" "0" "全降级环境下 run_proc_oom 仍返回 0"
-contains_str "${deg_proc}" "缺少 ps" "缺 ps 时降级提示"
-contains_str "${deg_proc}" "缺少 journalctl 与 dmesg" "缺 journalctl 与 dmesg 时降级提示"
+run_cap act run_proc_oom
+assert_eq "${CAP_RC}" "0" "全降级环境下 run_proc_oom 仍返回 0"
+assert_contains_all "${CAP_OUT}" "降级 run_proc_oom" "缺少 ps" "缺少 journalctl 与 dmesg"
 
 deg_diff="$(bk_inspect_file "${BK_ROOT}/20261210-120000/01-hardening.conf" "diff" 2>&1)"
 export PATH="${SAVED_PATH}"
-contains_str "${deg_diff}" "未安装 diff 命令" "缺 diff 时降级提示并展示备份全文"
-contains_str "${deg_diff}" "PasswordAuthentication yes" "缺 diff 时降级输出备份内容"
+assert_contains_all "${deg_diff}" "降级 diff" "未安装 diff 命令" "PasswordAuthentication yes"
 
-if [[ ! -s "${NET_LOG}" ]]; then
-  TEST_PASS=$((TEST_PASS + 1))
-else
-  TEST_FAIL=$((TEST_FAIL + 1))
-  printf 'FAIL: 阶段 A 不应触发任何网络命令，实际调用：\n%s\n' "$(cat "${NET_LOG}")" >&2
-fi
+assert_no_net_calls "阶段 A 不应触发任何网络命令"
 
 finish_test_file "test_ops_closures_a"
