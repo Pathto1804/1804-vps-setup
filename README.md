@@ -31,7 +31,7 @@ bash <(curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/Pathto18
 ## 一、基础运维脚本（`00-tui.sh`）
 
 - **适用平台**：Debian 12/13 一等支持；Debian 11 与 Ubuntu 20.04+ 兼容（未逐版本验证）。
-- **建议流程**：首次使用选 `0` 按顺序完成更新、时区、管理员、公钥、UFW、SSH、fail2ban、Swap、终检；SSH 变更期间保留当前 root 会话，验证新用户和新端口可登录后再关旧会话。
+- **建议流程**：首次使用选 `0` 按顺序完成更新、时区（默认保持，可选常用预设或自定义 IANA 时区）、管理员（新建用户默认生成 22 位随机强密码）、公钥、UFW、SSH、fail2ban、Swap、终检；SSH 变更期间保留当前 root 会话，验证新用户和新端口可登录后再关旧会话。
 
 ### 主菜单
 

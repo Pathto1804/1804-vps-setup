@@ -20,8 +20,8 @@
 |---|---|---|
 | 1 | 一开始询问是否换源；显示环境与当前 SSH 端口 | 必须确认初始 Snapshot、安全组端口、密钥；换源选择在 Snapshot 确认后展示免责声明与命令并询问是否直接执行（默认否，也可手动完成），拒绝 Snapshot 即中止且不改系统 |
 | 2 | `apt-get update`；`apt-get -s full-upgrade` 有事务才 `full-upgrade -y`；补齐 `BASE`（安装前确认）；选装可选工具；`ua_enable`；`maybe_reboot` | 需要重启时询问，选重启即结束；拒绝安装必要包则中止后续步骤 |
-| 3 | 检查当前时区、NTP 与主机名 `hosts` 映射 | 时区须是 `timedatectl list-timezones` 返回的有效值；菜单 `3` 修改时只提供固定常用选项并将 `Asia/Shanghai` 标为推荐；NTP 未 active 时暂停复检，仍未 active 即中止；不自动改 NTP 或主机名；当前 RFC 1123 主机名未在 `/etc/hosts` 映射回环地址时提示确认（默认 `y`）后同步写入 `127.0.1.1` |
-| 4 | 固定选择器列出可登录用户（`0` 创建新用户，已有用户按字典序从 `1` 开始）→ `adduser` + 复查存在性 + 加入 sudo 组 → 密码 / sudo 免密 → 公钥 | 必须在新终端强制公钥登录并通过 `sudo -v`；有效 `AllowUsers` 仅允许 root 或未包含当前管理员用户时停止，不写 SSH 加固配置 |
+| 3 | 检查当前时区、NTP 与主机名 `hosts` 映射；默认保持当前时区，选否则在同一流程中重选（常用预设或自定义 IANA 时区） | 时区须是 `timedatectl list-timezones` 返回的有效值；菜单 `3` 修改时提供固定常用选项 + 第 `7` 项自定义并将 `Asia/Shanghai` 标为推荐；修改后重新读取并校验时区；NTP 未 active 时暂停复检，仍未 active 即中止；不自动改 NTP 或主机名；当前 RFC 1123 主机名未在 `/etc/hosts` 映射回环地址时提示确认（默认 `y`）后同步写入 `127.0.1.1` |
+| 4 | 固定选择器列出可登录用户（`0` 创建新用户，已有用户按字典序从 `1` 开始）→ `adduser --disabled-password` + 复查存在性 + 加入 sudo 组 → 新建用户默认询问并生成 22 位随机强密码 → 既有密码用户复查 / sudo 免密 → 公钥 | 必须在新终端强制公钥登录并通过 `sudo -v`；有效 `AllowUsers` 仅允许 root 或未包含当前管理员用户时停止，不写 SSH 加固配置 |
 | 5 | 读 sshd 实际端口；22/2222 时给随机建议并要求确认/输入目标端口，已是自定义端口则沿用 → `fw_prepare_for_ssh` → `ssh_harden --key-verified` | 单用户沿用第 4 步密钥验证（跳过重复闸门一），多用户白名单仍过闸门一；闸门二拒绝时旧端口规则保留且中止后续步骤 |
 | 6 | jail 未就绪或端口不一致才 `f2b_apply` | 读不到 sshd 端口或 jail 未就绪即中止 |
 | 7 | swap 未启用时按内存定档（≤2048MB → 2048，否则 4096）自动创建 `/swapfile` 并设 `vm.swappiness=10`（`run_swap_auto`） | 一次确认；btrfs/ZFS、OpenVZ/LXC、`/swapfile` 已存在但 fstab 无条目、空间不足等情况说明原因后跳过并继续 |
@@ -59,7 +59,7 @@
 
 | 项 | 行为 | 写什么 |
 |---|---|---|
-| `1` 修改时区 | 只提供 `Asia/Shanghai（推荐）`、`UTC`、`Asia/Tokyo`、`Asia/Singapore`、`Europe/London`、`America/New_York` 六个选项；先 `backup_file /etc/localtime`，再 `timedatectl set-timezone` 并复查，失败时不自动回滚 | `/etc/localtime` |
+| `1` 修改时区 | 提供 `Asia/Shanghai（推荐）`、`UTC`、`Asia/Tokyo`、`Asia/Singapore`、`Europe/London`、`America/New_York` 六个预设及第 `7` 项自定义 IANA 时区名称（`v_timezone_opt` 校验，非法原地重问，空回车取消）；先 `backup_file ${LOCALTIME_FILE:-/etc/localtime}`，再 `timedatectl set-timezone` 并复查，失败时不自动回滚 | `/etc/localtime` |
 | `2` 修改主机名 | 校验 RFC 1123 主机名（1–64 字符，点分标签 1–63 字符，禁止首尾连字符/下划线/空格）；输入相同主机名但 `/etc/hosts` 缺少映射时可确认补齐 `127.0.1.1`；确认修改时调用 `hostnamectl set-hostname`（非 systemd 降级原子写 `/etc/hostname` + `hostname`），先 `backup_file` 再原子更新 `/etc/hosts` 的 `127.0.1.1` 行（保留其余条目与注释）并复查 | 主机名、`/etc/hosts` |
 | `3` 启用 / 修复 NTP | 已为 `active` 则跳过；非 systemd 或缺 `timedatectl` 降级返回 0；优先探测已安装的 `chrony`/`chronyd`/`ntpsec`/`ntp`/`systemd-timesyncd` 并确认启用（无现成服务时需用户显式确认才安装 `systemd-timesyncd`），开启后复检 `ntp_active`；仍未激活时输出 `timedatectl status` 与容器/UDP 123 排查建议并返回 1 | 时间同步服务状态 |
 
@@ -73,7 +73,7 @@
 
 | 项 | 行为 | 写什么 |
 |---|---|---|
-| `1` 切换 / 新建用户 | 复用 `select_admin_user --allow-new`；已有用户直接切换；新建时 `adduser` + 复查 `user_exists`，随后询问是否加入 `sudo` 组（默认 `y`），失败则 `die_action` 并恢复原目标 | 系统账户 / `sudo` 组 |
+| `1` 切换 / 新建用户 | 复用 `select_admin_user --allow-new`；已有用户直接切换；新建时 `adduser --disabled-password` + 复查 `user_exists`，随后询问是否加入 `sudo` 组（默认 `y`），再询问是否生成并设置 22 位随机强密码（默认 `y`，`chpasswd` 后复查 `passwd -S = P`，拒绝则不设密并提示可去项 2），失败则 `die_action` 并恢复原目标 | 系统账户、`sudo` 组、系统密码 |
 | `2` 设置或修改密码（含 root / 锁定） | 提示 `/etc/shadow` 仅存单向哈希、无法反查明文；可选目标为当前管理用户或 `root`；支持手动 `passwd`、22 位随机密码（仅显示一次，`unset` 不留存）、`passwd -l` 锁定与 `passwd -u` 解锁，写后均复查 `passwd -S`（标准初始化第 4 步仍沿用直接对 `ADMIN_USER` 设密的 `user_do_password`） | 系统密码（`/etc/shadow`） |
 | `3` sudo 权限与免密管理 | 子菜单支持两项：① 加入 / 移出 `sudo` 组（**硬拦截**：禁止将 `AllowUsers` 中唯一的非 root 管理员移出 `sudo` 组）；② `NOPASSWD` 免密开关（用 `sudo -l -U` 判断有效权限，`unknown` 拒绝；开启写 `/etc/sudoers.d/<用户>` 并 `visudo -c`，失败即删；关闭只删本项目管理的文件并重查） | `sudo` 组 / `/etc/sudoers.d/<用户>` |
 | `4` 追加公钥 | 逐行粘贴，空行结束；逐行过 `v_pubkey`，非法行跳过；读现有文件后追加 | `authorized_keys` |

@@ -232,13 +232,13 @@ user_is_nonroot() {   # user_is_nonroot <用户>：管理员账号不得是 UID 
   uid="$(id -u "$1" 2>/dev/null)" || return 1
   [[ "${uid}" =~ ^[0-9]+$ ]] && (( uid > 0 ))
 }
-add_nonroot_user() {   # 兼容 Debian 13 (trixie) 移除 --gecos 改用 --comment
+add_nonroot_user() {   # 兼容 Debian 13 (trixie) 移除 --gecos 改用 --comment；禁用交互式 passwd，由调用方统一设密
   local help_out
   help_out="$(adduser --help 2>&1)" || true
   if grep -q -- '--comment' <<<"${help_out}"; then
-    adduser --comment "" "$1"
+    adduser --disabled-password --comment "" "$1"
   else
-    adduser --gecos "" "$1"
+    adduser --disabled-password --gecos "" "$1"
   fi
 }
 
@@ -633,6 +633,12 @@ timezone_valid() {   # timezone_valid <时区>：只接受 timedatectl 声明的
   zones="$(timedatectl list-timezones 2>/dev/null)" || return 1
   grep -Fxq -- "$1" <<<"${zones}"
 }
+v_timezone() {
+  [[ -n "$1" ]] || { printf '时区不能为空\n' >&2; return 1; }
+  timezone_valid "$1" || { printf '系统不支持该时区（不在 timedatectl list-timezones 中）：%s\n' "$1" >&2; return 1; }
+  return 0
+}
+v_timezone_opt() { [[ -z "$1" ]] && return 0; v_timezone "$1"; }
 
 apt_pending_count() {
   local out n

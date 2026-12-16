@@ -70,6 +70,16 @@ user_do_password() {   # 标准初始化第 4 步直接调用：为 ADMIN_USER �
   else _user_pw_manual "${ADMIN_USER}"; fi
 }
 
+user_do_initial_password() {   # 新建用户后：默认生成并设置 22 位随机强密码
+  local u="$1"
+  if ask_yesno "为新用户 ${u} 生成并设置 22 位随机强密码？" y; then
+    _user_pw_random "${u}" || return 1
+  else
+    warn "未设置密码：可在菜单 4 项 2 手动输入或重新生成"
+  fi
+  return 0
+}
+
 user_do_password_menu() {   # 菜单 4 项 2：支持当前管理用户 / root，及设密 / 锁 / 解锁
   local target=""
   ui_box_top "密码与锁定管理"
@@ -287,6 +297,7 @@ user_do_switch() {
     else
       log "已创建普通用户 ${u}（未加入 sudo 组）"
     fi
+    user_do_initial_password "${u}" || { ADMIN_USER="${previous}"; die_action "用户 ${u} 已创建，但随机密码设置失败；可稍后在菜单 4 项 2 重试"; return 1; }
   fi
   ADMIN_USER="${u}"
 }

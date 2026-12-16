@@ -78,9 +78,9 @@ graph TD
 | 菜单 5 加固 | UFW `active` 时强制目标端口与迁移期旧端口已放行；UFW 未安装/`inactive` 时警告并要求显式确认外部防火墙 | 拒绝改 sshd |
 | 菜单 5 / 标准初始化第 5 步 | 启用 ufw 前必须能在规则里看到目标端口 | 拒绝 enable |
 | 菜单 6 应用 / 修改参数 / 白名单 | `sshd -T` 可读且 jail 端口与之一致 | **拒绝写 jail.local**（fail closed） |
-| 菜单 3 设置时区 | 输入值必须在 `timedatectl list-timezones` 中；`/etc/localtime` 备份可确认 | 拒绝修改 |
-| 标准初始化第 3 步 | 当前时区是系统列出的有效值且 NTP active | 中止剩余步骤 |
-| 标准初始化第 4 步 | 管理员 UID 非 0；`authorized_keys` 非空且用户确认公钥登录与 `sudo -v` 可用 | 中止剩余步骤；有效 `AllowUsers` 仅允许 root 或未包含当前管理员时不改 SSH |
+| 菜单 3 设置时区 | 预设或自定义输入值必须在 `timedatectl list-timezones` 中；`/etc/localtime` 备份可确认 | 拒绝修改，非法自定义输入原地重问 |
+| 标准初始化第 3 步 | 当前时区是系统列出的有效值；选修改后须重新校验新时区有效；NTP active | 中止剩余步骤 |
+| 标准初始化第 4 步 | 管理员 UID 非 0；新建用户默认生成强随机密码（拒绝则留待项 2）；`authorized_keys` 非空且用户确认公钥登录与 `sudo -v` 可用 | 中止剩余步骤；有效 `AllowUsers` 仅允许 root 或未包含当前管理员时不改 SSH |
 | 标准初始化第 5 步 | 两道闸门 | 中止，不继续 fail2ban |
 | 标准初始化第 6 步 | jail 就绪且端口一致 | 中止剩余步骤 |
 

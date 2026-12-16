@@ -603,13 +603,13 @@ user_is_nonroot() {   # user_is_nonroot <用户>：管理员账号不得是 UID 
   uid="$(id -u "$1" 2>/dev/null)" || return 1
   [[ "${uid}" =~ ^[0-9]+$ ]] && (( uid > 0 ))
 }
-add_nonroot_user() {   # 兼容 Debian 13 (trixie) 移除 --gecos 改用 --comment
+add_nonroot_user() {   # 兼容 Debian 13 (trixie) 移除 --gecos 改用 --comment；禁用交互式 passwd，由调用方统一设密
   local help_out
   help_out="$(adduser --help 2>&1)" || true
   if grep -q -- '--comment' <<<"${help_out}"; then
-    adduser --comment "" "$1"
+    adduser --disabled-password --comment "" "$1"
   else
-    adduser --gecos "" "$1"
+    adduser --disabled-password --gecos "" "$1"
   fi
 }
 
@@ -1004,6 +1004,12 @@ timezone_valid() {   # timezone_valid <时区>：只接受 timedatectl 声明的
   zones="$(timedatectl list-timezones 2>/dev/null)" || return 1
   grep -Fxq -- "$1" <<<"${zones}"
 }
+v_timezone() {
+  [[ -n "$1" ]] || { printf '时区不能为空\n' >&2; return 1; }
+  timezone_valid "$1" || { printf '系统不支持该时区（不在 timedatectl list-timezones 中）：%s\n' "$1" >&2; return 1; }
+  return 0
+}
+v_timezone_opt() { [[ -z "$1" ]] && return 0; v_timezone "$1"; }
 
 apt_pending_count() {
   local out n
@@ -1963,6 +1969,16 @@ user_do_password() {   # 标准初始化第 4 步直接调用：为 ADMIN_USER �
   else _user_pw_manual "${ADMIN_USER}"; fi
 }
 
+user_do_initial_password() {   # 新建用户后：默认生成并设置 22 位随机强密码
+  local u="$1"
+  if ask_yesno "为新用户 ${u} 生成并设置 22 位随机强密码？" y; then
+    _user_pw_random "${u}" || return 1
+  else
+    warn "未设置密码：可在菜单 4 项 2 手动输入或重新生成"
+  fi
+  return 0
+}
+
 user_do_password_menu() {   # 菜单 4 项 2：支持当前管理用户 / root，及设密 / 锁 / 解锁
   local target=""
   ui_box_top "密码与锁定管理"
@@ -2180,6 +2196,7 @@ user_do_switch() {
     else
       log "已创建普通用户 ${u}（未加入 sudo 组）"
     fi
+    user_do_initial_password "${u}" || { ADMIN_USER="${previous}"; die_action "用户 ${u} 已创建，但随机密码设置失败；可稍后在菜单 4 项 2 重试"; return 1; }
   fi
   ADMIN_USER="${u}"
 }
@@ -4069,7 +4086,7 @@ mirror_info_menu() {
 }
 
 timezone_do_set() {
-  local current tz backup_dir i label
+  local current tz backup_dir i label bak_path
   local -a zones=("Asia/Shanghai" "UTC" "Asia/Tokyo" "Asia/Singapore" "Europe/London" "America/New_York")
   current="$(cur_tz)"
   printf '当前时区：%s\n常用时区：\n' "${current}"
@@ -4077,15 +4094,23 @@ timezone_do_set() {
     label="${zones[i]}"; (( i == 0 )) && label+="（推荐）"
     printf '  %d) %s\n' "$((i + 1))" "${label}"
   done
-  ask_menu "选择时区" "${#zones[@]}" "取消"
+  printf '  7) 自定义时区（输入 IANA 名称，如 America/Los_Angeles）\n'
+  ask_menu "选择时区" 7 "取消"
   [[ "${UI_REPLY}" == "0" ]] && { log "已取消时区修改"; return 0; }
-  tz="${zones[$((UI_REPLY - 1))]}"
+  if [[ "${UI_REPLY}" == "7" ]]; then
+    tz="$(ask_input_opt "输入 IANA 时区名称（如 America/Los_Angeles）" v_timezone_opt "取消")" \
+      || { die_action "输入中断"; return 1; }
+    [[ -n "${tz}" ]] || { log "已取消时区修改"; return 0; }
+  else
+    tz="${zones[$((UI_REPLY - 1))]}"
+  fi
   timezone_valid "${tz}" || { die_action "系统不支持所选时区：${tz}"; return 1; }
   [[ "${tz}" != "${current}" ]] || { log "时区已是 ${tz}，未修改"; return 0; }
   ask_yesno "确认将时区从 ${current} 改为 ${tz}？" n || { log "已取消时区修改"; return 0; }
-  backup_dir="$(backup_file /etc/localtime)" || { die_action "备份 /etc/localtime 失败，未修改时区"; return 1; }
+  bak_path="${LOCALTIME_FILE:-/etc/localtime}"
+  backup_dir="$(backup_file "${bak_path}")" || { die_action "备份 ${bak_path} 失败，未修改时区"; return 1; }
   [[ -n "${backup_dir}" && ( -e "${backup_dir}/localtime" || -L "${backup_dir}/localtime" ) ]] \
-    || { die_action "未能确认 /etc/localtime 备份，未修改时区"; return 1; }
+    || { die_action "未能确认 ${bak_path} 备份，未修改时区"; return 1; }
   timedatectl set-timezone "${tz}" || { die_action "timedatectl 设置时区失败；原时区为 ${current}，备份位于 ${backup_dir}"; return 1; }
   current="$(cur_tz)"
   [[ "${current}" == "${tz}" ]] || { die_action "时区设置后复查为 ${current}，预期 ${tz}；备份位于 ${backup_dir}"; return 1; }
@@ -4194,7 +4219,7 @@ timezone_menu() {
     ui_box_kv "当前时区" "${st_tz}"
     ui_box_kv "NTP"      "${st_ntp}"
     ui_box_sec "操作"
-    ui_box_item 1 "修改时区（从常用时区中选择）"
+    ui_box_item 1 "修改时区（常用预设或自定义 IANA 名称）"
     ui_box_item 2 "修改主机名（同步更新 hosts 映射）"
     ui_box_item 3 "启用 / 修复 NTP 时间同步"
     ui_box_quit
@@ -4220,7 +4245,7 @@ flow_abort() {   # 中止剩余步骤（不跳过闸门、不做后续写入）
 }
 
 do_standard_init() {
-  local cur target tz change_sources=0 size_mb cur_host sudo_st cur_eff cur_au
+  local cur target tz change_sources=0 size_mb cur_host sudo_st cur_eff cur_au created_user=0
   scr_clear
   ui_box_top "标准初始化" "按步骤引导：系统更新 → 时区/NTP → 用户/密钥 → UFW/SSH → fail2ban → Swap → BBR → 终检"
   ui_box_line "${C_D}每一步只修改未达标项；任何安全检查失败都会中止剩余步骤。${C_0}"
@@ -4266,6 +4291,12 @@ do_standard_init() {
   tz="$(cur_tz)"
   printf '  当前时区： %s\n' "${tz}"
   timezone_valid "${tz}" || { flow_abort "当前时区无效或无法读取；请回主菜单 3 设置有效时区后重跑"; return 1; }
+  if ! ask_yesno "保持当前时区 ${tz}？" y; then
+    timezone_do_set || { flow_abort "时区修改未成功，未继续"; return 1; }
+    tz="$(cur_tz)"
+    printf '  当前时区： %s\n' "${tz}"
+    timezone_valid "${tz}" || { flow_abort "当前时区无效或无法读取；请回主菜单 3 设置有效时区后重跑"; return 1; }
+  fi
   if ntp_active; then
     printf '  NTP： %s\n' "$(ui_yes 'active ✓')"; log "有效时区与 NTP 已满足"
   else
@@ -4300,8 +4331,12 @@ do_standard_init() {
     log "创建用户 ${ADMIN_USER}"
     add_nonroot_user "${ADMIN_USER}" || { flow_abort "创建用户 ${ADMIN_USER} 失败（见上方 adduser 输出），未继续"; return 1; }
     user_exists "${ADMIN_USER}"      || { flow_abort "adduser 返回成功但 ${ADMIN_USER} 仍不存在，未继续"; return 1; }
+    created_user=1
   fi
   usermod -aG sudo "${ADMIN_USER}" || { flow_abort "把 ${ADMIN_USER} 加入 sudo 组失败，未继续"; return 1; }
+  if (( created_user )); then
+    user_do_initial_password "${ADMIN_USER}" || { flow_abort "用户 ${ADMIN_USER} 已创建，但随机密码设置失败；可回主菜单 4 项 2 重试后重跑"; return 1; }
+  fi
   if [[ "$(pw_state "${ADMIN_USER}")" == "P" ]]; then
     log "登录密码已设置（已满足）"
   else

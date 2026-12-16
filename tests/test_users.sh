@@ -172,16 +172,20 @@ assert_not_contains "${CAP_OUT}" "nobody" "user_do_overview 不应列出 nobody"
 # ============ 3. 菜单 4 项 1：新建用户（可选是否加入 sudo 组） ============
 : > "${CALLS_LOG}"
 ADMIN_USER=""
-# 选 0(创建新用户) -> 用户名 charlie -> 确认创建 y -> 加入 sudo 组 y
-assert_rc 0 act user_do_switch <<< $'0\ncharlie\ny\ny\n'
+# 选 0(创建新用户) -> 用户名 charlie -> 确认创建 y -> 加入 sudo 组 y -> 生成随机密码 y
+assert_rc 0 act user_do_switch <<< $'0\ncharlie\ny\ny\ny\n'
 assert_eq "${ADMIN_USER}" "charlie" "新建 charlie 后 ADMIN_USER 切换为 charlie"
 assert_rc 0 grep -qxF "usermod -aG sudo charlie" "${CALLS_LOG}"
+assert_contains "$(cat "${CALLS_LOG}")" "adduser --disabled-password" "新建用户禁用 adduser 交互式 passwd"
+assert_rc 0 grep -qF "chpasswd charlie:len=22" "${CALLS_LOG}"
+assert_eq "$(pw_state charlie)" "P" "新建 charlie 默认设置随机密码"
 
 : > "${CALLS_LOG}"
-# 选 0 -> dave -> 确认创建 y -> 不加入 sudo 组 n
-assert_rc 0 act user_do_switch <<< $'0\ndave\ny\nn\n'
+# 选 0 -> dave -> 确认创建 y -> 不加入 sudo 组 n -> 不生成随机密码 n
+assert_rc 0 act user_do_switch <<< $'0\ndave\ny\nn\nn\n'
 assert_eq "${ADMIN_USER}" "dave" "新建 dave 后 ADMIN_USER 切换为 dave"
 assert_rc 1 grep -qF "usermod -aG sudo dave" "${CALLS_LOG}"
+assert_rc 1 grep -qF "chpasswd dave" "${CALLS_LOG}"
 
 # 清理测试新建的 charlie/dave 保持后续场景可控
 awk -F: '$1!="charlie" && $1!="dave"{print}' "${STATE_DIR}/passwd" > "${STATE_DIR}/passwd.tmp"

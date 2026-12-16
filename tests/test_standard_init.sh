@@ -198,6 +198,7 @@ exit 0
 make_mock_bin timedatectl '
 if [[ "${1:-}" == "show" ]]; then echo "Asia/Shanghai"; exit 0; fi
 if [[ "${1:-}" == "list-timezones" ]]; then echo "Asia/Shanghai"; exit 0; fi
+if [[ "${1:-}" == "set-timezone" ]]; then exit 0; fi
 echo "NTP service: active"
 exit 0
 '
@@ -216,7 +217,7 @@ printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgr
 
 # shellcheck disable=SC2034
 ADMIN_USER=""
-run_cap act do_standard_init <<< $'n\ny\nnone\n1\ny\n'
+run_cap act do_standard_init <<< $'n\ny\nnone\ny\n1\ny\n'
 assert_eq "${CAP_RC}" "1" "第 4 步现有 AllowUsers 未包含管理员时中止"
 assert_contains "${CAP_OUT}" "未包含 alice" "应提示 AllowUsers 未包含 alice"
 : > "${SSHD_EXTRA_AU_FILE}"
@@ -239,7 +240,7 @@ SAVED_PATH_INIT="${PATH}"
 NARROW_INIT_BIN="${TEST_TMP}/narrow_init_bin"
 make_narrow_bin "${NARROW_INIT_BIN}" bash awk sed grep tr cat mkdir mv rm chmod cp cmp find sort tail head wc basename dirname mktemp date nproc free df seq sleep cut id getent
 export PATH="${MOCK_BIN}:${NARROW_INIT_BIN}"
-run_cap act do_standard_init <<< $'n\ny\nnone\n1\ny\n23456\nn\n\ny\nn\nn\n'
+run_cap act do_standard_init <<< $'n\ny\nnone\ny\n1\ny\n23456\nn\n\ny\nn\nn\n'
 export PATH="${SAVED_PATH_INIT}"
 assert_eq "${CAP_RC}" "0" "do_standard_init 全流程打桩走通返回 0"
 assert_contains "${CAP_OUT}" "跳过重复闸门" "单用户标准初始化第 5 步应跳过重复密钥闸门"
