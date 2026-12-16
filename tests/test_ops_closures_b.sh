@@ -12,7 +12,10 @@ BK_ROOT="${TEST_TMP}/vps-init-backups"
 HOSTS_FILE="${TEST_TMP}/etc/hosts"
 HOSTNAME_FILE="${TEST_TMP}/etc/hostname"
 JOURNALD_LIMIT_CONF="${TEST_TMP}/etc/systemd/journald.conf.d/99-limit.conf"
+LOCALTIME_FILE="${TEST_TMP}/etc/localtime"
 mkdir -p "$(dirname "${HOSTS_FILE}")"
+printf 'TZif-test\n' > "${LOCALTIME_FILE}"
+export LOCALTIME_FILE
 
 # ============ 1. 主机名校验与修改 + hosts 原子同步 ============
 assert_rc 0 v_hostname "vps-01"
@@ -126,8 +129,14 @@ TD_LOG="${TEST_TMP}/timedatectl.log"
 APT_LOG="${TEST_TMP}/apt_calls.log"
 export SYSCTL_LOG TD_LOG APT_LOG
 
+TZ_STATE="${TEST_TMP}/tz_state"
+printf 'Asia/Shanghai\n' > "${TZ_STATE}"
+export TZ_STATE
 make_mock_bin timedatectl '
 echo "$*" >> "${TD_LOG}"
+if [[ "${1:-}" == "show" && "${2:-}" == "-p" && "${3:-}" == "Timezone" ]]; then cat "${TZ_STATE}"; exit 0; fi
+if [[ "${1:-}" == "list-timezones" ]]; then printf "Asia/Shanghai\nUTC\nAmerica/Los_Angeles\n"; exit 0; fi
+if [[ "${1:-}" == "set-timezone" && -n "${2:-}" ]]; then printf "%s\n" "$2" > "${TZ_STATE}"; exit 0; fi
 if [[ "${1:-}" == "set-ntp" && "${2:-}" == "true" ]]; then
   [[ "${NTP_FAIL_CONTAINER:-0}" != "1" ]] && printf "yes\n" > "${NTP_STATE}"; exit 0
 fi
@@ -184,6 +193,8 @@ init_body="$(sed -n '/^do_standard_init()/,/^}/p' "${REPO_ROOT}/00-tui.sh")"
 assert_contains_all "${init_body}" "do_standard_init" "本程序不修改 NTP" "hosts_has_hostname" "hostname_sync_hosts"
 assert_not_contains "${init_body}" "ntp_do_repair" "标准初始化第 3 步绝不自动调用 ntp_do_repair"
 assert_not_contains "${init_body}" "hostname_do_set" "标准初始化第 3 步绝不自动调用 hostname_do_set"
+assert_contains "${init_body}" "保持当前时区" "标准初始化第 3 步提供保持/修改当前时区询问"
+assert_contains "${init_body}" "timezone_do_set" "标准初始化第 3 步可复用 timezone_do_set 修改时区"
 
 # 2f. 菜单 3 主机名状态在 hosts 未映射时标黄提示，映射后恢复正常
 printf 'vm-1234.cs1local\n' > "${CUR_HOST_STATE}"
@@ -195,6 +206,46 @@ assert_contains "${tz_unmapped_out}" "hosts 未映射" "hosts 缺少当前主机
 assert_rc 0 hostname_sync_hosts "vm-1234.cs1local"
 tz_mapped_out="$(act timezone_menu <<< $'0\n' 2>&1)"
 assert_not_contains "${tz_mapped_out}" "hosts 未映射" "hosts 已映射后菜单 3 恢复正常状态"
+
+# 2g. 时区校验与自定义时区（菜单 3 项 1）
+assert_rc 0 v_timezone "America/Los_Angeles"
+assert_rc 1 v_timezone "Bad/Zone"
+assert_rc 1 v_timezone ""
+assert_rc 0 v_timezone_opt ""
+assert_rc 1 v_timezone_opt "Bad/Zone"
+
+# 2h. 自定义时区：输入合法 IANA 名称、备份并 set-timezone
+printf 'Asia/Shanghai\n' > "${TZ_STATE}"
+rm -rf -- "${BK_ROOT}"
+: > "${TD_LOG}"
+assert_rc 0 act timezone_do_set <<< $'7\nAmerica/Los_Angeles\ny\n'
+assert_eq "$(cat "${TZ_STATE}")" "America/Los_Angeles" "自定义时区写入成功"
+assert_rc 0 grep -qxF "set-timezone America/Los_Angeles" "${TD_LOG}"
+assert_backup_has "${BK_ROOT}" localtime "" "修改时区前应备份 localtime"
+
+# 2i. 自定义时区非法输入原地重问，直到输入合法值
+printf 'Asia/Shanghai\n' > "${TZ_STATE}"
+: > "${TD_LOG}"
+assert_rc 0 act timezone_do_set <<< $'7\nBad/Zone\nUTC\ny\n'
+assert_eq "$(cat "${TZ_STATE}")" "UTC" "非法时区被拒后重问并接受合法值"
+assert_rc 0 grep -qxF "set-timezone UTC" "${TD_LOG}"
+
+# 2j. 自定义时区空回车取消，不写时区
+printf 'Asia/Shanghai\n' > "${TZ_STATE}"
+: > "${TD_LOG}"
+run_cap act timezone_do_set <<< $'7\n\n'
+assert_eq "${CAP_RC}" "0" "自定义时区空回车取消返回 0"
+assert_contains "${CAP_OUT}" "已取消时区修改" "取消提示"
+assert_eq "$(cat "${TZ_STATE}")" "Asia/Shanghai" "取消后时区不变"
+assert_rc 1 grep -qF "set-timezone" "${TD_LOG}"
+
+# 2k. 选择与当前相同的预设时区：提示已满足且不写
+printf 'UTC\n' > "${TZ_STATE}"
+: > "${TD_LOG}"
+run_cap act timezone_do_set <<< $'2\n'
+assert_eq "${CAP_RC}" "0" "相同时区返回 0"
+assert_contains "${CAP_OUT}" "时区已是 UTC" "相同时区提示已满足"
+assert_rc 1 grep -qF "set-timezone" "${TD_LOG}"
 
 # ============ 3. journald 日志上限持久化（菜单 2 项 6） ============
 assert_rc 0 v_journal_size "100M"

@@ -64,15 +64,16 @@ timedatectl list-timezones && timedatectl set-timezone Asia/Shanghai
 timedatectl set-ntp true                     # 无 chrony 可先装 systemd-timesyncd
 ```
 
-脚本菜单 `3` 提供 6 个常用固定时区选项、RFC 1123 主机名修改及手动 NTP 修复确认；标准初始化第 3 步不自动改 NTP 或主机名，仅在当前主机名缺少 `/etc/hosts` 回环映射时提示补写 `127.0.1.1`。
+脚本菜单 `3` 提供 6 个常用固定时区选项 + 第 `7` 项自定义 IANA 时区名称（如 `America/Los_Angeles`，以 `timedatectl list-timezones` 校验）、RFC 1123 主机名修改及手动 NTP 修复确认；标准初始化第 3 步先询问是否保持当前时区（默认保持），选否时走同一时区选择流程并复查；仍不自动改 NTP 或主机名，仅在当前主机名缺少 `/etc/hosts` 回环映射时提示补写 `127.0.1.1`。
 
 ## 4. 创建管理员用户 + 公钥
 
 脚本进入菜单 `4` 或标准初始化第 4 步时会列出 UID 1000–59999 的可登录用户（`0` 新建，已有用户按字典序从 `1` 编号）：
 
 ```bash
-adduser <用户名> && usermod -aG sudo <用户名>
-su - <用户名> -c 'sudo -v'                   # 验证 sudo 可用；随机密码可用 openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | cut -c1-22
+adduser --disabled-password --comment "" <用户名> && usermod -aG sudo <用户名>
+printf '%s:%s\n' <用户名> '<22位随机密码>' | chpasswd   # 脚本默认询问并生成 openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | cut -c1-22
+su - <用户名> -c 'sudo -v'                   # 验证 sudo 可用
 install -d -m 700 /home/<用户名>/.ssh
 nano /home/<用户名>/.ssh/authorized_keys     # 粘贴公钥并 chmod 600
 chown -R <用户名>:<用户名> /home/<用户名>/.ssh
