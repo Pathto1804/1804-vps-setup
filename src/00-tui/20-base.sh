@@ -144,19 +144,22 @@ base_do_journald_limit() {
   fi
 
   cur_lim="$(journald_limit_val)"; cur_use="$(journald_disk_usage)"
-  printf '配置文件：%s\n' "${JOURNALD_LIMIT_CONF}"
+  ui_box_top "systemd-journald 日志上限"
+  ui_box_sec "当前状态"
+  ui_box_kv "配置文件" "${JOURNALD_LIMIT_CONF}"
   if [[ -n "${cur_lim}" ]]; then
-    printf '当前上限：SystemMaxUse=%s（当前占用：%s）\n' "${cur_lim}" "${cur_use}"
+    ui_box_kv "当前上限" "SystemMaxUse=${cur_lim}（当前占用：${cur_use}）"
   else
-    printf '当前上限：未配置（使用系统默认；当前占用：%s）\n' "${cur_use}"
+    ui_box_kv "当前上限" "未配置（系统默认；当前占用：${cur_use}）"
   fi
-
-  ui_item 1 "设为 100M（小盘 VPS 推荐）"
-  ui_item 2 "设为 200M"
-  ui_item 3 "设为 500M"
-  ui_item 4 "自定义上限（如 50M、1G，最低 16M）"
-  ui_item 5 "移除上限配置（恢复系统默认）"
-  ui_quit "返回系统更新菜单"
+  ui_box_sec "操作"
+  ui_box_item 1 "设为 100M（小盘 VPS 推荐）"
+  ui_box_item 2 "设为 200M"
+  ui_box_item 3 "设为 500M"
+  ui_box_item 4 "自定义上限（如 50M、1G，最低 16M）"
+  ui_box_item 5 "移除上限配置（恢复系统默认）"
+  ui_box_quit "返回系统更新菜单"
+  ui_box_end
   ask_menu "选择日志上限操作" 5 "返回系统更新菜单"
   case "${UI_REPLY}" in
     0) return 0 ;;
@@ -275,7 +278,6 @@ base_menu() {
     # shellcheck disable=SC2086
     all_miss=" $(missing_pkgs ${BASE} ${TOOLS_EXTRA_DEFAULT}) "
     miss=""; extra_state=""
-    (( UI_UTF8 )) && { ok_m="✓"; no_m="✗"; }
     for p in ${BASE}; do [[ "${all_miss}" == *" ${p} "* ]] && miss+="${p} "; done
     miss="${miss% }"
     for p in ${TOOLS_EXTRA_DEFAULT}; do

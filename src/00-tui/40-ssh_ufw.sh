@@ -149,11 +149,17 @@ ssh_harden() {   # ssh_harden <目标端口> [--key-verified]：写 drop-in + �
   if (( key_verified )) && [[ "${HARDEN_ALLOWUSERS}" != *" "* ]]; then
     log "第 4 步已验证 ${HARDEN_ALLOWUSERS%%@*} 密钥登录与 sudo，跳过重复闸门"
   else
+    ui_gate_top "禁密码前确认密钥登录"
+    ui_gate_line "风险后果：即将禁用 SSH 密码登录与 root 登录；若密钥不可用将被锁死。"
     if [[ "${HARDEN_ALLOWUSERS}" == *" "* ]]; then
+      ui_gate_line "必做动作：确认白名单用户（${HARDEN_ALLOWUSERS}）均可密钥登录且有 sudo。"
       gate1_prompt="已确认白名单用户（${HARDEN_ALLOWUSERS}）均可通过密钥登录且具备 sudo 权限吗？"
     else
+      ui_gate_line "必做动作：确认已用新终端验证 ${HARDEN_ALLOWUSERS%%@*} 密钥登录成功。"
       gate1_prompt="已用新终端验证过 ${HARDEN_ALLOWUSERS%%@*} 的密钥登录吗？"
     fi
+    ui_gate_line "恢复退路：若取消，脚本会还原 ${HARD} 且不重启 sshd。"
+    ui_gate_end
     if ! ask_yesno "${gate1_prompt}" n; then
       ssh_harden_restore_hard "${hard_existed}" "${prev_bak}"
       warn "先验证密钥登录再加固。已还原 ${HARD} 且未 reload ssh，当前 ssh 配置未变，可安全返回"
@@ -182,11 +188,17 @@ ssh_harden() {   # ssh_harden <目标端口> [--key-verified]：写 drop-in + �
 
   login_hint_user="${ADMIN_USER:-${HARDEN_ALLOWUSERS%% *}}"
   login_hint_user="${login_hint_user%%@*}"
-  printf '\n'
-  log "保持【本会话】不断开！请操作："
-  log "  1) 新开终端：ssh -p ${target} ${login_hint_user}@<host>  —— 必须密钥登录成功且 root 被拒"
-  if (( migration )); then log "  2) 同步云平台安全组：关 ${cur}、开 ${target}（只能你手动做）"
-  else log "  2) 确认云平台安全组已放行 ${target}（若已启用 ufw 则本机 ufw 已放行）"; fi
+  ui_gate_top "切端口后新终端验证"
+  ui_gate_line "风险后果：未确认前关闭旧会话或错配安全组会导致无法连接 VPS。"
+  ui_gate_line "必做动作：保持本会话不断开！立即新开终端执行："
+  ui_gate_line "  ssh -p ${target} ${login_hint_user}@<host>"
+  ui_gate_line "  确认密钥登录成功且 root 被拒。"
+  if (( migration )); then
+    ui_gate_line "安全组：同步云平台安全组，放行 ${target}、暂留 ${cur} 直至确认。"
+  else
+    ui_gate_line "安全组：确认云平台安全组已放行 ${target}（本机 UFW 已放行）。"
+  fi
+  ui_gate_end
   printf '\n'
 
   # 闸门二：新终端验证（铁律 3）
@@ -283,7 +295,12 @@ fw_do_status() {
 
 fw_do_allow() {
   local op ports protos src="" p proto
-  ui_item 1 "tcp"; ui_item 2 "udp"; ui_item 3 "tcp+udp"; ui_quit
+  ui_box_top "添加 UFW 放行规则"
+  ui_box_item 1 "tcp"
+  ui_box_item 2 "udp"
+  ui_box_item 3 "tcp+udp"
+  ui_box_quit
+  ui_box_end
   ask_menu "选择协议" 3
   op="${UI_REPLY}"
   [[ "${op}" == "0" ]] && return 0
@@ -335,7 +352,11 @@ fw_do_toggle() {
   local sshp
   fw_refresh
   if [[ "$(fw_state)" == "active" ]]; then
-    warn "禁用 ufw 后所有端口对公网暴露（只剩 sshd 自身策略）；重启后也不会自动启用"
+    ui_gate_top "禁用 UFW 防火墙"
+    ui_gate_line "风险后果：禁用后所有监听端口将对公网暴露（仅剩 sshd 自身策略）。"
+    ui_gate_line "且系统重启后 UFW 不会自动重新启用。"
+    ui_gate_line "必做动作：确认外部云安全组或替代防火墙已接管防护后再确认。"
+    ui_gate_end
     if ask_yesno "确认禁用 ufw？" n; then
       ufw disable || { die_action "禁用 ufw 失败"; return 0; }
       log "ufw 已禁用"
@@ -359,12 +380,21 @@ fw_do_toggle() {
 fw_do_default() {
   local dir="incoming" dir_cn="入站" val="deny"
   fw_refresh
-  log "当前默认策略：入站 $(fw_default_in) / 出站 $(fw_default_out)"
-  ui_item 1 "入站 incoming"; ui_item 2 "出站 outgoing"; ui_quit
+  ui_box_top "修改 UFW 默认策略"
+  ui_box_kv "当前策略" "入站 $(fw_default_in) / 出站 $(fw_default_out)"
+  ui_box_sec "选择方向"
+  ui_box_item 1 "入站 incoming"
+  ui_box_item 2 "出站 outgoing"
+  ui_box_quit
+  ui_box_end
   ask_menu "改哪一项" 2
   [[ "${UI_REPLY}" == "0" ]] && return 0
   [[ "${UI_REPLY}" == "2" ]] && { dir="outgoing"; dir_cn="出站"; }
-  ui_item 1 "allow（放行）"; ui_item 2 "deny（拒绝）"; ui_quit
+  ui_box_top "设置${dir_cn}默认策略"
+  ui_box_item 1 "allow（放行）"
+  ui_box_item 2 "deny（拒绝）"
+  ui_box_quit
+  ui_box_end
   ask_menu "设为" 2
   [[ "${UI_REPLY}" == "0" ]] && return 0
   [[ "${UI_REPLY}" == "1" ]] && val="allow"
@@ -380,13 +410,15 @@ fw_do_default() {
 fw_do_show_sshd() {
   local eff
   eff="$(ssh_eff)"
-  printf '%s── sshd 实际生效值（sshd -T）──%s\n' "${C_D}" "${C_0}"
+  ui_box_top "sshd 生效值与加固文件"
+  ui_box_sec "sshd 实际生效值（sshd -T）"
   if [[ -z "${eff}" ]]; then warn "sshd -T 失败，手动排查：sshd -T（常见：/run/sshd 缺失）"
   else printf '%s\n' "${eff}" | grep -E '^(port|permitrootlogin|passwordauthentication|pubkeyauthentication|permitemptypasswords|maxauthtries|allowusers|kbdinteractiveauthentication|challengeresponseauthentication) ' || true; fi
-  printf '\n%s── 加固文件 ──%s\n' "${C_D}" "${C_0}"
+  ui_box_sec "加固文件（${HARD}）"
   [[ -f "${HARD}" ]] && cat "${HARD}" || warn "未找到 ${HARD}（尚未执行加固）"
-  printf '\n%s── drop-in 覆盖检查 ──%s\n' "${C_D}" "${C_0}"
+  ui_box_sec "drop-in 覆盖检查"
   do_scan_dropins
+  ui_box_end
 }
 
 fw_do_change_port() {
@@ -413,8 +445,11 @@ fw_do_restore() {
     [[ -f "${d}/01-hardening.conf" ]] && backs+=("${d}")
   done < <(bk_list_dirs)
   (( ${#backs[@]} > 0 )) || { log "没有 01-hardening.conf 的备份（备份目录：${BK_ROOT}）"; return 0; }
-  printf '可用备份（新 → 旧）：\n'
-  for d in "${backs[@]}"; do printf '  %d) %s\n' "${i}" "${d}"; i=$((i + 1)); done
+  ui_box_top "从备份恢复 01-hardening.conf"
+  ui_box_line "${C_D}可用备份（新 -> 旧）${C_0}"
+  for d in "${backs[@]}"; do ui_box_item "${i}" "${d}"; i=$((i + 1)); done
+  ui_box_quit "返回"
+  ui_box_end
   ask_menu "恢复第几份？" "${#backs[@]}" "返回"
   [[ "${UI_REPLY}" == "0" ]] && return 0
   d="${backs[UI_REPLY - 1]}"

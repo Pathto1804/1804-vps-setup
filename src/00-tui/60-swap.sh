@@ -11,9 +11,9 @@ SWAP_FSTAB_BAK_COUNT=0
 SWAP_FSTAB_BASELINE=0
 
 swap_info() { printf '%s\n' "$*"; }
-swap_ok()   { printf '%s%s%s\n' "${C_G}" "$*" "${C_0}"; }
-swap_warn() { printf '%s%s[警告]%s %s\n' "${C_Y}" "${C_B}" "${C_0}" "$*" >&2; }
-swap_err()  { printf '%s%s[错误]%s %s\n' "${C_R}" "${C_B}" "${C_0}" "$*" >&2; }
+swap_ok()   { printf '  %s\n' "$(ui_badge ok "$*")"; }
+swap_warn() { printf '  %s\n' "$(ui_badge warn "$*")" >&2; }
+swap_err()  { printf '  %s\n' "$(ui_badge err "$*")" >&2; }
 swap_die()  { swap_err "$*"; exit 1; }
 
 swap_cleanup() {
@@ -142,20 +142,34 @@ swap_status_line() {
 
 swap_do_status() {
   local -a files entries
-  printf '\n%s========== Swap 状态 ==========%s\n' "${C_B}" "${C_0}"
-  swap_info "内存使用:"; swap_show_free_h; echo
+  local line
+  ui_box_top "Swap 状态"
+  ui_box_sec "内存使用"
+  while IFS= read -r line; do ui_box_line "${line#  }"; done < <(swap_show_free_h)
   mapfile -t files < <(swap_active_files)
-  if ((${#files[@]} > 0)); then swap_info "已启用的 swap:"; swapon --show | sed 's/^/  /'
-  else swap_info "已启用的 swap: 无"; fi
-  echo
-  if [[ -f "${SWAP_SYSCTL_CONF}" ]]; then swap_info "swappiness 当前值: $(swap_get_swappiness)（配置文件: ${SWAP_SYSCTL_CONF}）"
-  else swap_info "swappiness 当前值: $(swap_get_swappiness)（无独立配置文件，使用系统默认）"; fi
-  echo
+  ui_box_sec "已启用的 swap"
+  if ((${#files[@]} > 0)); then
+    while IFS= read -r line; do ui_box_line "${line}"; done < <(swapon --show)
+  else
+    ui_box_line "${C_D}无${C_0}"
+  fi
+  ui_box_sec "swappiness"
+  if [[ -f "${SWAP_SYSCTL_CONF}" ]]; then
+    ui_box_kv "当前值" "$(swap_get_swappiness)（配置文件: ${SWAP_SYSCTL_CONF}）"
+  else
+    ui_box_kv "当前值" "$(swap_get_swappiness)（无独立配置文件，使用系统默认）"
+  fi
   mapfile -t entries < <(swap_fstab_entries)
-  if ((${#entries[@]} > 0)); then swap_info "fstab 中的 swap 条目:"; printf '  %s\n' "${entries[@]}"
-  else swap_info "fstab 中的 swap 条目: 无"; fi
-  echo
-  swap_info "根分区空间:"; df -h / | sed -n '2p' | sed 's/^/  /'
+  ui_box_sec "fstab 中的 swap 条目"
+  if ((${#entries[@]} > 0)); then
+    for line in "${entries[@]}"; do ui_box_line "${line}"; done
+  else
+    ui_box_line "${C_D}无${C_0}"
+  fi
+  ui_box_sec "根分区空间"
+  line="$(df -h / | sed -n '2p')"
+  [[ -n "${line}" ]] && ui_box_line "${line}" || ui_box_line "${C_D}不可用${C_0}"
+  ui_box_end
 }
 
 _swap_create_core() {   # _swap_create_core <路径> <MB> <文件系统类型>
@@ -209,16 +223,23 @@ swap_do_create() {
   size_opts+=("自定义大小")
 
   while true; do
-    printf '\n%s请选择 Swap 大小（物理内存: %s）%s\n' "${C_B}" "$(swap_get_mem_h)" "${C_0}"
-    for i in "${!size_opts[@]}"; do printf '  %d) %s\n' "$((i + 1))" "${size_opts[$i]}"; done
-    printf '请输入编号 [1-%d]（回车=取消）: ' "${#size_opts[@]}"
+    ui_box_top "选择 Swap 大小"
+    ui_box_kv "物理内存" "$(swap_get_mem_h)"
+    ui_box_sec "可选容量"
+    for i in "${!size_opts[@]}"; do ui_box_item "$((i + 1))" "${size_opts[$i]}"; done
+    ui_box_quit "取消"
+    ui_box_end
+    printf '请输入编号 [0-%d]（回车=取消）: ' "${#size_opts[@]}"
     read -r input || swap_die "输入中断，退出"
     input="${input//[[:space:]]/}"
     [[ -n "${input}" ]] || { swap_info "已取消。"; return 0; }
-    if [[ "${input}" =~ ^[0-9]+$ ]] && (( 10#${input} >= 1 && 10#${input} <= ${#size_opts[@]} )); then
-      size_label="${size_opts[10#${input} - 1]}"; break
+    if [[ "${input}" =~ ^[0-9]+$ ]]; then
+      if (( 10#${input} == 0 )); then swap_info "已取消。"; return 0; fi
+      if (( 10#${input} >= 1 && 10#${input} <= ${#size_opts[@]} )); then
+        size_label="${size_opts[10#${input} - 1]}"; break
+      fi
     fi
-    swap_warn "无效输入: ${input}（请输入 1-${#size_opts[@]} 的编号）"
+    swap_warn "无效输入: ${input}（请输入 0-${#size_opts[@]} 的编号）"
   done
   case "${size_label}" in
     "1G"*) size_mb=1024 ;; "2G"*) size_mb=2048 ;; "4G"*) size_mb=4096 ;; "8G"*) size_mb=8192 ;;
@@ -262,10 +283,12 @@ swap_do_create() {
     new_sw=$SWAP_ANSWER
   fi
 
-  printf '\n%s== 即将执行 ==%s\n  Swap 文件:   %s (%sM)\n  文件系统:    %s\n  开机持久化:  写入 %s\n' \
-    "${C_B}" "${C_0}" "${path}" "${size_mb}" "${fstype:-未知}" "${SWAP_FSTAB}"
-  [[ -n "${new_sw}" ]] && printf '  swappiness:  %s -> %s\n' "${cur_sw}" "${new_sw}"
-  printf '%s=============%s\n' "${C_B}" "${C_0}"
+  ui_box_top "即将执行"
+  ui_box_kv "Swap 文件"  "${path} (${size_mb}M)" 12
+  ui_box_kv "文件系统"   "${fstype:-未知}" 12
+  ui_box_kv "开机持久化" "写入 ${SWAP_FSTAB}" 12
+  [[ -n "${new_sw}" ]] && ui_box_kv "swappiness" "${cur_sw} -> ${new_sw}" 12
+  ui_box_end
   ask_yesno "确认执行？" y || { swap_info "已取消。"; return 0; }
 
   _swap_create_core "${path}" "${size_mb}" "${fstype}"
@@ -275,10 +298,12 @@ swap_do_create() {
 
 swap_do_swappiness() {
   local cur val
-  printf '\n%s========== 调整 swappiness ==========%s\n' "${C_B}" "${C_0}"
   cur=$(swap_get_swappiness)
-  swap_info "当前值: ${cur}（0 = 尽量不用 swap，100 = 积极使用；VPS 一般推荐 10）"
-  [[ -f "${SWAP_SYSCTL_CONF}" ]] && swap_info "配置文件: ${SWAP_SYSCTL_CONF}" || swap_info "尚无独立配置文件，将创建: ${SWAP_SYSCTL_CONF}"
+  ui_box_top "调整 swappiness"
+  ui_box_kv "当前值" "${cur}（0 = 尽量不用 swap，100 = 积极使用；VPS 一般推荐 10）"
+  if [[ -f "${SWAP_SYSCTL_CONF}" ]]; then ui_box_kv "配置文件" "${SWAP_SYSCTL_CONF}"
+  else ui_box_kv "配置文件" "尚无独立配置文件，将创建: ${SWAP_SYSCTL_CONF}"; fi
+  ui_box_end
   swap_ask_value "新的 swappiness 值 0-100" "${SWAP_SWAPPINESS_RE}" "$(swap_get_swappiness_default)"
   val=$SWAP_ANSWER
   [[ "${val}" != "$(swap_get_swappiness)" ]] || { swap_info "与当前值相同，未修改。"; return 0; }
@@ -289,7 +314,8 @@ swap_do_swappiness() {
 swap_do_delete() {
   local -a files
   local f prompt
-  printf '\n%s========== 关闭并删除 Swap ==========%s\n' "${C_B}" "${C_0}"
+  ui_box_top "关闭并删除 Swap"
+  ui_box_end
   mapfile -t files < <(swap_active_files)
   while read -r f; do
     [[ -n "${f}" && -f "${f}" ]] || continue
@@ -315,14 +341,19 @@ swap_do_delete() {
 swap_menu() {
   local swap_pick
   while true; do
-    scr_clear; ui_rule
-    printf '%s Swap 管理%s\n' "${C_B}" "${C_0}"
-    ui_sep; printf '  %s\n' "$(swap_status_line)"; ui_sep
-    ui_item 1 "查看 Swap 状态"
-    ui_item 2 "创建 / 替换 Swap"
-    ui_item 3 "调整 swappiness"
-    ui_item 4 "关闭并删除 Swap"
-    ui_quit; ui_sep
+    scr_clear
+    ui_box_top "Swap 管理"
+    ui_box_sec "当前状态"
+    ui_box_kv "内存"       "$(swap_get_mem_h)" 11
+    ui_box_kv "Swap"       "$(swap_summary)" 11
+    ui_box_kv "swappiness" "$(swappiness_now)" 11
+    ui_box_sec "操作"
+    ui_box_item 1 "查看 Swap 状态"
+    ui_box_item 2 "创建 / 替换 Swap"
+    ui_box_item 3 "调整 swappiness"
+    ui_box_item 4 "关闭并删除 Swap"
+    ui_box_quit
+    ui_box_end
     while :; do
       printf '请选择操作 [0-4]（回车=返回主菜单）: '
       read -r swap_pick || swap_die "输入中断，退出"

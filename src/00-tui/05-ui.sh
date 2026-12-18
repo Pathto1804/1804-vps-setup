@@ -22,6 +22,7 @@ ui_init_caps() {
   fi
 
   loc="${LC_ALL:-${LC_CTYPE:-${LANG:-}}}"
+  # shellcheck disable=SC2034
   case "${loc}" in
     *UTF-8*|*utf8*|*utf-8*) UI_UTF8=1 ;;
     *) UI_UTF8=0 ;;
@@ -223,5 +224,78 @@ ui_step_bar() {
 
 ui_sep()  { _ui_rep '-' "${UI_W}"; printf '%s%s%s\n' "${C_D}" "${_UI_REP}" "${C_0}"; }
 ui_rule() { ui_refresh_width; _ui_rep '=' "${UI_W}"; printf '%s%s%s\n' "${C_C}" "${_UI_REP}" "${C_0}"; }
+
+# 高危闸门视觉警示框（纯 7-bit ASCII，黄/红警示色，严禁调用 scr_clear）
+ui_gate_top() {
+  local title="高危闸门 · $1" rem
+  ui_refresh_width
+  _ui_vis_w "${title}"
+  rem=$(( UI_W - DW - 10 ))
+  (( rem < 3 )) && rem=3
+  _ui_rep '=' "${rem}"
+  printf '\n%s+=!=[ %s%s%s ]=!%s%s\n' \
+    "${C_Y}${C_B}" "${C_R}" "${title}" "${C_0}${C_Y}${C_B}" "${_UI_REP}" "${C_0}"
+}
+ui_gate_line() {
+  if [[ -z "${1:-}" ]]; then printf '%s|!%s\n' "${C_Y}" "${C_0}"
+  else printf '%s|!%s  %s\n' "${C_Y}" "${C_0}" "$1"; fi
+}
+ui_gate_end() {
+  _ui_rep '=' "$(( UI_W - 3 ))"
+  printf '%s+=!%s%s\n' "${C_Y}" "${_UI_REP}" "${C_0}"
+}
+
+# Unified Diff 着色过滤器（从 stdin 读取；UI_COLOR=0 原样输出）
+ui_color_diff() {
+  local line=""
+  if (( ! UI_COLOR )); then
+    cat
+    return 0
+  fi
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    case "${line}" in
+      '+++'*|'---'*) printf '%s%s%s\n' "${C_B}" "${line}" "${C_0}" ;;
+      '@@'*)         printf '%s%s%s\n' "${C_C}" "${line}" "${C_0}" ;;
+      '+'*)          printf '%s%s%s\n' "${C_G}" "${line}" "${C_0}" ;;
+      '-'*)          printf '%s%s%s\n' "${C_R}" "${line}" "${C_0}" ;;
+      *)             printf '%s\n' "${line}" ;;
+    esac
+  done
+}
+
+# 自适应分页输出：仅交互终端（或 UI_TEST_PAGER=1）+ 有效 TERM + 存在 less 时启用
+_ui_can_page() {
+  [[ ( -t 1 && -t 0 ) || "${UI_TEST_PAGER:-0}" == "1" ]] || return 1
+  case "${TERM:-}" in ''|dumb|unknown) return 1 ;; esac
+  command -v less >/dev/null 2>&1
+}
+
+ui_pager() {
+  local rc=0
+  if _ui_can_page; then
+    ( set +o pipefail; LESS='' less -FRX ) || rc=$?
+    (( rc == 0 || rc == 141 )) && return 0
+    return 0
+  fi
+  cat || rc=$?
+  (( rc == 0 || rc == 141 )) && return 0
+  return "${rc}"
+}
+
+ui_page_text() {
+  local text="$1" rc=0
+  [[ -n "${text}" ]] || return 0
+  if _ui_can_page; then
+    ( set +o pipefail; printf '%s\n' "${text}" | LESS='' less -FRX ) || rc=$?
+    (( rc == 0 || rc == 141 )) && return 0
+    return 0
+  fi
+  printf '%s\n' "${text}"
+}
+
+# 标准初始化步骤完成回执（紧凑纯 ASCII）
+ui_step_done() {
+  printf '  %s\n' "$(ui_badge ok "第 $1/$2 步完成：$3")"
+}
 
 ui_init_caps

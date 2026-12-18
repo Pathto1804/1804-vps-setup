@@ -3,11 +3,11 @@ V_RED=0
 V_YEL=0
 V_OK=0
 declare -a V_LINES=()
-chk_ok()    { V_OK=$((V_OK+1));  V_LINES+=("✓ $*"); printf '  %s✓%s %s\n' "${C_G}" "${C_0}" "$*"; }
-chk_bad()   { V_RED=$((V_RED+1)); V_LINES+=("✗ $*"); printf '  %s✗%s %s\n' "${C_R}" "${C_0}" "$*"; }
-chk_warn()  { V_YEL=$((V_YEL+1)); V_LINES+=("! $*"); printf '  %s!%s %s\n' "${C_Y}" "${C_0}" "$*"; }
+chk_ok()    { V_OK=$((V_OK+1));  V_LINES+=("[OK] $*"); printf '  %s[OK]%s %s\n' "${C_G}" "${C_0}" "$*"; }
+chk_bad()   { V_RED=$((V_RED+1)); V_LINES+=("[X] $*");  printf '  %s[X]%s %s\n' "${C_R}" "${C_0}" "$*"; }
+chk_warn()  { V_YEL=$((V_YEL+1)); V_LINES+=("[!] $*");  printf '  %s[!]%s %s\n' "${C_Y}" "${C_0}" "$*"; }
 
-run_verify() {
+_run_verify_body() {
   # 只读：全部结论来自当前系统状态，不从任何缓存推断历史端口/历史选择
   local eff actual pwd_auth root_login allow_users jail_raw j_port cc disk_usage
   V_RED=0; V_YEL=0; V_OK=0; V_LINES=()
@@ -134,6 +134,16 @@ EOF
   log "无红灯。核对报告后在云平台创建最终 Snapshot。"
 }
 
+run_verify() {
+  if _ui_can_page; then
+    local out="" rc=0
+    out="$(_run_verify_body 2>&1)" || rc=$?
+    ui_page_text "${out}"
+    return "${rc}"
+  fi
+  _run_verify_body
+}
+
 _print_indented_block() {
   local line
   [[ -n "$1" ]] || return 0
@@ -143,8 +153,9 @@ _print_indented_block() {
 }
 _diag_sec() { printf '\n%s[%s]%s\n' "${C_D}" "$1" "${C_0}"; }
 
-run_sysinfo() {
-  printf '%s── 本机硬件、流量与监听端口概览（只读） ──%s\n' "${C_B}" "${C_0}"
+_run_sysinfo_body() {
+  ui_box_top "本机硬件、流量与监听端口概览（只读）"
+  ui_box_end
   _diag_sec "系统与硬件"
   ui_kv "主机名"   "$(sys_hostname)"
   ui_kv "发行版"   "$(sys_os_pretty)"
@@ -166,39 +177,66 @@ run_sysinfo() {
   printf '  当前监听端口（ss -tulnp）：\n';   _print_indented_block "$(sys_listen_ports)"
 }
 
-run_service_audit() {
-  printf '%s── 服务异常与登录审计排障（只读） ──%s\n' "${C_B}" "${C_0}"
+run_sysinfo() {
+  if _ui_can_page; then
+    local out=""
+    out="$(_run_sysinfo_body)" || true
+    ui_page_text "${out}"
+    return 0
+  fi
+  _run_sysinfo_body
+}
+
+_run_service_audit_body() {
+  ui_box_top "服务异常与登录审计排障（只读）"
+  ui_box_end
   _diag_sec "失败的 systemd 单元（systemctl --failed）"; _print_indented_block "$(diag_failed_units)"
   _diag_sec "关键服务状态";                              _print_indented_block "$(diag_key_services)"
   _diag_sec "近期登录记录（last -n 10）";                _print_indented_block "$(diag_last_logins)"
   _diag_sec "近期失败登录（lastb -n 10）";               _print_indented_block "$(diag_lastb_failures)"
   _diag_sec "近期 SSH 认证失败日志（journalctl）";       _print_indented_block "$(diag_ssh_auth_journal)"
-  printf '\n  %s提示：如需查看指定服务完整近期日志，可返回选「5) 按服务名查看近期日志」。%s\n' "${C_D}" "${C_0}"
+  printf '\n  %s提示：如需查看指定服务完整近期日志，可返回选「[5] 按服务名查看近期日志」。%s\n' "${C_D}" "${C_0}"
+}
+
+run_service_audit() {
+  if _ui_can_page; then
+    local out=""
+    out="$(_run_service_audit_body)" || true
+    ui_page_text "${out}"
+    return 0
+  fi
+  _run_service_audit_body
 }
 
 run_unit_journal() {
-  local unit out="" rc=0
-  printf '%s── 按服务名查看近期日志（journalctl，只读） ──%s\n' "${C_B}" "${C_0}"
+  local unit out="" rc=0 body=""
+  ui_box_top "按服务名查看近期日志（journalctl，只读）"
+  ui_box_end
   if ! command -v journalctl >/dev/null 2>&1 || ! systemd_present; then
     warn "未检测到运行中的 systemd 或 journalctl，无法查看服务日志"; return 0
   fi
   printf '  常见服务：ssh、ufw、fail2ban、unattended-upgrades、cron\n'
   unit="$(ask_input_opt "输入服务单元名（如 ssh、fail2ban、nginx）" v_unit_name "取消")" || { die_action "输入中断"; return 1; }
   [[ -n "${unit}" ]] || { log "已取消查看日志"; return 0; }
-  _diag_sec "journalctl -u ${unit} -n 50 --no-pager"
   out="$(LC_ALL=C journalctl -u "${unit}" -n 50 --no-pager 2>&1)" || rc=$?
   out="${out//$'\r'/}"
   if (( rc != 0 )); then
+    _diag_sec "journalctl -u ${unit} -n 50 --no-pager"
     warn "journalctl 查询 ${unit} 返回异常（exit ${rc}）"
-    [[ -n "${out}" ]] && _print_indented_block "${out}"
+    [[ -n "${out}" ]] && ui_page_text "$(_print_indented_block "${out}")"
     return 0
   fi
-  [[ -n "${out}" ]] && _print_indented_block "${out}" || printf '  无日志记录（%s）\n' "${unit}"
+  body="$(
+    _diag_sec "journalctl -u ${unit} -n 50 --no-pager"
+    [[ -n "${out}" ]] && _print_indented_block "${out}" || printf '  无日志记录（%s）\n' "${unit}"
+  )"
+  ui_page_text "${body}"
 }
 
 run_disk_scan() {
   local target rc=0
-  printf '%s── 磁盘大目录定位（ncdu / du，只读） ──%s\n' "${C_B}" "${C_0}"
+  ui_box_top "磁盘大目录定位（ncdu / du，只读）"
+  ui_box_end
   printf '  常用目录：/、/var、/home、/root、/usr\n'
   target="$(ask_input_def "扫描目录路径" v_scan_path "/")" || { die_action "输入中断"; return 1; }
   if command -v ncdu >/dev/null 2>&1; then
@@ -215,7 +253,8 @@ run_disk_scan() {
 
 run_cron_audit() {
   auto_detect_admin
-  printf '%s── 定时任务总览（timers / cron，只读） ──%s\n' "${C_B}" "${C_0}"
+  ui_box_top "定时任务总览（timers / cron，只读）"
+  ui_box_end
   _diag_sec "systemd timers（systemctl list-timers --all）"; _print_indented_block "$(diag_timers)"
   _diag_sec "root crontab（crontab -u root -l）";             _print_indented_block "$(diag_user_crontab root)"
   _diag_sec "当前管理员 crontab"
@@ -229,7 +268,8 @@ run_cron_audit() {
 }
 
 run_proc_oom() {
-  printf '%s── 进程资源 Top 与 OOM Killer 排查（只读） ──%s\n' "${C_B}" "${C_0}"
+  ui_box_top "进程资源 Top 与 OOM Killer 排查（只读）"
+  ui_box_end
   _diag_sec "内存占用 Top 10 进程（ps --sort=-%mem）";        _print_indented_block "$(diag_top_mem)"
   _diag_sec "CPU 占用 Top 10 进程（ps --sort=-%cpu）";         _print_indented_block "$(diag_top_cpu)"
   _diag_sec "内核 OOM Killer 记录（journalctl -k / dmesg）";   _print_indented_block "$(diag_oom_events)"
@@ -276,11 +316,9 @@ bk_restore_hint() {
   esac
 }
 
-bk_inspect_file() {
-  local bak_file="$1" mode="${2:-diff}"
-  local live_file bak_link live_link diff_out="" diff_rc=0
-  [[ -e "${bak_file}" || -L "${bak_file}" ]] || { warn "备份文件不存在：${bak_file}"; return 1; }
-  live_file="$(bk_target_path "${bak_file}")"
+_bk_inspect_file_body() {
+  local bak_file="$1" mode="$2" live_file="$3"
+  local bak_link live_link diff_out="" diff_rc=0
 
   printf '\n  备份文件：%s\n' "${bak_file}"
   printf '  目标路径：%s\n' "${live_file:-未知（需人工确认所属路径）}"
@@ -317,7 +355,7 @@ bk_inspect_file() {
       printf '\n  对比结果：备份与当前系统文件完全一致（无差异）\n'
     elif (( diff_rc == 1 )); then
       _diag_sec "unified diff: 备份 (-) vs 当前系统 (+)"
-      printf '%s\n' "${diff_out}"
+      printf '%s\n' "${diff_out}" | ui_color_diff
     else
       warn "diff 对比返回异常（exit ${diff_rc}），以下展示输出与备份文件内容"
       [[ -n "${diff_out}" ]] && _print_indented_block "${diff_out}"
@@ -327,22 +365,38 @@ bk_inspect_file() {
   bk_restore_hint "${bak_file}" "${live_file}"
 }
 
+bk_inspect_file() {
+  local bak_file="$1" mode="${2:-diff}" live_file out=""
+  [[ -e "${bak_file}" || -L "${bak_file}" ]] || { warn "备份文件不存在：${bak_file}"; return 1; }
+  live_file="$(bk_target_path "${bak_file}")"
+  if _ui_can_page; then
+    out="$(_bk_inspect_file_body "${bak_file}" "${mode}" "${live_file}" 2>&1)" || true
+    ui_page_text "${out}"
+    return 0
+  fi
+  _bk_inspect_file_body "${bak_file}" "${mode}" "${live_file}"
+}
+
 run_backup_browser() {
   local -a dirs=() files=()
   local d f fname fnames dir file i
-  printf '%s── 备份浏览与差异对比中心（只读） ──%s\n' "${C_B}" "${C_0}"
+  ui_box_top "备份浏览与差异对比中心（只读）"
+  ui_box_end
   mapfile -t dirs < <(bk_list_dirs)
   (( ${#dirs[@]} > 0 )) || { log "暂无有效备份快照（目录 ${BK_ROOT} 不存在或无 YYYYmmdd-HHMMSS 备份）"; return 0; }
 
   while :; do
-    printf '\n可用备份快照（新 -> 旧，目录：%s）：\n' "${BK_ROOT}"
+    ui_box_top "可用备份快照（新 -> 旧）"
+    ui_box_line "${C_D}目录：${BK_ROOT}${C_0}"
     i=1
     for d in "${dirs[@]}"; do
       fnames=""
       while IFS= read -r fname; do [[ -n "${fname}" ]] && fnames+="${fnames:+, }$(basename "${fname}")"; done < <(bk_list_files "${d}")
-      printf '  %d) %s  [%s]\n' "${i}" "$(basename "${d}")" "${fnames:-空目录}"
+      ui_box_item "${i}" "$(basename "${d}")  [${fnames:-空目录}]"
       i=$((i + 1))
     done
+    ui_box_quit "返回"
+    ui_box_end
     ask_menu "选择备份时间戳" "${#dirs[@]}" "返回"
     [[ "${UI_REPLY}" == "0" ]] && return 0
     dir="${dirs[$((UI_REPLY - 1))]}"
@@ -350,18 +404,22 @@ run_backup_browser() {
     while :; do
       mapfile -t files < <(bk_list_files "${dir}")
       (( ${#files[@]} > 0 )) || { warn "该备份目录为空：$(basename "${dir}")"; break; }
-      printf '\n备份目录 %s 中的文件：\n' "$(basename "${dir}")"
+      ui_box_top "备份目录：$(basename "${dir}")"
       i=1
-      for f in "${files[@]}"; do printf '  %d) %s -> %s\n' "${i}" "$(basename "${f}")" "$(bk_target_path "${f}" || printf '需人工确认目标路径')"; i=$((i + 1)); done
+      for f in "${files[@]}"; do ui_box_item "${i}" "$(basename "${f}") -> $(bk_target_path "${f}" || printf '需人工确认目标路径')"; i=$((i + 1)); done
+      ui_box_quit "返回快照列表"
+      ui_box_end
       ask_menu "选择文件" "${#files[@]}" "返回快照列表"
       [[ "${UI_REPLY}" == "0" ]] && break
       file="${files[$((UI_REPLY - 1))]}"
 
       while :; do
-        printf '\n已选文件：%s\n' "${file}"
-        ui_item 1 "与当前系统配置对比（diff -u + 人工恢复命令）"
-        ui_item 2 "查看备份文件完整内容（+ 人工恢复命令）"
-        ui_quit "返回文件列表"
+        ui_box_top "已选文件：$(basename "${file}")"
+        ui_box_line "${C_D}${file}${C_0}"
+        ui_box_item 1 "与当前系统配置对比（diff -u + 人工恢复命令）"
+        ui_box_item 2 "查看备份文件完整内容（+ 人工恢复命令）"
+        ui_box_quit "返回文件列表"
+        ui_box_end
         ask_menu "选择操作" 2 "返回文件列表"
         case "${UI_REPLY}" in
           0) break ;;
@@ -408,7 +466,7 @@ verify_menu() {
     case "${UI_REPLY}" in
       0) return 0 ;;
       1) act run_verify || true ;;
-      2) [[ -f "${REPORT}" ]] && cat "${REPORT}" || warn "报告尚未生成" ;;
+      2) [[ -f "${REPORT}" ]] && ui_pager < "${REPORT}" || warn "报告尚未生成" ;;
       3) act run_sysinfo || true ;;
       4) act run_service_audit || true ;;
       5) act run_unit_journal || true ;;
@@ -445,12 +503,16 @@ timezone_do_set() {
   local current tz backup_dir i label bak_path
   local -a zones=("Asia/Shanghai" "UTC" "Asia/Tokyo" "Asia/Singapore" "Europe/London" "America/New_York")
   current="$(cur_tz)"
-  printf '当前时区：%s\n常用时区：\n' "${current}"
+  ui_box_top "修改时区"
+  ui_box_kv "当前时区" "${current}"
+  ui_box_sec "常用时区"
   for i in "${!zones[@]}"; do
     label="${zones[i]}"; (( i == 0 )) && label+="（推荐）"
-    printf '  %d) %s\n' "$((i + 1))" "${label}"
+    ui_box_item "$((i + 1))" "${label}"
   done
-  printf '  7) 自定义时区（输入 IANA 名称，如 America/Los_Angeles）\n'
+  ui_box_item 7 "自定义时区（输入 IANA 名称，如 America/Los_Angeles）"
+  ui_box_quit "取消"
+  ui_box_end
   ask_menu "选择时区" 7 "取消"
   [[ "${UI_REPLY}" == "0" ]] && { log "已取消时区修改"; return 0; }
   if [[ "${UI_REPLY}" == "7" ]]; then
@@ -617,12 +679,13 @@ do_standard_init() {
   cur="$(sshd_port)"
   printf '  SSH 端口： %s\n\n' "${cur:-$(ui_no '未知（sshd -T 失败）')}"
   printf '  %s在开始前请确认：%s\n' "${C_Y}" "${C_0}"
-  printf '    1) 已在云平台创建初始 Snapshot（锁死后唯一退路）\n'
-  printf '    2) 已知晓云平台安全组当前放行的 SSH 端口\n'
-  printf '    3) 本地已准备好 SSH 密钥\n'
+  printf '    [1] 已在云平台创建初始 Snapshot（锁死后唯一退路）\n'
+  printf '    [2] 已知晓云平台安全组当前放行的 SSH 端口\n'
+  printf '    [3] 本地已准备好 SSH 密钥\n'
   ask_yesno "以上三项都已确认，开始系统修改？" n || return 1
   if (( change_sources )); then
-    printf '\n%s== 可选准备步骤 · 系统换源 ==%s\n' "${C_B}" "${C_0}"
+    ui_box_top "可选准备步骤 · 系统换源"
+    ui_box_end
     mirror_instructions
     if ask_yesno "已阅读以上免责声明并自愿承担风险，是否立即执行换源命令？" n; then
       mirror_execute_linuxmirrors || { flow_abort "换源脚本未成功完成，未继续系统更新"; return 1; }
@@ -632,6 +695,7 @@ do_standard_init() {
         || { flow_abort "未确认换源完成，未继续系统更新"; return 1; }
     fi
   fi
+  ui_step_done 1 9 "环境概览与云平台确认"
 
   # ---- 步骤 2：系统更新与基础工具 ----
   step_banner 2 "系统更新与基础工具"
@@ -641,6 +705,7 @@ do_standard_init() {
   base_do_extra        || { flow_abort "可选工具安装失败，未继续后续步骤"; return 1; }
   ua_enable            || { flow_abort "自动安全更新启用失败，未继续后续步骤"; return 1; }
   maybe_reboot
+  ui_step_done 2 9 "系统更新与基础工具"
 
   # ---- 步骤 3：时区与 NTP ----
   step_banner 3 "时区与 NTP"
@@ -654,9 +719,9 @@ do_standard_init() {
     timezone_valid "${tz}" || { flow_abort "当前时区无效或无法读取；请回主菜单 3 设置有效时区后重跑"; return 1; }
   fi
   if ntp_active; then
-    printf '  NTP： %s\n' "$(ui_yes 'active ✓')"; log "有效时区与 NTP 已满足"
+    printf '  NTP： %s\n' "$(ui_badge ok "active")"; log "有效时区与 NTP 已满足"
   else
-    printf '  NTP： %s\n' "$(ui_no '未激活 ⚠')"
+    printf '  NTP： %s\n' "$(ui_badge warn "未激活")"
     warn "本程序不修改 NTP。可回主菜单 3（项 3）启用修复，或在另一个终端处理并检查 timedatectl。"
     scr_pause "完成后按回车重新检测（Ctrl-C 中止）…"
     ntp_active || { flow_abort "NTP 仍未 active，未继续后续步骤"; return 1; }
@@ -677,6 +742,7 @@ do_standard_init() {
       warn "已跳过 ${HOSTS_FILE} 同步（可稍后在菜单 3 修改主机名并同步 hosts）"
     fi
   fi
+  ui_step_done 3 9 "时区与 NTP"
 
   # ---- 步骤 4：管理员账号、密码、sudo、公钥 ----
   step_banner 4 "管理员账号与密钥"
@@ -734,10 +800,14 @@ do_standard_init() {
   fi
   cur="$(sshd_port)"
   [[ -n "${cur}" ]] || { flow_abort "无法读取当前 SSH 端口，未继续管理员登录验证"; return 1; }
-  printf '\n  %s闸门：%s保持当前 root 会话开启；在新终端执行：\n' "${C_Y}" "${C_0}"
-  printf '    ssh -o PreferredAuthentications=publickey -o PasswordAuthentication=no -p %s %s@<host>\n' "${cur}" "${ADMIN_USER}"
-  printf '  密钥认证成功后，在新终端执行 sudo -v；命令退出码为 0 才通过。密码提示属于 sudo，不是 SSH 登录密码回退。\n'
+  ui_gate_top "验证管理员密钥登录与 sudo"
+  ui_gate_line "风险后果：未验证即进入第 5 步禁密码/限 AllowUsers 可能导致锁死。"
+  ui_gate_line "必做动作：保持当前 root 会话开启，在新终端执行："
+  ui_gate_line "  ssh -o PreferredAuthentications=publickey -o PasswordAuthentication=no -p ${cur} ${ADMIN_USER}@<host>"
+  ui_gate_line "  登录成功后执行 sudo -v，退出码为 0 才通过（sudo 密码非 SSH 密码）。"
+  ui_gate_end
   ask_yesno "已用上述命令通过密钥登录，并以 sudo -v 验证 sudo？" n || { flow_abort "未确认密钥登录与 sudo 均可用，未继续 UFW/SSH 加固"; return 1; }
+  ui_step_done 4 9 "管理员账号与密钥"
 
   # ---- 步骤 5：UFW 先于 sshd ----
   step_banner 5 "UFW 与 SSH 加固"
@@ -752,6 +822,7 @@ do_standard_init() {
   fi
   fw_prepare_for_ssh "${cur}" "${target}" || return 1
   ssh_harden "${target}" --key-verified || { flow_abort "SSH 加固未通过闸门，未继续 fail2ban"; return 1; }
+  ui_step_done 5 9 "UFW 与 SSH 加固"
 
   # ---- 步骤 6：fail2ban ----
   step_banner 6 "fail2ban"
@@ -760,6 +831,7 @@ do_standard_init() {
   else
     f2b_apply || { flow_abort "fail2ban 未就绪或 jail 端口不一致，未继续后续步骤"; return 1; }
   fi
+  ui_step_done 6 9 "fail2ban"
 
   # ---- 步骤 7：Swap ----
   step_banner 7 "Swap"
@@ -778,6 +850,7 @@ do_standard_init() {
       log "跳过 Swap（内存充裕时可接受）"
     fi
   fi
+  ui_step_done 7 9 "Swap"
 
   # ---- 步骤 8：BBR（只读） ----
   step_banner 8 "BBR 与 TCP 调优"
@@ -789,6 +862,7 @@ do_standard_init() {
   else
     log "跳过 BBR（本程序不写入任何 sysctl 调优参数）"
   fi
+  ui_step_done 8 9 "BBR 与 TCP 调优"
 
   # ---- 步骤 9：自动更新复核 + Docker 询问 + 终检 ----
   step_banner 9 "自动更新复核、Docker 与终检"
@@ -803,7 +877,12 @@ do_standard_init() {
       log "跳过 Docker 安装（可随时回主菜单 2 → 项 7 受控安装）"
     fi
   fi
-  run_verify && log "标准初始化完成" || warn "终检存在红灯：按报告逐项修复后可在主菜单 9 重跑终检"
+  if run_verify; then
+    ui_step_done 9 9 "终检无红灯"
+    log "标准初始化完成"
+  else
+    warn "终检存在红灯：按报告逐项修复后可在主菜单 9 重跑终检"
+  fi
   printf '\n  %s最后一步：到云平台核对安全组，并创建最终 Snapshot。%s\n' "${C_Y}" "${C_0}"
 }
 

@@ -256,8 +256,13 @@ human_users() {   # 可登录普通用户（UID 1000..59999 且 shell 可用）
 
 _human_cands_print() {
   local i=1 c
-  printf '系统现有可登录用户：\n'
-  (( ${#@} > 0 )) && for c in "$@"; do printf '  %d) %s\n' "${i}" "${c}"; i=$((i + 1)); done || printf '  （无）\n'
+  ui_box_top "系统现有可登录用户"
+  if (( ${#@} > 0 )); then
+    for c in "$@"; do ui_box_item "${i}" "${c}"; i=$((i + 1)); done
+  else
+    ui_box_line "${C_D}（无）${C_0}"
+  fi
+  ui_box_end
 }
 
 admin_from_allowusers() {   # 有效 AllowUsers 中「唯一且存在的非 root 用户」；否则输出空
@@ -298,12 +303,15 @@ select_admin_user() {
   local u new_u
   local -a cands=()
   mapfile -t cands < <(human_users | LC_ALL=C sort)
-  printf '系统现有可登录用户：\n  0) 创建新用户\n'
+  ui_box_top "选择管理员用户"
+  ui_box_line "${C_D}系统现有可登录用户${C_0}"
+  ui_box_item 0 "创建新用户"
   if (( ${#cands[@]} > 0 )); then
-    local i=1 c; for c in "${cands[@]}"; do printf '  %d) %s\n' "${i}" "${c}"; i=$((i + 1)); done
+    local i=1 c; for c in "${cands[@]}"; do ui_box_item "${i}" "${c}"; i=$((i + 1)); done
   else
-    printf '  （无）\n'
+    ui_box_line "${C_D}（无）${C_0}"
   fi
+  ui_box_end
   while :; do
     read -rp "管理员用户（输入编号）（回车=取消）: " u || die "输入中断"
     [[ -n "${u}" ]] || return 1

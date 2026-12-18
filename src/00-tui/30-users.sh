@@ -61,9 +61,11 @@ _user_pw_lock_op() {
 
 user_do_password() {   # 标准初始化第 4 步直接调用：为 ADMIN_USER 设置密码
   need_admin || return 1
-  ui_item 1 "自己输入（转发 passwd）"
-  ui_item 2 "生成随机密码（22 位，仅显示一次）"
-  ui_quit "取消"
+  ui_box_top "设置登录密码 · ${ADMIN_USER}"
+  ui_box_item 1 "自己输入（转发 passwd）"
+  ui_box_item 2 "生成随机密码（22 位，仅显示一次）"
+  ui_box_quit "取消"
+  ui_box_end
   ask_menu "选择" 2 "取消"
   [[ "${UI_REPLY}" == "0" ]] && { warn "已取消设置密码"; return 1; }
   if [[ "${UI_REPLY}" == "2" ]]; then _user_pw_random "${ADMIN_USER}"
@@ -258,13 +260,17 @@ user_do_key_del() {
   [[ -n "${ak}" ]] || { die_action "无法解析 ${ADMIN_USER} 的主目录"; return 1; }
   [[ -f "${ak}" ]] || { log "尚无 ${ak}"; return 0; }
   mapfile -t raw < "${ak}"
-  printf '当前 authorized_keys 中的行：\n'
   for i in "${!raw[@]}"; do
     [[ -n "${raw[i]}" ]] || continue
-    idx+=("${i}"); n=$((n + 1))
-    printf '  %d) %s...%s\n' "${n}" "${raw[i]:0:32}" "${raw[i]: -16}"
+    idx+=("${i}")
   done
+  n="${#idx[@]}"
   (( n > 0 )) || { log "文件为空，无可删除的行"; return 0; }
+  ui_box_top "删除 authorized_keys 公钥"
+  for i in "${!idx[@]}"; do
+    ui_box_item "$((i + 1))" "${raw[idx[i]]:0:32}...${raw[idx[i]]: -16}"
+  done
+  ui_box_end
   while :; do
     read -rp "删除第几行？[1-${n}]（回车=取消）: " pick || die "输入中断"
     [[ -z "${pick}" ]] && return 0
@@ -303,15 +309,18 @@ user_do_switch() {
 }
 
 user_do_show_keys() {
-  local ak line i=0
+  local ak line perms i=0
   ak="$(ak_path)"
   [[ -n "${ak}" && -f "${ak}" ]] || { log "尚无 ${ak:-authorized_keys}"; return 0; }
-  printf '%s── %s ──%s\n' "${C_D}" "${ak}" "${C_0}"
+  ui_box_top "authorized_keys · ${ak}"
   while IFS= read -r line; do
     [[ -n "${line}" ]] || continue
-    i=$((i + 1)); printf '  %d) %s\n' "${i}" "${line}"
+    i=$((i + 1)); ui_box_item "${i}" "${line}"
   done < "${ak}"
-  printf '%s' "${C_D}"; ls -l "${ak}" 2>/dev/null || true; printf '%s' "${C_0}"
+  (( i > 0 )) || ui_box_line "${C_D}（文件为空）${C_0}"
+  perms="$(ls -l "${ak}" 2>/dev/null || true)"
+  [[ -n "${perms}" ]] && { ui_box_sec "文件权限"; ui_box_line "${C_D}${perms}${C_0}"; }
+  ui_box_end
 }
 
 _pad_col() {
@@ -363,7 +372,8 @@ user_do_overview() {   # 菜单 4 项 7：只读查看系统用户总览
   user_exists root && users+=("root")
   mapfile -t humans < <(human_users | LC_ALL=C sort)
   for u in "${humans[@]}"; do [[ -n "${u}" && "${u}" != "root" ]] && users+=("${u}"); done
-  printf '%s── 系统用户总览（只读） ──%s\n' "${C_B}" "${C_0}"
+  ui_box_top "系统用户总览（只读）"
+  ui_box_end
   (( ${#users[@]} > 0 )) || { log "未发现 root 或可登录普通用户"; return 0; }
   printf '  %s%s%s%s%s%s%s%s\n' \
     "$(_pad_col "用户名" 14)" "$(_pad_col "UID" 7)" "$(_pad_col "sudo组" 8)" "$(_pad_col "密码" 10)" \
@@ -391,9 +401,11 @@ user_do_delete() {   # 菜单 4 项 8：高危删除普通用户（含三道 fai
   local -a cands=() del_cmd=()
   mapfile -t cands < <(human_users | LC_ALL=C sort)
   (( ${#cands[@]} > 0 )) || { log "当前无可删除的可登录普通用户（已排除 root 与 UID < 1000 系统账号）"; return 0; }
-  printf '%s可删除的普通用户（已排除 root 与 UID < 1000 系统账号）：%s\n' "${C_B}" "${C_0}"
-  for c in "${cands[@]}"; do printf '  %d) %s (UID %s)\n' "${i}" "${c}" "$(id -u "${c}" 2>/dev/null || printf '?')"; i=$((i + 1)); done
-  ui_quit
+  ui_box_top "删除普通用户（高危）"
+  ui_box_line "${C_D}已排除 root 与 UID < 1000 系统账号${C_0}"
+  for c in "${cands[@]}"; do ui_box_item "${i}" "${c} (UID $(id -u "${c}" 2>/dev/null || printf '?'))"; i=$((i + 1)); done
+  ui_box_quit "取消"
+  ui_box_end
   ask_menu "选择要删除的普通用户" "${#cands[@]}" "取消"
   [[ "${UI_REPLY}" == "0" ]] && return 0
   target="${cands[UI_REPLY - 1]}"
@@ -420,6 +432,11 @@ user_do_delete() {   # 菜单 4 项 8：高危删除普通用户（含三道 fai
     fi
   fi
 
+  ui_gate_top "高危删除普通用户 · ${target}"
+  ui_gate_line "风险后果：账号 ${target} 将被立即删除，相关 sudoers 片段将被清理。"
+  ui_gate_line "若其仍在 sshd AllowUsers 中，需随后在主菜单 5 重新应用 SSH 加固。"
+  ui_gate_line "必做动作：确认该用户无需保留后再输入完整用户名 ${target}。"
+  ui_gate_end
   read -rp "高危操作：输入目标用户名 ${target} 全拼以确认删除（回车=取消）: " confirm_u || die "输入中断"
   [[ "${confirm_u}" == "${target}" ]] || { log "用户名不匹配，已取消删除 ${target}"; return 0; }
   ask_yesno "同时删除 ${target} 的主目录（默认保留）？" n && rm_home=1

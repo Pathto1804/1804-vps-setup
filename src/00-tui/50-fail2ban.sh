@@ -56,17 +56,19 @@ f2b_apply() {
 
 f2b_do_status() {
   local out
-  printf '%s── jail.local（%s）──%s\n' "${C_D}" "${JAIL}" "${C_0}"
+  ui_box_top "fail2ban 状态详情"
+  ui_box_sec "jail.local（${JAIL}）"
   [[ -f "${JAIL}" ]] && cat "${JAIL}" || warn "未找到 ${JAIL}（尚未应用配置）"
-  printf '\n%s── fail2ban-client status sshd ──%s\n' "${C_D}" "${C_0}"
+  ui_box_sec "fail2ban-client status sshd"
   if ! f2b_installed; then
     warn "未安装 fail2ban-client"
   else
     out="$(f2b_status_raw)"
     [[ -n "${out}" ]] && printf '%s\n' "${out}" || warn "查询失败：服务未运行或 sshd jail 未启用（systemctl status fail2ban）"
   fi
-  printf '\n%s── 服务日志（最近 20 行）──%s\n' "${C_D}" "${C_0}"
+  ui_box_sec "服务日志（最近 20 行）"
   journalctl -u fail2ban -n 20 --no-pager 2>/dev/null || warn "无日志输出（journalctl 不可用）"
+  ui_box_end
 }
 
 f2b_do_params() {
@@ -90,7 +92,11 @@ f2b_do_ban() {
   if ! f2b_installed || ! fail2ban-client status sshd >/dev/null 2>&1; then
     warn "fail2ban 未运行或 sshd jail 未启用，先应用配置"; return 0
   fi
-  ui_item 1 "封禁 IP（IPv4 / IPv6）"; ui_item 2 "解封 IP（IPv4 / IPv6）"; ui_quit
+  ui_box_top "fail2ban 封禁 / 解封 IP"
+  ui_box_item 1 "封禁 IP（IPv4 / IPv6）"
+  ui_box_item 2 "解封 IP（IPv4 / IPv6）"
+  ui_box_quit
+  ui_box_end
   ask_menu "选择操作" 2
   op="${UI_REPLY}"
   [[ "${op}" == "0" ]] && return 0
@@ -110,13 +116,15 @@ f2b_do_ignoreip() {
   f2b_installed || { warn "fail2ban 尚未安装：请先选 1 安装并初始化"; return 0; }
 
   mapfile -t tokens < <(f2b_ignoreip_tokens)
-  printf '当前白名单（%s）：\n' "${JAIL}"
-  if (( ${#tokens[@]} > 0 )); then printf '  %s\n' "${tokens[*]}"
-  else printf '  未显式配置（fail2ban 默认放行回环 127.0.0.1/8 ::1）\n'; fi
-
-  ui_item 1 "添加白名单 IP / CIDR（支持 IPv4 与 IPv6）"
-  ui_item 2 "移除白名单条目"
-  ui_quit "返回 fail2ban 菜单"
+  ui_box_top "fail2ban 白名单（ignoreip）"
+  ui_box_sec "当前白名单（${JAIL}）"
+  if (( ${#tokens[@]} > 0 )); then ui_box_line "${tokens[*]}"
+  else ui_box_line "${C_D}未显式配置（fail2ban 默认放行回环 127.0.0.1/8 ::1）${C_0}"; fi
+  ui_box_sec "操作"
+  ui_box_item 1 "添加白名单 IP / CIDR（支持 IPv4 与 IPv6）"
+  ui_box_item 2 "移除白名单条目"
+  ui_box_quit "返回 fail2ban 菜单"
+  ui_box_end
   ask_menu "选择白名单操作" 2 "返回 fail2ban 菜单"
   op="${UI_REPLY}"
   [[ "${op}" == "0" ]] && return 0
@@ -133,8 +141,10 @@ f2b_do_ignoreip() {
     msg="已更新白名单：${new_ignore}"
   else
     (( ${#tokens[@]} > 0 )) || { log "当前 ${JAIL} 未配置自定义 ignoreip 条目，无需移除"; return 0; }
-    printf '当前白名单条目：\n'
-    for tok in "${tokens[@]}"; do printf '  %d) %s\n' "${i}" "${tok}"; i=$((i + 1)); done
+    ui_box_top "移除白名单条目"
+    for tok in "${tokens[@]}"; do ui_box_item "${i}" "${tok}"; i=$((i + 1)); done
+    ui_box_quit "取消"
+    ui_box_end
     ask_menu "选择要移除的条目" "${#tokens[@]}" "取消"
     pick="${UI_REPLY}"
     [[ "${pick}" == "0" ]] && return 0

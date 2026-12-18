@@ -166,6 +166,7 @@ ui_init_caps() {
   fi
 
   loc="${LC_ALL:-${LC_CTYPE:-${LANG:-}}}"
+  # shellcheck disable=SC2034
   case "${loc}" in
     *UTF-8*|*utf8*|*utf-8*) UI_UTF8=1 ;;
     *) UI_UTF8=0 ;;
@@ -367,6 +368,79 @@ ui_step_bar() {
 
 ui_sep()  { _ui_rep '-' "${UI_W}"; printf '%s%s%s\n' "${C_D}" "${_UI_REP}" "${C_0}"; }
 ui_rule() { ui_refresh_width; _ui_rep '=' "${UI_W}"; printf '%s%s%s\n' "${C_C}" "${_UI_REP}" "${C_0}"; }
+
+# 高危闸门视觉警示框（纯 7-bit ASCII，黄/红警示色，严禁调用 scr_clear）
+ui_gate_top() {
+  local title="高危闸门 · $1" rem
+  ui_refresh_width
+  _ui_vis_w "${title}"
+  rem=$(( UI_W - DW - 10 ))
+  (( rem < 3 )) && rem=3
+  _ui_rep '=' "${rem}"
+  printf '\n%s+=!=[ %s%s%s ]=!%s%s\n' \
+    "${C_Y}${C_B}" "${C_R}" "${title}" "${C_0}${C_Y}${C_B}" "${_UI_REP}" "${C_0}"
+}
+ui_gate_line() {
+  if [[ -z "${1:-}" ]]; then printf '%s|!%s\n' "${C_Y}" "${C_0}"
+  else printf '%s|!%s  %s\n' "${C_Y}" "${C_0}" "$1"; fi
+}
+ui_gate_end() {
+  _ui_rep '=' "$(( UI_W - 3 ))"
+  printf '%s+=!%s%s\n' "${C_Y}" "${_UI_REP}" "${C_0}"
+}
+
+# Unified Diff 着色过滤器（从 stdin 读取；UI_COLOR=0 原样输出）
+ui_color_diff() {
+  local line=""
+  if (( ! UI_COLOR )); then
+    cat
+    return 0
+  fi
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    case "${line}" in
+      '+++'*|'---'*) printf '%s%s%s\n' "${C_B}" "${line}" "${C_0}" ;;
+      '@@'*)         printf '%s%s%s\n' "${C_C}" "${line}" "${C_0}" ;;
+      '+'*)          printf '%s%s%s\n' "${C_G}" "${line}" "${C_0}" ;;
+      '-'*)          printf '%s%s%s\n' "${C_R}" "${line}" "${C_0}" ;;
+      *)             printf '%s\n' "${line}" ;;
+    esac
+  done
+}
+
+# 自适应分页输出：仅交互终端（或 UI_TEST_PAGER=1）+ 有效 TERM + 存在 less 时启用
+_ui_can_page() {
+  [[ ( -t 1 && -t 0 ) || "${UI_TEST_PAGER:-0}" == "1" ]] || return 1
+  case "${TERM:-}" in ''|dumb|unknown) return 1 ;; esac
+  command -v less >/dev/null 2>&1
+}
+
+ui_pager() {
+  local rc=0
+  if _ui_can_page; then
+    ( set +o pipefail; LESS='' less -FRX ) || rc=$?
+    (( rc == 0 || rc == 141 )) && return 0
+    return 0
+  fi
+  cat || rc=$?
+  (( rc == 0 || rc == 141 )) && return 0
+  return "${rc}"
+}
+
+ui_page_text() {
+  local text="$1" rc=0
+  [[ -n "${text}" ]] || return 0
+  if _ui_can_page; then
+    ( set +o pipefail; printf '%s\n' "${text}" | LESS='' less -FRX ) || rc=$?
+    (( rc == 0 || rc == 141 )) && return 0
+    return 0
+  fi
+  printf '%s\n' "${text}"
+}
+
+# 标准初始化步骤完成回执（紧凑纯 ASCII）
+ui_step_done() {
+  printf '  %s\n' "$(ui_badge ok "第 $1/$2 步完成：$3")"
+}
 
 ui_init_caps
 # ============ 公共校验器：合法返回 0，非法打印原因返回 1 ============
@@ -627,8 +701,13 @@ human_users() {   # 可登录普通用户（UID 1000..59999 且 shell 可用）
 
 _human_cands_print() {
   local i=1 c
-  printf '系统现有可登录用户：\n'
-  (( ${#@} > 0 )) && for c in "$@"; do printf '  %d) %s\n' "${i}" "${c}"; i=$((i + 1)); done || printf '  （无）\n'
+  ui_box_top "系统现有可登录用户"
+  if (( ${#@} > 0 )); then
+    for c in "$@"; do ui_box_item "${i}" "${c}"; i=$((i + 1)); done
+  else
+    ui_box_line "${C_D}（无）${C_0}"
+  fi
+  ui_box_end
 }
 
 admin_from_allowusers() {   # 有效 AllowUsers 中「唯一且存在的非 root 用户」；否则输出空
@@ -669,12 +748,15 @@ select_admin_user() {
   local u new_u
   local -a cands=()
   mapfile -t cands < <(human_users | LC_ALL=C sort)
-  printf '系统现有可登录用户：\n  0) 创建新用户\n'
+  ui_box_top "选择管理员用户"
+  ui_box_line "${C_D}系统现有可登录用户${C_0}"
+  ui_box_item 0 "创建新用户"
   if (( ${#cands[@]} > 0 )); then
-    local i=1 c; for c in "${cands[@]}"; do printf '  %d) %s\n' "${i}" "${c}"; i=$((i + 1)); done
+    local i=1 c; for c in "${cands[@]}"; do ui_box_item "${i}" "${c}"; i=$((i + 1)); done
   else
-    printf '  （无）\n'
+    ui_box_line "${C_D}（无）${C_0}"
   fi
+  ui_box_end
   while :; do
     read -rp "管理员用户（输入编号）（回车=取消）: " u || die "输入中断"
     [[ -n "${u}" ]] || return 1
@@ -1713,19 +1795,22 @@ base_do_journald_limit() {
   fi
 
   cur_lim="$(journald_limit_val)"; cur_use="$(journald_disk_usage)"
-  printf '配置文件：%s\n' "${JOURNALD_LIMIT_CONF}"
+  ui_box_top "systemd-journald 日志上限"
+  ui_box_sec "当前状态"
+  ui_box_kv "配置文件" "${JOURNALD_LIMIT_CONF}"
   if [[ -n "${cur_lim}" ]]; then
-    printf '当前上限：SystemMaxUse=%s（当前占用：%s）\n' "${cur_lim}" "${cur_use}"
+    ui_box_kv "当前上限" "SystemMaxUse=${cur_lim}（当前占用：${cur_use}）"
   else
-    printf '当前上限：未配置（使用系统默认；当前占用：%s）\n' "${cur_use}"
+    ui_box_kv "当前上限" "未配置（系统默认；当前占用：${cur_use}）"
   fi
-
-  ui_item 1 "设为 100M（小盘 VPS 推荐）"
-  ui_item 2 "设为 200M"
-  ui_item 3 "设为 500M"
-  ui_item 4 "自定义上限（如 50M、1G，最低 16M）"
-  ui_item 5 "移除上限配置（恢复系统默认）"
-  ui_quit "返回系统更新菜单"
+  ui_box_sec "操作"
+  ui_box_item 1 "设为 100M（小盘 VPS 推荐）"
+  ui_box_item 2 "设为 200M"
+  ui_box_item 3 "设为 500M"
+  ui_box_item 4 "自定义上限（如 50M、1G，最低 16M）"
+  ui_box_item 5 "移除上限配置（恢复系统默认）"
+  ui_box_quit "返回系统更新菜单"
+  ui_box_end
   ask_menu "选择日志上限操作" 5 "返回系统更新菜单"
   case "${UI_REPLY}" in
     0) return 0 ;;
@@ -1844,7 +1929,6 @@ base_menu() {
     # shellcheck disable=SC2086
     all_miss=" $(missing_pkgs ${BASE} ${TOOLS_EXTRA_DEFAULT}) "
     miss=""; extra_state=""
-    (( UI_UTF8 )) && { ok_m="✓"; no_m="✗"; }
     for p in ${BASE}; do [[ "${all_miss}" == *" ${p} "* ]] && miss+="${p} "; done
     miss="${miss% }"
     for p in ${TOOLS_EXTRA_DEFAULT}; do
@@ -1960,9 +2044,11 @@ _user_pw_lock_op() {
 
 user_do_password() {   # 标准初始化第 4 步直接调用：为 ADMIN_USER 设置密码
   need_admin || return 1
-  ui_item 1 "自己输入（转发 passwd）"
-  ui_item 2 "生成随机密码（22 位，仅显示一次）"
-  ui_quit "取消"
+  ui_box_top "设置登录密码 · ${ADMIN_USER}"
+  ui_box_item 1 "自己输入（转发 passwd）"
+  ui_box_item 2 "生成随机密码（22 位，仅显示一次）"
+  ui_box_quit "取消"
+  ui_box_end
   ask_menu "选择" 2 "取消"
   [[ "${UI_REPLY}" == "0" ]] && { warn "已取消设置密码"; return 1; }
   if [[ "${UI_REPLY}" == "2" ]]; then _user_pw_random "${ADMIN_USER}"
@@ -2157,13 +2243,17 @@ user_do_key_del() {
   [[ -n "${ak}" ]] || { die_action "无法解析 ${ADMIN_USER} 的主目录"; return 1; }
   [[ -f "${ak}" ]] || { log "尚无 ${ak}"; return 0; }
   mapfile -t raw < "${ak}"
-  printf '当前 authorized_keys 中的行：\n'
   for i in "${!raw[@]}"; do
     [[ -n "${raw[i]}" ]] || continue
-    idx+=("${i}"); n=$((n + 1))
-    printf '  %d) %s...%s\n' "${n}" "${raw[i]:0:32}" "${raw[i]: -16}"
+    idx+=("${i}")
   done
+  n="${#idx[@]}"
   (( n > 0 )) || { log "文件为空，无可删除的行"; return 0; }
+  ui_box_top "删除 authorized_keys 公钥"
+  for i in "${!idx[@]}"; do
+    ui_box_item "$((i + 1))" "${raw[idx[i]]:0:32}...${raw[idx[i]]: -16}"
+  done
+  ui_box_end
   while :; do
     read -rp "删除第几行？[1-${n}]（回车=取消）: " pick || die "输入中断"
     [[ -z "${pick}" ]] && return 0
@@ -2202,15 +2292,18 @@ user_do_switch() {
 }
 
 user_do_show_keys() {
-  local ak line i=0
+  local ak line perms i=0
   ak="$(ak_path)"
   [[ -n "${ak}" && -f "${ak}" ]] || { log "尚无 ${ak:-authorized_keys}"; return 0; }
-  printf '%s── %s ──%s\n' "${C_D}" "${ak}" "${C_0}"
+  ui_box_top "authorized_keys · ${ak}"
   while IFS= read -r line; do
     [[ -n "${line}" ]] || continue
-    i=$((i + 1)); printf '  %d) %s\n' "${i}" "${line}"
+    i=$((i + 1)); ui_box_item "${i}" "${line}"
   done < "${ak}"
-  printf '%s' "${C_D}"; ls -l "${ak}" 2>/dev/null || true; printf '%s' "${C_0}"
+  (( i > 0 )) || ui_box_line "${C_D}（文件为空）${C_0}"
+  perms="$(ls -l "${ak}" 2>/dev/null || true)"
+  [[ -n "${perms}" ]] && { ui_box_sec "文件权限"; ui_box_line "${C_D}${perms}${C_0}"; }
+  ui_box_end
 }
 
 _pad_col() {
@@ -2262,7 +2355,8 @@ user_do_overview() {   # 菜单 4 项 7：只读查看系统用户总览
   user_exists root && users+=("root")
   mapfile -t humans < <(human_users | LC_ALL=C sort)
   for u in "${humans[@]}"; do [[ -n "${u}" && "${u}" != "root" ]] && users+=("${u}"); done
-  printf '%s── 系统用户总览（只读） ──%s\n' "${C_B}" "${C_0}"
+  ui_box_top "系统用户总览（只读）"
+  ui_box_end
   (( ${#users[@]} > 0 )) || { log "未发现 root 或可登录普通用户"; return 0; }
   printf '  %s%s%s%s%s%s%s%s\n' \
     "$(_pad_col "用户名" 14)" "$(_pad_col "UID" 7)" "$(_pad_col "sudo组" 8)" "$(_pad_col "密码" 10)" \
@@ -2290,9 +2384,11 @@ user_do_delete() {   # 菜单 4 项 8：高危删除普通用户（含三道 fai
   local -a cands=() del_cmd=()
   mapfile -t cands < <(human_users | LC_ALL=C sort)
   (( ${#cands[@]} > 0 )) || { log "当前无可删除的可登录普通用户（已排除 root 与 UID < 1000 系统账号）"; return 0; }
-  printf '%s可删除的普通用户（已排除 root 与 UID < 1000 系统账号）：%s\n' "${C_B}" "${C_0}"
-  for c in "${cands[@]}"; do printf '  %d) %s (UID %s)\n' "${i}" "${c}" "$(id -u "${c}" 2>/dev/null || printf '?')"; i=$((i + 1)); done
-  ui_quit
+  ui_box_top "删除普通用户（高危）"
+  ui_box_line "${C_D}已排除 root 与 UID < 1000 系统账号${C_0}"
+  for c in "${cands[@]}"; do ui_box_item "${i}" "${c} (UID $(id -u "${c}" 2>/dev/null || printf '?'))"; i=$((i + 1)); done
+  ui_box_quit "取消"
+  ui_box_end
   ask_menu "选择要删除的普通用户" "${#cands[@]}" "取消"
   [[ "${UI_REPLY}" == "0" ]] && return 0
   target="${cands[UI_REPLY - 1]}"
@@ -2319,6 +2415,11 @@ user_do_delete() {   # 菜单 4 项 8：高危删除普通用户（含三道 fai
     fi
   fi
 
+  ui_gate_top "高危删除普通用户 · ${target}"
+  ui_gate_line "风险后果：账号 ${target} 将被立即删除，相关 sudoers 片段将被清理。"
+  ui_gate_line "若其仍在 sshd AllowUsers 中，需随后在主菜单 5 重新应用 SSH 加固。"
+  ui_gate_line "必做动作：确认该用户无需保留后再输入完整用户名 ${target}。"
+  ui_gate_end
   read -rp "高危操作：输入目标用户名 ${target} 全拼以确认删除（回车=取消）: " confirm_u || die "输入中断"
   [[ "${confirm_u}" == "${target}" ]] || { log "用户名不匹配，已取消删除 ${target}"; return 0; }
   ask_yesno "同时删除 ${target} 的主目录（默认保留）？" n && rm_home=1
@@ -2582,11 +2683,17 @@ ssh_harden() {   # ssh_harden <目标端口> [--key-verified]：写 drop-in + �
   if (( key_verified )) && [[ "${HARDEN_ALLOWUSERS}" != *" "* ]]; then
     log "第 4 步已验证 ${HARDEN_ALLOWUSERS%%@*} 密钥登录与 sudo，跳过重复闸门"
   else
+    ui_gate_top "禁密码前确认密钥登录"
+    ui_gate_line "风险后果：即将禁用 SSH 密码登录与 root 登录；若密钥不可用将被锁死。"
     if [[ "${HARDEN_ALLOWUSERS}" == *" "* ]]; then
+      ui_gate_line "必做动作：确认白名单用户（${HARDEN_ALLOWUSERS}）均可密钥登录且有 sudo。"
       gate1_prompt="已确认白名单用户（${HARDEN_ALLOWUSERS}）均可通过密钥登录且具备 sudo 权限吗？"
     else
+      ui_gate_line "必做动作：确认已用新终端验证 ${HARDEN_ALLOWUSERS%%@*} 密钥登录成功。"
       gate1_prompt="已用新终端验证过 ${HARDEN_ALLOWUSERS%%@*} 的密钥登录吗？"
     fi
+    ui_gate_line "恢复退路：若取消，脚本会还原 ${HARD} 且不重启 sshd。"
+    ui_gate_end
     if ! ask_yesno "${gate1_prompt}" n; then
       ssh_harden_restore_hard "${hard_existed}" "${prev_bak}"
       warn "先验证密钥登录再加固。已还原 ${HARD} 且未 reload ssh，当前 ssh 配置未变，可安全返回"
@@ -2615,11 +2722,17 @@ ssh_harden() {   # ssh_harden <目标端口> [--key-verified]：写 drop-in + �
 
   login_hint_user="${ADMIN_USER:-${HARDEN_ALLOWUSERS%% *}}"
   login_hint_user="${login_hint_user%%@*}"
-  printf '\n'
-  log "保持【本会话】不断开！请操作："
-  log "  1) 新开终端：ssh -p ${target} ${login_hint_user}@<host>  —— 必须密钥登录成功且 root 被拒"
-  if (( migration )); then log "  2) 同步云平台安全组：关 ${cur}、开 ${target}（只能你手动做）"
-  else log "  2) 确认云平台安全组已放行 ${target}（若已启用 ufw 则本机 ufw 已放行）"; fi
+  ui_gate_top "切端口后新终端验证"
+  ui_gate_line "风险后果：未确认前关闭旧会话或错配安全组会导致无法连接 VPS。"
+  ui_gate_line "必做动作：保持本会话不断开！立即新开终端执行："
+  ui_gate_line "  ssh -p ${target} ${login_hint_user}@<host>"
+  ui_gate_line "  确认密钥登录成功且 root 被拒。"
+  if (( migration )); then
+    ui_gate_line "安全组：同步云平台安全组，放行 ${target}、暂留 ${cur} 直至确认。"
+  else
+    ui_gate_line "安全组：确认云平台安全组已放行 ${target}（本机 UFW 已放行）。"
+  fi
+  ui_gate_end
   printf '\n'
 
   # 闸门二：新终端验证（铁律 3）
@@ -2716,7 +2829,12 @@ fw_do_status() {
 
 fw_do_allow() {
   local op ports protos src="" p proto
-  ui_item 1 "tcp"; ui_item 2 "udp"; ui_item 3 "tcp+udp"; ui_quit
+  ui_box_top "添加 UFW 放行规则"
+  ui_box_item 1 "tcp"
+  ui_box_item 2 "udp"
+  ui_box_item 3 "tcp+udp"
+  ui_box_quit
+  ui_box_end
   ask_menu "选择协议" 3
   op="${UI_REPLY}"
   [[ "${op}" == "0" ]] && return 0
@@ -2768,7 +2886,11 @@ fw_do_toggle() {
   local sshp
   fw_refresh
   if [[ "$(fw_state)" == "active" ]]; then
-    warn "禁用 ufw 后所有端口对公网暴露（只剩 sshd 自身策略）；重启后也不会自动启用"
+    ui_gate_top "禁用 UFW 防火墙"
+    ui_gate_line "风险后果：禁用后所有监听端口将对公网暴露（仅剩 sshd 自身策略）。"
+    ui_gate_line "且系统重启后 UFW 不会自动重新启用。"
+    ui_gate_line "必做动作：确认外部云安全组或替代防火墙已接管防护后再确认。"
+    ui_gate_end
     if ask_yesno "确认禁用 ufw？" n; then
       ufw disable || { die_action "禁用 ufw 失败"; return 0; }
       log "ufw 已禁用"
@@ -2792,12 +2914,21 @@ fw_do_toggle() {
 fw_do_default() {
   local dir="incoming" dir_cn="入站" val="deny"
   fw_refresh
-  log "当前默认策略：入站 $(fw_default_in) / 出站 $(fw_default_out)"
-  ui_item 1 "入站 incoming"; ui_item 2 "出站 outgoing"; ui_quit
+  ui_box_top "修改 UFW 默认策略"
+  ui_box_kv "当前策略" "入站 $(fw_default_in) / 出站 $(fw_default_out)"
+  ui_box_sec "选择方向"
+  ui_box_item 1 "入站 incoming"
+  ui_box_item 2 "出站 outgoing"
+  ui_box_quit
+  ui_box_end
   ask_menu "改哪一项" 2
   [[ "${UI_REPLY}" == "0" ]] && return 0
   [[ "${UI_REPLY}" == "2" ]] && { dir="outgoing"; dir_cn="出站"; }
-  ui_item 1 "allow（放行）"; ui_item 2 "deny（拒绝）"; ui_quit
+  ui_box_top "设置${dir_cn}默认策略"
+  ui_box_item 1 "allow（放行）"
+  ui_box_item 2 "deny（拒绝）"
+  ui_box_quit
+  ui_box_end
   ask_menu "设为" 2
   [[ "${UI_REPLY}" == "0" ]] && return 0
   [[ "${UI_REPLY}" == "1" ]] && val="allow"
@@ -2813,13 +2944,15 @@ fw_do_default() {
 fw_do_show_sshd() {
   local eff
   eff="$(ssh_eff)"
-  printf '%s── sshd 实际生效值（sshd -T）──%s\n' "${C_D}" "${C_0}"
+  ui_box_top "sshd 生效值与加固文件"
+  ui_box_sec "sshd 实际生效值（sshd -T）"
   if [[ -z "${eff}" ]]; then warn "sshd -T 失败，手动排查：sshd -T（常见：/run/sshd 缺失）"
   else printf '%s\n' "${eff}" | grep -E '^(port|permitrootlogin|passwordauthentication|pubkeyauthentication|permitemptypasswords|maxauthtries|allowusers|kbdinteractiveauthentication|challengeresponseauthentication) ' || true; fi
-  printf '\n%s── 加固文件 ──%s\n' "${C_D}" "${C_0}"
+  ui_box_sec "加固文件（${HARD}）"
   [[ -f "${HARD}" ]] && cat "${HARD}" || warn "未找到 ${HARD}（尚未执行加固）"
-  printf '\n%s── drop-in 覆盖检查 ──%s\n' "${C_D}" "${C_0}"
+  ui_box_sec "drop-in 覆盖检查"
   do_scan_dropins
+  ui_box_end
 }
 
 fw_do_change_port() {
@@ -2846,8 +2979,11 @@ fw_do_restore() {
     [[ -f "${d}/01-hardening.conf" ]] && backs+=("${d}")
   done < <(bk_list_dirs)
   (( ${#backs[@]} > 0 )) || { log "没有 01-hardening.conf 的备份（备份目录：${BK_ROOT}）"; return 0; }
-  printf '可用备份（新 → 旧）：\n'
-  for d in "${backs[@]}"; do printf '  %d) %s\n' "${i}" "${d}"; i=$((i + 1)); done
+  ui_box_top "从备份恢复 01-hardening.conf"
+  ui_box_line "${C_D}可用备份（新 -> 旧）${C_0}"
+  for d in "${backs[@]}"; do ui_box_item "${i}" "${d}"; i=$((i + 1)); done
+  ui_box_quit "返回"
+  ui_box_end
   ask_menu "恢复第几份？" "${#backs[@]}" "返回"
   [[ "${UI_REPLY}" == "0" ]] && return 0
   d="${backs[UI_REPLY - 1]}"
@@ -3017,17 +3153,19 @@ f2b_apply() {
 
 f2b_do_status() {
   local out
-  printf '%s── jail.local（%s）──%s\n' "${C_D}" "${JAIL}" "${C_0}"
+  ui_box_top "fail2ban 状态详情"
+  ui_box_sec "jail.local（${JAIL}）"
   [[ -f "${JAIL}" ]] && cat "${JAIL}" || warn "未找到 ${JAIL}（尚未应用配置）"
-  printf '\n%s── fail2ban-client status sshd ──%s\n' "${C_D}" "${C_0}"
+  ui_box_sec "fail2ban-client status sshd"
   if ! f2b_installed; then
     warn "未安装 fail2ban-client"
   else
     out="$(f2b_status_raw)"
     [[ -n "${out}" ]] && printf '%s\n' "${out}" || warn "查询失败：服务未运行或 sshd jail 未启用（systemctl status fail2ban）"
   fi
-  printf '\n%s── 服务日志（最近 20 行）──%s\n' "${C_D}" "${C_0}"
+  ui_box_sec "服务日志（最近 20 行）"
   journalctl -u fail2ban -n 20 --no-pager 2>/dev/null || warn "无日志输出（journalctl 不可用）"
+  ui_box_end
 }
 
 f2b_do_params() {
@@ -3051,7 +3189,11 @@ f2b_do_ban() {
   if ! f2b_installed || ! fail2ban-client status sshd >/dev/null 2>&1; then
     warn "fail2ban 未运行或 sshd jail 未启用，先应用配置"; return 0
   fi
-  ui_item 1 "封禁 IP（IPv4 / IPv6）"; ui_item 2 "解封 IP（IPv4 / IPv6）"; ui_quit
+  ui_box_top "fail2ban 封禁 / 解封 IP"
+  ui_box_item 1 "封禁 IP（IPv4 / IPv6）"
+  ui_box_item 2 "解封 IP（IPv4 / IPv6）"
+  ui_box_quit
+  ui_box_end
   ask_menu "选择操作" 2
   op="${UI_REPLY}"
   [[ "${op}" == "0" ]] && return 0
@@ -3071,13 +3213,15 @@ f2b_do_ignoreip() {
   f2b_installed || { warn "fail2ban 尚未安装：请先选 1 安装并初始化"; return 0; }
 
   mapfile -t tokens < <(f2b_ignoreip_tokens)
-  printf '当前白名单（%s）：\n' "${JAIL}"
-  if (( ${#tokens[@]} > 0 )); then printf '  %s\n' "${tokens[*]}"
-  else printf '  未显式配置（fail2ban 默认放行回环 127.0.0.1/8 ::1）\n'; fi
-
-  ui_item 1 "添加白名单 IP / CIDR（支持 IPv4 与 IPv6）"
-  ui_item 2 "移除白名单条目"
-  ui_quit "返回 fail2ban 菜单"
+  ui_box_top "fail2ban 白名单（ignoreip）"
+  ui_box_sec "当前白名单（${JAIL}）"
+  if (( ${#tokens[@]} > 0 )); then ui_box_line "${tokens[*]}"
+  else ui_box_line "${C_D}未显式配置（fail2ban 默认放行回环 127.0.0.1/8 ::1）${C_0}"; fi
+  ui_box_sec "操作"
+  ui_box_item 1 "添加白名单 IP / CIDR（支持 IPv4 与 IPv6）"
+  ui_box_item 2 "移除白名单条目"
+  ui_box_quit "返回 fail2ban 菜单"
+  ui_box_end
   ask_menu "选择白名单操作" 2 "返回 fail2ban 菜单"
   op="${UI_REPLY}"
   [[ "${op}" == "0" ]] && return 0
@@ -3094,8 +3238,10 @@ f2b_do_ignoreip() {
     msg="已更新白名单：${new_ignore}"
   else
     (( ${#tokens[@]} > 0 )) || { log "当前 ${JAIL} 未配置自定义 ignoreip 条目，无需移除"; return 0; }
-    printf '当前白名单条目：\n'
-    for tok in "${tokens[@]}"; do printf '  %d) %s\n' "${i}" "${tok}"; i=$((i + 1)); done
+    ui_box_top "移除白名单条目"
+    for tok in "${tokens[@]}"; do ui_box_item "${i}" "${tok}"; i=$((i + 1)); done
+    ui_box_quit "取消"
+    ui_box_end
     ask_menu "选择要移除的条目" "${#tokens[@]}" "取消"
     pick="${UI_REPLY}"
     [[ "${pick}" == "0" ]] && return 0
@@ -3185,9 +3331,9 @@ SWAP_FSTAB_BAK_COUNT=0
 SWAP_FSTAB_BASELINE=0
 
 swap_info() { printf '%s\n' "$*"; }
-swap_ok()   { printf '%s%s%s\n' "${C_G}" "$*" "${C_0}"; }
-swap_warn() { printf '%s%s[警告]%s %s\n' "${C_Y}" "${C_B}" "${C_0}" "$*" >&2; }
-swap_err()  { printf '%s%s[错误]%s %s\n' "${C_R}" "${C_B}" "${C_0}" "$*" >&2; }
+swap_ok()   { printf '  %s\n' "$(ui_badge ok "$*")"; }
+swap_warn() { printf '  %s\n' "$(ui_badge warn "$*")" >&2; }
+swap_err()  { printf '  %s\n' "$(ui_badge err "$*")" >&2; }
 swap_die()  { swap_err "$*"; exit 1; }
 
 swap_cleanup() {
@@ -3316,20 +3462,34 @@ swap_status_line() {
 
 swap_do_status() {
   local -a files entries
-  printf '\n%s========== Swap 状态 ==========%s\n' "${C_B}" "${C_0}"
-  swap_info "内存使用:"; swap_show_free_h; echo
+  local line
+  ui_box_top "Swap 状态"
+  ui_box_sec "内存使用"
+  while IFS= read -r line; do ui_box_line "${line#  }"; done < <(swap_show_free_h)
   mapfile -t files < <(swap_active_files)
-  if ((${#files[@]} > 0)); then swap_info "已启用的 swap:"; swapon --show | sed 's/^/  /'
-  else swap_info "已启用的 swap: 无"; fi
-  echo
-  if [[ -f "${SWAP_SYSCTL_CONF}" ]]; then swap_info "swappiness 当前值: $(swap_get_swappiness)（配置文件: ${SWAP_SYSCTL_CONF}）"
-  else swap_info "swappiness 当前值: $(swap_get_swappiness)（无独立配置文件，使用系统默认）"; fi
-  echo
+  ui_box_sec "已启用的 swap"
+  if ((${#files[@]} > 0)); then
+    while IFS= read -r line; do ui_box_line "${line}"; done < <(swapon --show)
+  else
+    ui_box_line "${C_D}无${C_0}"
+  fi
+  ui_box_sec "swappiness"
+  if [[ -f "${SWAP_SYSCTL_CONF}" ]]; then
+    ui_box_kv "当前值" "$(swap_get_swappiness)（配置文件: ${SWAP_SYSCTL_CONF}）"
+  else
+    ui_box_kv "当前值" "$(swap_get_swappiness)（无独立配置文件，使用系统默认）"
+  fi
   mapfile -t entries < <(swap_fstab_entries)
-  if ((${#entries[@]} > 0)); then swap_info "fstab 中的 swap 条目:"; printf '  %s\n' "${entries[@]}"
-  else swap_info "fstab 中的 swap 条目: 无"; fi
-  echo
-  swap_info "根分区空间:"; df -h / | sed -n '2p' | sed 's/^/  /'
+  ui_box_sec "fstab 中的 swap 条目"
+  if ((${#entries[@]} > 0)); then
+    for line in "${entries[@]}"; do ui_box_line "${line}"; done
+  else
+    ui_box_line "${C_D}无${C_0}"
+  fi
+  ui_box_sec "根分区空间"
+  line="$(df -h / | sed -n '2p')"
+  [[ -n "${line}" ]] && ui_box_line "${line}" || ui_box_line "${C_D}不可用${C_0}"
+  ui_box_end
 }
 
 _swap_create_core() {   # _swap_create_core <路径> <MB> <文件系统类型>
@@ -3383,16 +3543,23 @@ swap_do_create() {
   size_opts+=("自定义大小")
 
   while true; do
-    printf '\n%s请选择 Swap 大小（物理内存: %s）%s\n' "${C_B}" "$(swap_get_mem_h)" "${C_0}"
-    for i in "${!size_opts[@]}"; do printf '  %d) %s\n' "$((i + 1))" "${size_opts[$i]}"; done
-    printf '请输入编号 [1-%d]（回车=取消）: ' "${#size_opts[@]}"
+    ui_box_top "选择 Swap 大小"
+    ui_box_kv "物理内存" "$(swap_get_mem_h)"
+    ui_box_sec "可选容量"
+    for i in "${!size_opts[@]}"; do ui_box_item "$((i + 1))" "${size_opts[$i]}"; done
+    ui_box_quit "取消"
+    ui_box_end
+    printf '请输入编号 [0-%d]（回车=取消）: ' "${#size_opts[@]}"
     read -r input || swap_die "输入中断，退出"
     input="${input//[[:space:]]/}"
     [[ -n "${input}" ]] || { swap_info "已取消。"; return 0; }
-    if [[ "${input}" =~ ^[0-9]+$ ]] && (( 10#${input} >= 1 && 10#${input} <= ${#size_opts[@]} )); then
-      size_label="${size_opts[10#${input} - 1]}"; break
+    if [[ "${input}" =~ ^[0-9]+$ ]]; then
+      if (( 10#${input} == 0 )); then swap_info "已取消。"; return 0; fi
+      if (( 10#${input} >= 1 && 10#${input} <= ${#size_opts[@]} )); then
+        size_label="${size_opts[10#${input} - 1]}"; break
+      fi
     fi
-    swap_warn "无效输入: ${input}（请输入 1-${#size_opts[@]} 的编号）"
+    swap_warn "无效输入: ${input}（请输入 0-${#size_opts[@]} 的编号）"
   done
   case "${size_label}" in
     "1G"*) size_mb=1024 ;; "2G"*) size_mb=2048 ;; "4G"*) size_mb=4096 ;; "8G"*) size_mb=8192 ;;
@@ -3436,10 +3603,12 @@ swap_do_create() {
     new_sw=$SWAP_ANSWER
   fi
 
-  printf '\n%s== 即将执行 ==%s\n  Swap 文件:   %s (%sM)\n  文件系统:    %s\n  开机持久化:  写入 %s\n' \
-    "${C_B}" "${C_0}" "${path}" "${size_mb}" "${fstype:-未知}" "${SWAP_FSTAB}"
-  [[ -n "${new_sw}" ]] && printf '  swappiness:  %s -> %s\n' "${cur_sw}" "${new_sw}"
-  printf '%s=============%s\n' "${C_B}" "${C_0}"
+  ui_box_top "即将执行"
+  ui_box_kv "Swap 文件"  "${path} (${size_mb}M)" 12
+  ui_box_kv "文件系统"   "${fstype:-未知}" 12
+  ui_box_kv "开机持久化" "写入 ${SWAP_FSTAB}" 12
+  [[ -n "${new_sw}" ]] && ui_box_kv "swappiness" "${cur_sw} -> ${new_sw}" 12
+  ui_box_end
   ask_yesno "确认执行？" y || { swap_info "已取消。"; return 0; }
 
   _swap_create_core "${path}" "${size_mb}" "${fstype}"
@@ -3449,10 +3618,12 @@ swap_do_create() {
 
 swap_do_swappiness() {
   local cur val
-  printf '\n%s========== 调整 swappiness ==========%s\n' "${C_B}" "${C_0}"
   cur=$(swap_get_swappiness)
-  swap_info "当前值: ${cur}（0 = 尽量不用 swap，100 = 积极使用；VPS 一般推荐 10）"
-  [[ -f "${SWAP_SYSCTL_CONF}" ]] && swap_info "配置文件: ${SWAP_SYSCTL_CONF}" || swap_info "尚无独立配置文件，将创建: ${SWAP_SYSCTL_CONF}"
+  ui_box_top "调整 swappiness"
+  ui_box_kv "当前值" "${cur}（0 = 尽量不用 swap，100 = 积极使用；VPS 一般推荐 10）"
+  if [[ -f "${SWAP_SYSCTL_CONF}" ]]; then ui_box_kv "配置文件" "${SWAP_SYSCTL_CONF}"
+  else ui_box_kv "配置文件" "尚无独立配置文件，将创建: ${SWAP_SYSCTL_CONF}"; fi
+  ui_box_end
   swap_ask_value "新的 swappiness 值 0-100" "${SWAP_SWAPPINESS_RE}" "$(swap_get_swappiness_default)"
   val=$SWAP_ANSWER
   [[ "${val}" != "$(swap_get_swappiness)" ]] || { swap_info "与当前值相同，未修改。"; return 0; }
@@ -3463,7 +3634,8 @@ swap_do_swappiness() {
 swap_do_delete() {
   local -a files
   local f prompt
-  printf '\n%s========== 关闭并删除 Swap ==========%s\n' "${C_B}" "${C_0}"
+  ui_box_top "关闭并删除 Swap"
+  ui_box_end
   mapfile -t files < <(swap_active_files)
   while read -r f; do
     [[ -n "${f}" && -f "${f}" ]] || continue
@@ -3489,14 +3661,19 @@ swap_do_delete() {
 swap_menu() {
   local swap_pick
   while true; do
-    scr_clear; ui_rule
-    printf '%s Swap 管理%s\n' "${C_B}" "${C_0}"
-    ui_sep; printf '  %s\n' "$(swap_status_line)"; ui_sep
-    ui_item 1 "查看 Swap 状态"
-    ui_item 2 "创建 / 替换 Swap"
-    ui_item 3 "调整 swappiness"
-    ui_item 4 "关闭并删除 Swap"
-    ui_quit; ui_sep
+    scr_clear
+    ui_box_top "Swap 管理"
+    ui_box_sec "当前状态"
+    ui_box_kv "内存"       "$(swap_get_mem_h)" 11
+    ui_box_kv "Swap"       "$(swap_summary)" 11
+    ui_box_kv "swappiness" "$(swappiness_now)" 11
+    ui_box_sec "操作"
+    ui_box_item 1 "查看 Swap 状态"
+    ui_box_item 2 "创建 / 替换 Swap"
+    ui_box_item 3 "调整 swappiness"
+    ui_box_item 4 "关闭并删除 Swap"
+    ui_box_quit
+    ui_box_end
     while :; do
       printf '请选择操作 [0-4]（回车=返回主菜单）: '
       read -r swap_pick || swap_die "输入中断，退出"
@@ -3577,10 +3754,12 @@ EOF
 }
 
 bbr_do_show() {
-  printf '%s── 当前 sysctl 值 ──%s\n' "${C_D}" "${C_0}"
+  ui_box_top "网络与 BBR 只读状态"
+  ui_box_sec "当前 sysctl 值"
   sysctl net.ipv4.tcp_congestion_control net.core.default_qdisc 2>/dev/null || warn "sysctl 查询失败"
-  printf '\n%s── %s ──%s\n' "${C_D}" "${BBR_CONF}" "${C_0}"
+  ui_box_sec "${BBR_CONF}"
   [[ -f "${BBR_CONF}" ]] && cat "${BBR_CONF}" || warn "未找到 ${BBR_CONF}（本程序不写入该文件；若已按外部说明自行应用，请确认路径）"
+  ui_box_end
 }
 
 gai_write_pref() {   # gai_write_pref <1=IPv4优先 | 0=恢复默认>
@@ -3647,11 +3826,11 @@ V_RED=0
 V_YEL=0
 V_OK=0
 declare -a V_LINES=()
-chk_ok()    { V_OK=$((V_OK+1));  V_LINES+=("✓ $*"); printf '  %s✓%s %s\n' "${C_G}" "${C_0}" "$*"; }
-chk_bad()   { V_RED=$((V_RED+1)); V_LINES+=("✗ $*"); printf '  %s✗%s %s\n' "${C_R}" "${C_0}" "$*"; }
-chk_warn()  { V_YEL=$((V_YEL+1)); V_LINES+=("! $*"); printf '  %s!%s %s\n' "${C_Y}" "${C_0}" "$*"; }
+chk_ok()    { V_OK=$((V_OK+1));  V_LINES+=("[OK] $*"); printf '  %s[OK]%s %s\n' "${C_G}" "${C_0}" "$*"; }
+chk_bad()   { V_RED=$((V_RED+1)); V_LINES+=("[X] $*");  printf '  %s[X]%s %s\n' "${C_R}" "${C_0}" "$*"; }
+chk_warn()  { V_YEL=$((V_YEL+1)); V_LINES+=("[!] $*");  printf '  %s[!]%s %s\n' "${C_Y}" "${C_0}" "$*"; }
 
-run_verify() {
+_run_verify_body() {
   # 只读：全部结论来自当前系统状态，不从任何缓存推断历史端口/历史选择
   local eff actual pwd_auth root_login allow_users jail_raw j_port cc disk_usage
   V_RED=0; V_YEL=0; V_OK=0; V_LINES=()
@@ -3778,6 +3957,16 @@ EOF
   log "无红灯。核对报告后在云平台创建最终 Snapshot。"
 }
 
+run_verify() {
+  if _ui_can_page; then
+    local out="" rc=0
+    out="$(_run_verify_body 2>&1)" || rc=$?
+    ui_page_text "${out}"
+    return "${rc}"
+  fi
+  _run_verify_body
+}
+
 _print_indented_block() {
   local line
   [[ -n "$1" ]] || return 0
@@ -3787,8 +3976,9 @@ _print_indented_block() {
 }
 _diag_sec() { printf '\n%s[%s]%s\n' "${C_D}" "$1" "${C_0}"; }
 
-run_sysinfo() {
-  printf '%s── 本机硬件、流量与监听端口概览（只读） ──%s\n' "${C_B}" "${C_0}"
+_run_sysinfo_body() {
+  ui_box_top "本机硬件、流量与监听端口概览（只读）"
+  ui_box_end
   _diag_sec "系统与硬件"
   ui_kv "主机名"   "$(sys_hostname)"
   ui_kv "发行版"   "$(sys_os_pretty)"
@@ -3810,39 +4000,66 @@ run_sysinfo() {
   printf '  当前监听端口（ss -tulnp）：\n';   _print_indented_block "$(sys_listen_ports)"
 }
 
-run_service_audit() {
-  printf '%s── 服务异常与登录审计排障（只读） ──%s\n' "${C_B}" "${C_0}"
+run_sysinfo() {
+  if _ui_can_page; then
+    local out=""
+    out="$(_run_sysinfo_body)" || true
+    ui_page_text "${out}"
+    return 0
+  fi
+  _run_sysinfo_body
+}
+
+_run_service_audit_body() {
+  ui_box_top "服务异常与登录审计排障（只读）"
+  ui_box_end
   _diag_sec "失败的 systemd 单元（systemctl --failed）"; _print_indented_block "$(diag_failed_units)"
   _diag_sec "关键服务状态";                              _print_indented_block "$(diag_key_services)"
   _diag_sec "近期登录记录（last -n 10）";                _print_indented_block "$(diag_last_logins)"
   _diag_sec "近期失败登录（lastb -n 10）";               _print_indented_block "$(diag_lastb_failures)"
   _diag_sec "近期 SSH 认证失败日志（journalctl）";       _print_indented_block "$(diag_ssh_auth_journal)"
-  printf '\n  %s提示：如需查看指定服务完整近期日志，可返回选「5) 按服务名查看近期日志」。%s\n' "${C_D}" "${C_0}"
+  printf '\n  %s提示：如需查看指定服务完整近期日志，可返回选「[5] 按服务名查看近期日志」。%s\n' "${C_D}" "${C_0}"
+}
+
+run_service_audit() {
+  if _ui_can_page; then
+    local out=""
+    out="$(_run_service_audit_body)" || true
+    ui_page_text "${out}"
+    return 0
+  fi
+  _run_service_audit_body
 }
 
 run_unit_journal() {
-  local unit out="" rc=0
-  printf '%s── 按服务名查看近期日志（journalctl，只读） ──%s\n' "${C_B}" "${C_0}"
+  local unit out="" rc=0 body=""
+  ui_box_top "按服务名查看近期日志（journalctl，只读）"
+  ui_box_end
   if ! command -v journalctl >/dev/null 2>&1 || ! systemd_present; then
     warn "未检测到运行中的 systemd 或 journalctl，无法查看服务日志"; return 0
   fi
   printf '  常见服务：ssh、ufw、fail2ban、unattended-upgrades、cron\n'
   unit="$(ask_input_opt "输入服务单元名（如 ssh、fail2ban、nginx）" v_unit_name "取消")" || { die_action "输入中断"; return 1; }
   [[ -n "${unit}" ]] || { log "已取消查看日志"; return 0; }
-  _diag_sec "journalctl -u ${unit} -n 50 --no-pager"
   out="$(LC_ALL=C journalctl -u "${unit}" -n 50 --no-pager 2>&1)" || rc=$?
   out="${out//$'\r'/}"
   if (( rc != 0 )); then
+    _diag_sec "journalctl -u ${unit} -n 50 --no-pager"
     warn "journalctl 查询 ${unit} 返回异常（exit ${rc}）"
-    [[ -n "${out}" ]] && _print_indented_block "${out}"
+    [[ -n "${out}" ]] && ui_page_text "$(_print_indented_block "${out}")"
     return 0
   fi
-  [[ -n "${out}" ]] && _print_indented_block "${out}" || printf '  无日志记录（%s）\n' "${unit}"
+  body="$(
+    _diag_sec "journalctl -u ${unit} -n 50 --no-pager"
+    [[ -n "${out}" ]] && _print_indented_block "${out}" || printf '  无日志记录（%s）\n' "${unit}"
+  )"
+  ui_page_text "${body}"
 }
 
 run_disk_scan() {
   local target rc=0
-  printf '%s── 磁盘大目录定位（ncdu / du，只读） ──%s\n' "${C_B}" "${C_0}"
+  ui_box_top "磁盘大目录定位（ncdu / du，只读）"
+  ui_box_end
   printf '  常用目录：/、/var、/home、/root、/usr\n'
   target="$(ask_input_def "扫描目录路径" v_scan_path "/")" || { die_action "输入中断"; return 1; }
   if command -v ncdu >/dev/null 2>&1; then
@@ -3859,7 +4076,8 @@ run_disk_scan() {
 
 run_cron_audit() {
   auto_detect_admin
-  printf '%s── 定时任务总览（timers / cron，只读） ──%s\n' "${C_B}" "${C_0}"
+  ui_box_top "定时任务总览（timers / cron，只读）"
+  ui_box_end
   _diag_sec "systemd timers（systemctl list-timers --all）"; _print_indented_block "$(diag_timers)"
   _diag_sec "root crontab（crontab -u root -l）";             _print_indented_block "$(diag_user_crontab root)"
   _diag_sec "当前管理员 crontab"
@@ -3873,7 +4091,8 @@ run_cron_audit() {
 }
 
 run_proc_oom() {
-  printf '%s── 进程资源 Top 与 OOM Killer 排查（只读） ──%s\n' "${C_B}" "${C_0}"
+  ui_box_top "进程资源 Top 与 OOM Killer 排查（只读）"
+  ui_box_end
   _diag_sec "内存占用 Top 10 进程（ps --sort=-%mem）";        _print_indented_block "$(diag_top_mem)"
   _diag_sec "CPU 占用 Top 10 进程（ps --sort=-%cpu）";         _print_indented_block "$(diag_top_cpu)"
   _diag_sec "内核 OOM Killer 记录（journalctl -k / dmesg）";   _print_indented_block "$(diag_oom_events)"
@@ -3920,11 +4139,9 @@ bk_restore_hint() {
   esac
 }
 
-bk_inspect_file() {
-  local bak_file="$1" mode="${2:-diff}"
-  local live_file bak_link live_link diff_out="" diff_rc=0
-  [[ -e "${bak_file}" || -L "${bak_file}" ]] || { warn "备份文件不存在：${bak_file}"; return 1; }
-  live_file="$(bk_target_path "${bak_file}")"
+_bk_inspect_file_body() {
+  local bak_file="$1" mode="$2" live_file="$3"
+  local bak_link live_link diff_out="" diff_rc=0
 
   printf '\n  备份文件：%s\n' "${bak_file}"
   printf '  目标路径：%s\n' "${live_file:-未知（需人工确认所属路径）}"
@@ -3961,7 +4178,7 @@ bk_inspect_file() {
       printf '\n  对比结果：备份与当前系统文件完全一致（无差异）\n'
     elif (( diff_rc == 1 )); then
       _diag_sec "unified diff: 备份 (-) vs 当前系统 (+)"
-      printf '%s\n' "${diff_out}"
+      printf '%s\n' "${diff_out}" | ui_color_diff
     else
       warn "diff 对比返回异常（exit ${diff_rc}），以下展示输出与备份文件内容"
       [[ -n "${diff_out}" ]] && _print_indented_block "${diff_out}"
@@ -3971,22 +4188,38 @@ bk_inspect_file() {
   bk_restore_hint "${bak_file}" "${live_file}"
 }
 
+bk_inspect_file() {
+  local bak_file="$1" mode="${2:-diff}" live_file out=""
+  [[ -e "${bak_file}" || -L "${bak_file}" ]] || { warn "备份文件不存在：${bak_file}"; return 1; }
+  live_file="$(bk_target_path "${bak_file}")"
+  if _ui_can_page; then
+    out="$(_bk_inspect_file_body "${bak_file}" "${mode}" "${live_file}" 2>&1)" || true
+    ui_page_text "${out}"
+    return 0
+  fi
+  _bk_inspect_file_body "${bak_file}" "${mode}" "${live_file}"
+}
+
 run_backup_browser() {
   local -a dirs=() files=()
   local d f fname fnames dir file i
-  printf '%s── 备份浏览与差异对比中心（只读） ──%s\n' "${C_B}" "${C_0}"
+  ui_box_top "备份浏览与差异对比中心（只读）"
+  ui_box_end
   mapfile -t dirs < <(bk_list_dirs)
   (( ${#dirs[@]} > 0 )) || { log "暂无有效备份快照（目录 ${BK_ROOT} 不存在或无 YYYYmmdd-HHMMSS 备份）"; return 0; }
 
   while :; do
-    printf '\n可用备份快照（新 -> 旧，目录：%s）：\n' "${BK_ROOT}"
+    ui_box_top "可用备份快照（新 -> 旧）"
+    ui_box_line "${C_D}目录：${BK_ROOT}${C_0}"
     i=1
     for d in "${dirs[@]}"; do
       fnames=""
       while IFS= read -r fname; do [[ -n "${fname}" ]] && fnames+="${fnames:+, }$(basename "${fname}")"; done < <(bk_list_files "${d}")
-      printf '  %d) %s  [%s]\n' "${i}" "$(basename "${d}")" "${fnames:-空目录}"
+      ui_box_item "${i}" "$(basename "${d}")  [${fnames:-空目录}]"
       i=$((i + 1))
     done
+    ui_box_quit "返回"
+    ui_box_end
     ask_menu "选择备份时间戳" "${#dirs[@]}" "返回"
     [[ "${UI_REPLY}" == "0" ]] && return 0
     dir="${dirs[$((UI_REPLY - 1))]}"
@@ -3994,18 +4227,22 @@ run_backup_browser() {
     while :; do
       mapfile -t files < <(bk_list_files "${dir}")
       (( ${#files[@]} > 0 )) || { warn "该备份目录为空：$(basename "${dir}")"; break; }
-      printf '\n备份目录 %s 中的文件：\n' "$(basename "${dir}")"
+      ui_box_top "备份目录：$(basename "${dir}")"
       i=1
-      for f in "${files[@]}"; do printf '  %d) %s -> %s\n' "${i}" "$(basename "${f}")" "$(bk_target_path "${f}" || printf '需人工确认目标路径')"; i=$((i + 1)); done
+      for f in "${files[@]}"; do ui_box_item "${i}" "$(basename "${f}") -> $(bk_target_path "${f}" || printf '需人工确认目标路径')"; i=$((i + 1)); done
+      ui_box_quit "返回快照列表"
+      ui_box_end
       ask_menu "选择文件" "${#files[@]}" "返回快照列表"
       [[ "${UI_REPLY}" == "0" ]] && break
       file="${files[$((UI_REPLY - 1))]}"
 
       while :; do
-        printf '\n已选文件：%s\n' "${file}"
-        ui_item 1 "与当前系统配置对比（diff -u + 人工恢复命令）"
-        ui_item 2 "查看备份文件完整内容（+ 人工恢复命令）"
-        ui_quit "返回文件列表"
+        ui_box_top "已选文件：$(basename "${file}")"
+        ui_box_line "${C_D}${file}${C_0}"
+        ui_box_item 1 "与当前系统配置对比（diff -u + 人工恢复命令）"
+        ui_box_item 2 "查看备份文件完整内容（+ 人工恢复命令）"
+        ui_box_quit "返回文件列表"
+        ui_box_end
         ask_menu "选择操作" 2 "返回文件列表"
         case "${UI_REPLY}" in
           0) break ;;
@@ -4052,7 +4289,7 @@ verify_menu() {
     case "${UI_REPLY}" in
       0) return 0 ;;
       1) act run_verify || true ;;
-      2) [[ -f "${REPORT}" ]] && cat "${REPORT}" || warn "报告尚未生成" ;;
+      2) [[ -f "${REPORT}" ]] && ui_pager < "${REPORT}" || warn "报告尚未生成" ;;
       3) act run_sysinfo || true ;;
       4) act run_service_audit || true ;;
       5) act run_unit_journal || true ;;
@@ -4089,12 +4326,16 @@ timezone_do_set() {
   local current tz backup_dir i label bak_path
   local -a zones=("Asia/Shanghai" "UTC" "Asia/Tokyo" "Asia/Singapore" "Europe/London" "America/New_York")
   current="$(cur_tz)"
-  printf '当前时区：%s\n常用时区：\n' "${current}"
+  ui_box_top "修改时区"
+  ui_box_kv "当前时区" "${current}"
+  ui_box_sec "常用时区"
   for i in "${!zones[@]}"; do
     label="${zones[i]}"; (( i == 0 )) && label+="（推荐）"
-    printf '  %d) %s\n' "$((i + 1))" "${label}"
+    ui_box_item "$((i + 1))" "${label}"
   done
-  printf '  7) 自定义时区（输入 IANA 名称，如 America/Los_Angeles）\n'
+  ui_box_item 7 "自定义时区（输入 IANA 名称，如 America/Los_Angeles）"
+  ui_box_quit "取消"
+  ui_box_end
   ask_menu "选择时区" 7 "取消"
   [[ "${UI_REPLY}" == "0" ]] && { log "已取消时区修改"; return 0; }
   if [[ "${UI_REPLY}" == "7" ]]; then
@@ -4261,12 +4502,13 @@ do_standard_init() {
   cur="$(sshd_port)"
   printf '  SSH 端口： %s\n\n' "${cur:-$(ui_no '未知（sshd -T 失败）')}"
   printf '  %s在开始前请确认：%s\n' "${C_Y}" "${C_0}"
-  printf '    1) 已在云平台创建初始 Snapshot（锁死后唯一退路）\n'
-  printf '    2) 已知晓云平台安全组当前放行的 SSH 端口\n'
-  printf '    3) 本地已准备好 SSH 密钥\n'
+  printf '    [1] 已在云平台创建初始 Snapshot（锁死后唯一退路）\n'
+  printf '    [2] 已知晓云平台安全组当前放行的 SSH 端口\n'
+  printf '    [3] 本地已准备好 SSH 密钥\n'
   ask_yesno "以上三项都已确认，开始系统修改？" n || return 1
   if (( change_sources )); then
-    printf '\n%s== 可选准备步骤 · 系统换源 ==%s\n' "${C_B}" "${C_0}"
+    ui_box_top "可选准备步骤 · 系统换源"
+    ui_box_end
     mirror_instructions
     if ask_yesno "已阅读以上免责声明并自愿承担风险，是否立即执行换源命令？" n; then
       mirror_execute_linuxmirrors || { flow_abort "换源脚本未成功完成，未继续系统更新"; return 1; }
@@ -4276,6 +4518,7 @@ do_standard_init() {
         || { flow_abort "未确认换源完成，未继续系统更新"; return 1; }
     fi
   fi
+  ui_step_done 1 9 "环境概览与云平台确认"
 
   # ---- 步骤 2：系统更新与基础工具 ----
   step_banner 2 "系统更新与基础工具"
@@ -4285,6 +4528,7 @@ do_standard_init() {
   base_do_extra        || { flow_abort "可选工具安装失败，未继续后续步骤"; return 1; }
   ua_enable            || { flow_abort "自动安全更新启用失败，未继续后续步骤"; return 1; }
   maybe_reboot
+  ui_step_done 2 9 "系统更新与基础工具"
 
   # ---- 步骤 3：时区与 NTP ----
   step_banner 3 "时区与 NTP"
@@ -4298,9 +4542,9 @@ do_standard_init() {
     timezone_valid "${tz}" || { flow_abort "当前时区无效或无法读取；请回主菜单 3 设置有效时区后重跑"; return 1; }
   fi
   if ntp_active; then
-    printf '  NTP： %s\n' "$(ui_yes 'active ✓')"; log "有效时区与 NTP 已满足"
+    printf '  NTP： %s\n' "$(ui_badge ok "active")"; log "有效时区与 NTP 已满足"
   else
-    printf '  NTP： %s\n' "$(ui_no '未激活 ⚠')"
+    printf '  NTP： %s\n' "$(ui_badge warn "未激活")"
     warn "本程序不修改 NTP。可回主菜单 3（项 3）启用修复，或在另一个终端处理并检查 timedatectl。"
     scr_pause "完成后按回车重新检测（Ctrl-C 中止）…"
     ntp_active || { flow_abort "NTP 仍未 active，未继续后续步骤"; return 1; }
@@ -4321,6 +4565,7 @@ do_standard_init() {
       warn "已跳过 ${HOSTS_FILE} 同步（可稍后在菜单 3 修改主机名并同步 hosts）"
     fi
   fi
+  ui_step_done 3 9 "时区与 NTP"
 
   # ---- 步骤 4：管理员账号、密码、sudo、公钥 ----
   step_banner 4 "管理员账号与密钥"
@@ -4378,10 +4623,14 @@ do_standard_init() {
   fi
   cur="$(sshd_port)"
   [[ -n "${cur}" ]] || { flow_abort "无法读取当前 SSH 端口，未继续管理员登录验证"; return 1; }
-  printf '\n  %s闸门：%s保持当前 root 会话开启；在新终端执行：\n' "${C_Y}" "${C_0}"
-  printf '    ssh -o PreferredAuthentications=publickey -o PasswordAuthentication=no -p %s %s@<host>\n' "${cur}" "${ADMIN_USER}"
-  printf '  密钥认证成功后，在新终端执行 sudo -v；命令退出码为 0 才通过。密码提示属于 sudo，不是 SSH 登录密码回退。\n'
+  ui_gate_top "验证管理员密钥登录与 sudo"
+  ui_gate_line "风险后果：未验证即进入第 5 步禁密码/限 AllowUsers 可能导致锁死。"
+  ui_gate_line "必做动作：保持当前 root 会话开启，在新终端执行："
+  ui_gate_line "  ssh -o PreferredAuthentications=publickey -o PasswordAuthentication=no -p ${cur} ${ADMIN_USER}@<host>"
+  ui_gate_line "  登录成功后执行 sudo -v，退出码为 0 才通过（sudo 密码非 SSH 密码）。"
+  ui_gate_end
   ask_yesno "已用上述命令通过密钥登录，并以 sudo -v 验证 sudo？" n || { flow_abort "未确认密钥登录与 sudo 均可用，未继续 UFW/SSH 加固"; return 1; }
+  ui_step_done 4 9 "管理员账号与密钥"
 
   # ---- 步骤 5：UFW 先于 sshd ----
   step_banner 5 "UFW 与 SSH 加固"
@@ -4396,6 +4645,7 @@ do_standard_init() {
   fi
   fw_prepare_for_ssh "${cur}" "${target}" || return 1
   ssh_harden "${target}" --key-verified || { flow_abort "SSH 加固未通过闸门，未继续 fail2ban"; return 1; }
+  ui_step_done 5 9 "UFW 与 SSH 加固"
 
   # ---- 步骤 6：fail2ban ----
   step_banner 6 "fail2ban"
@@ -4404,6 +4654,7 @@ do_standard_init() {
   else
     f2b_apply || { flow_abort "fail2ban 未就绪或 jail 端口不一致，未继续后续步骤"; return 1; }
   fi
+  ui_step_done 6 9 "fail2ban"
 
   # ---- 步骤 7：Swap ----
   step_banner 7 "Swap"
@@ -4422,6 +4673,7 @@ do_standard_init() {
       log "跳过 Swap（内存充裕时可接受）"
     fi
   fi
+  ui_step_done 7 9 "Swap"
 
   # ---- 步骤 8：BBR（只读） ----
   step_banner 8 "BBR 与 TCP 调优"
@@ -4433,6 +4685,7 @@ do_standard_init() {
   else
     log "跳过 BBR（本程序不写入任何 sysctl 调优参数）"
   fi
+  ui_step_done 8 9 "BBR 与 TCP 调优"
 
   # ---- 步骤 9：自动更新复核 + Docker 询问 + 终检 ----
   step_banner 9 "自动更新复核、Docker 与终检"
@@ -4447,15 +4700,21 @@ do_standard_init() {
       log "跳过 Docker 安装（可随时回主菜单 2 → 项 7 受控安装）"
     fi
   fi
-  run_verify && log "标准初始化完成" || warn "终检存在红灯：按报告逐项修复后可在主菜单 9 重跑终检"
+  if run_verify; then
+    ui_step_done 9 9 "终检无红灯"
+    log "标准初始化完成"
+  else
+    warn "终检存在红灯：按报告逐项修复后可在主菜单 9 重跑终检"
+  fi
   printf '\n  %s最后一步：到云平台核对安全组，并创建最终 Snapshot。%s\n' "${C_Y}" "${C_0}"
 }
 
 # ============ 主菜单 ============
 draw_main_menu() {
-  local eff sshp keys admin_ok=0
+  local eff sshp keys admin_ok=0 f2b_ready=0 ua_ok=0
+  local todo_cnt=0 ssh_todo=0 ufw_todo=0 e_pwd e_root
   local st_ssh st_ufw st_adm st_key st_f2b st_swap st_bbr st_ua
-  local fw_s swap_s cc
+  local fw_s swap_s cc init_label hint_2="" hint_4="" hint_5="" hint_6=""
   eff="$(ssh_eff)"
   auto_detect_admin "${eff}"
   sshp="$(sshd_port "${eff}")"
@@ -4479,9 +4738,12 @@ draw_main_menu() {
   else st_key="$(ui_badge none "—")"; fi
 
   if f2b_installed; then
-    fail2ban-client status sshd >/dev/null 2>&1 \
-      && st_f2b="$(ui_badge ok "sshd jail 运行中")" \
-      || st_f2b="$(ui_badge warn "已安装，jail 未就绪")"
+    if fail2ban-client status sshd >/dev/null 2>&1; then
+      f2b_ready=1
+      st_f2b="$(ui_badge ok "sshd jail 运行中")"
+    else
+      st_f2b="$(ui_badge warn "已安装，jail 未就绪")"
+    fi
   else
     st_f2b="$(ui_badge none "未安装")"
   fi
@@ -4490,7 +4752,28 @@ draw_main_menu() {
   else st_swap="$(ui_badge none "未启用")"; fi
 
   st_bbr="$(ui_badge_bbr "${cc}")"
-  ua_enabled && st_ua="$(ui_badge ok "已启用")" || st_ua="$(ui_badge none "未启用")"
+  if ua_enabled; then ua_ok=1; st_ua="$(ui_badge ok "已启用")"
+  else st_ua="$(ui_badge none "未启用")"; fi
+
+  e_pwd="$(eff_val "${eff}" passwordauthentication)"
+  e_root="$(eff_val "${eff}" permitrootlogin)"
+  if (( ! ua_ok )); then todo_cnt=$((todo_cnt + 1)); hint_2="  ${C_D}[自动更新未启]${C_0}"; fi
+  if ! { (( admin_ok )) && [[ "${keys}" -gt 0 ]]; }; then
+    todo_cnt=$((todo_cnt + 1)); hint_4="  ${C_D}[待配置]${C_0}"
+  fi
+  if [[ -z "${sshp}" || "${e_pwd}" != "no" || "${e_root}" != "no" ]]; then
+    todo_cnt=$((todo_cnt + 1)); ssh_todo=1
+  fi
+  if [[ "${fw_s}" != "active" ]]; then
+    todo_cnt=$((todo_cnt + 1)); ufw_todo=1
+  fi
+  if (( ssh_todo && ufw_todo )); then hint_5="  ${C_D}[待加固/UFW未启]${C_0}"
+  elif (( ssh_todo )); then hint_5="  ${C_D}[待加固]${C_0}"
+  elif (( ufw_todo )); then hint_5="  ${C_D}[UFW未启]${C_0}"; fi
+  if (( ! f2b_ready )); then todo_cnt=$((todo_cnt + 1)); hint_6="  ${C_D}[未就绪]${C_0}"; fi
+
+  if (( todo_cnt > 0 )); then init_label="标准初始化（${todo_cnt} 项安全基线待完成）"
+  else init_label="标准初始化（安全基线已就绪）"; fi
 
   scr_clear
   ui_banner "${APP_VERSION}" "原生状态 · 无私有配置 · Debian/Ubuntu 运维工具箱"
@@ -4501,13 +4784,13 @@ draw_main_menu() {
     "fail2ban" "${st_f2b}"  "Swap"     "${st_swap}" \
     "BBR"      "${st_bbr}"  "自动更新" "${st_ua}"
   ui_box_sec "操作菜单"
-  ui_box_item_primary 0 "标准初始化（按顺序引导全流程）"
+  ui_box_item_primary 0 "${init_label}"
   ui_box_item 1 "系统换源（LinuxMirrors 第三方脚本）"
-  ui_box_item 2 "系统更新与基础工具"
+  ui_box_item 2 "系统更新与基础工具${hint_2}"
   ui_box_item 3 "主机名、时区与时间同步"
-  ui_box_item 4 "用户、密码、sudo 和密钥"
-  ui_box_item 5 "UFW 与 SSH"
-  ui_box_item 6 "fail2ban"
+  ui_box_item 4 "用户、密码、sudo 和密钥${hint_4}"
+  ui_box_item 5 "UFW 与 SSH${hint_5}"
+  ui_box_item 6 "fail2ban${hint_6}"
   ui_box_item 7 "Swap"
   ui_box_item 8 "网络与 BBR"
   ui_box_item 9 "终检与报告 / 排障"
