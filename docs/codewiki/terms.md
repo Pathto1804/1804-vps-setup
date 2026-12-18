@@ -3,7 +3,7 @@
 本仓库的领域语言。措辞以本页为准；其他文档与 `AGENTS.md` 使用时不再另行定义。
 
 - **ComfyUI 部署脚本**（`comfyui-tui.sh`，_Avoid_: 原脚本/新脚本/增强版）：与 `00-tui.sh` 并列的第二单文件入口，负责 GPU/CPU 环境、Miniforge、ComfyUI、PyTorch、模型目录、访问方式与自启（专属术语见 [`comfyui-docs/codewiki/terms.md`](../../comfyui-docs/codewiki/terms.md)）。
-- **单入口脚本**（`00-tui.sh`，_Avoid_: 编排器/主控脚本/模块化脚本）：单文件 raw 执行，内联全部基础安全初始化与运维功能（不 `source` 仓库内文件）。
+- **单入口脚本**（`00-tui.sh`，别名：「本项目的运维脚本」/ `tui.sh` 均指此脚本，仓库无独立 `tui.sh` 文件；_Avoid_: 编排器/主控脚本/模块化脚本）：单文件 raw 执行，内联全部基础安全初始化与运维功能（不 `source` 仓库内文件）。
 - **TUI（主菜单）**（_Avoid_: 向导/配置中心/UI 框架）：启动只做环境检查、状态探测与绘图（不装包、不改系统、不写文件）。
 - **原生状态**（_Avoid_: 缓存状态/配置快照/进度文件）：判断系统现状的唯一依据（`sshd -T`、`ss -tln`、`ufw status`/`ufw show added`、`authorized_keys`、`passwd -S`、`sudo -l -U`、`fail2ban-client`、`jail.local`、`/proc/swaps`、`fstab`、`sysctl`、`20auto-upgrades`、`dpkg-query`）；项目不保存私有状态文件。
 - **标准初始化**（菜单 `0`，_Avoid_: 一键脚本/全自动安装）：9 步固定顺序（Snapshot 确认 → 更新与基础包 → 时区/NTP 检查 → 管理员与密钥 → UFW/SSH → fail2ban → Swap → BBR → 终检），仅改未达标项，失败或拒绝即中止。
