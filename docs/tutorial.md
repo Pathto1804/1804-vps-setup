@@ -32,7 +32,7 @@ apt update && apt full-upgrade -y
 cat /var/run/reboot-required 2>/dev/null     # 文件存在则 reboot
 ```
 
-`full-upgrade` 仅做小版本与安全升级（不会跨大版本）。脚本版（`00-tui.sh` 菜单 `0` 第 2 步）把更新与装工具连着做，最后统一问重启。
+`full-upgrade` 仅做小版本与安全升级（不会跨大版本）。脚本版（`00-tui.sh` 菜单 `0` 第 2 步）把更新、装工具与可选 `journald` 100M 上限连着做，最后统一问重启；若选立即重启，脚本会打印重连后可直接复制的续跑命令（重进 `[0]` 按原生状态跳过已完成项）。
 
 ### 基础工具
 
@@ -42,7 +42,7 @@ apt install -y sudo ca-certificates curl gnupg ufw fail2ban unattended-upgrades 
   htop ncdu rsync lsof unzip zip xz-utils less jq
 ```
 
-必要包缺失时脚本会先列出清单并确认；回答否不安装且标准初始化中止。`needrestart` 用于提示升级后重启受影响服务，`iproute2`/`procps`/`iputils-ping`/`cron`/`tzdata`/`nano` 兜底极简 Debian 系统缺失底座，`git`/`wget`/`vim`/`tmux`/`htop`/`ncdu`/`rsync`/`lsof`/`unzip`/`zip`/`xz-utils`/`less`/`jq` 属于长期运维推荐包（脚本中为可跳过或自选的可选工具）；`mtr-tiny`/`bind9-dnsutils` 及 `tcpdump`/`strace`/`sysstat` 等按需自装。
+必要包缺失时脚本会先列出清单并确认；回答否不安装且标准初始化中止。可选工具输入支持 `+包名`/`-包名` 基于默认清单增减（不可与普通包名混用），输入 `none` 则跳过安装。`needrestart` 用于提示升级后重启受影响服务，`iproute2`/`procps`/`iputils-ping`/`cron`/`tzdata`/`nano` 兜底极简 Debian 系统缺失底座，`git`/`wget`/`vim`/`tmux`/`htop`/`ncdu`/`rsync`/`lsof`/`unzip`/`zip`/`xz-utils`/`less`/`jq` 属于长期运维推荐包（脚本中为可跳过或自选的可选工具）；`mtr-tiny`/`bind9-dnsutils` 及 `tcpdump`/`strace`/`sysstat` 等按需自装。
 
 ### 系统安全清理与 journald 日志上限（菜单 `2` 项 `5`、`6`）
 
@@ -64,7 +64,7 @@ timedatectl list-timezones && timedatectl set-timezone Asia/Shanghai
 timedatectl set-ntp true                     # 无 chrony 可先装 systemd-timesyncd
 ```
 
-脚本菜单 `3` 提供 6 个常用固定时区选项 + 第 `7` 项自定义 IANA 时区名称（如 `America/Los_Angeles`，以 `timedatectl list-timezones` 校验）、RFC 1123 主机名修改及手动 NTP 修复确认；标准初始化第 3 步先询问是否保持当前时区（默认保持），选否时走同一时区选择流程并复查；仍不自动改 NTP 或主机名，仅在当前主机名缺少 `/etc/hosts` 回环映射时提示补写 `127.0.1.1`。
+脚本菜单 `3` 提供 6 个常用固定时区选项 + 第 `7` 项自定义 IANA 时区名称（如 `America/Los_Angeles`，以 `timedatectl list-timezones` 校验）、RFC 1123 主机名修改及手动 NTP 修复确认；标准初始化第 3 步先询问是否保持当前时区（默认保持），选否时走同一时区选择流程并复查；NTP 未激活时可确认直接调用内置修复流程（仍以 `active` 为放行门槛），并询问是否保持当前主机名（选否时复用内置修改流程，仅在缺失 `/etc/hosts` 回环映射时提示补写 `127.0.1.1`）。
 
 ## 4. 创建管理员用户 + 公钥
 
@@ -79,7 +79,9 @@ nano /home/<用户名>/.ssh/authorized_keys     # 粘贴公钥并 chmod 600
 chown -R <用户名>:<用户名> /home/<用户名>/.ssh
 ```
 
-> **停下来验证**：保持当前 root 会话，另开终端执行 `ssh -o PreferredAuthentications=publickey -o PasswordAuthentication=no -p <当前端口> <用户名>@<host>` 并运行 `sudo -v`。失败则先排查（若现有 `AllowUsers` 仅含 `root`，须先放行新用户再重跑）。
+> **公钥来源与校验**：脚本支持手动粘贴公钥（含 `ssh-`、`ecdsa-` 及 FIDO2 硬件密钥 `sk-ssh-`/`sk-ecdsa-`），也支持输入 GitHub 用户名从 `https://github.com/<user>.keys` 拉取并用 `ssh-keygen -lf` 展示指纹，人工核对确认后再去重追加到 `authorized_keys`。
+>
+> **停下来验证**：保持当前 root 会话，另开终端执行 `ssh -o PreferredAuthentications=publickey -o PasswordAuthentication=no -p <当前端口> <用户名>@<host>` 并运行 `sudo -v`。脚本闸门会纯本地探测连接地址（NAT/VPC 私网 IP 保留 `<host>` 并提示替换为公网 IP）。失败则先排查（若现有 `AllowUsers` 仅含 `root`，须先放行新用户再重跑）。
 
 ## 5–6. 防火墙 + SSH 加固
 
@@ -98,20 +100,21 @@ cat > /etc/ssh/sshd_config.d/01-hardening.conf <<'EOF'
 Port <新端口>
 PermitRootLogin no
 PasswordAuthentication no
+KbdInteractiveAuthentication no   # OpenSSH < 8.7 使用 ChallengeResponseAuthentication no
 PubkeyAuthentication yes
 AllowUsers <用户名>
 MaxAuthTries 3
 EOF
-sshd -t && sshd -T | grep -Ei 'port|passwordauthentication|permitrootlogin|allowusers'
+sshd -t && sshd -T | grep -Ei 'port|passwordauthentication|kbdinteractiveauthentication|challengeresponseauthentication|permitrootlogin|allowusers'
 # Ubuntu 22.10+ 若启用 ssh.socket 须切换：systemctl disable --now ssh.socket && systemctl enable --now ssh.service
 systemctl reload ssh && ss -tlnp | grep sshd
 ```
 
-新开终端测试 `ssh -p <新端口> <用户名>@<host>` 成功且 root 被拒，再于云安全组切换端口并删除旧规则：`ufw delete allow <当前端口>/tcp`。锁死可通过云 VNC 恢复 `/root/vps-init-backups/<时间戳>/01-hardening.conf` 后 `systemctl reload ssh`（脚本菜单 `5` → `9` 会先 `sshd -t` 校验并视端口自动提示放行）。
+新开终端测试 `ssh -p <新端口> <用户名>@<host>` 成功且 root 被拒（脚本闸门会纯本地预填 IP，NAT 私网地址保留 `<host>` 并提示），再于云安全组切换端口并删除旧规则：`ufw delete allow <当前端口>/tcp`；完成后脚本会输出可直接粘贴到本地 `~/.ssh/config` 的连接片段。锁死可通过云 VNC 恢复 `/root/vps-init-backups/<时间戳>/01-hardening.conf` 后 `systemctl reload ssh`（脚本菜单 `5` → `9` 会先 `sshd -t` 校验并视端口自动提示放行）。
 
 ## 7. fail2ban
 
-> 脚本版在 `00-tui.sh` 菜单 `6`：安装与写配置由 `1` 触发，`2` 看详情，`3` 改参数（自动保留已有 `ignoreip`），`4` 封禁/解封（支持 IPv4 与 IPv6），`5` 管理 `ignoreip` 白名单。这一节保留手动等价做法，便于理解每步在干什么。
+> 脚本版在 `00-tui.sh` 菜单 `6`：安装与写配置由 `1` 触发（标准初始化第 6 步会先展示默认 `86400/600/3` 参数并支持一键确认），`2` 看详情，`3` 改参数（自动保留已有 `ignoreip`），`4` 封禁/解封（支持 IPv4 与 IPv6），`5` 管理 `ignoreip` 白名单。这一节保留手动等价做法，便于理解每步在干什么。
 
 ```bash
 nano /etc/fail2ban/jail.local
@@ -194,6 +197,7 @@ systemctl enable --now apt-daily.timer apt-daily-upgrade.timer
 ```bash
 bash <(curl -fsSL https://linuxmirrors.cn/docker.sh) --source mirrors.aliyun.com --source-registry docker.1ms.run --install-latest true --close-firewall false
 # 仅改镜像加速可加 --only-registry；加入 docker 组等价 root 权限
+# 安全提醒：Docker 默认直接操作 iptables/nftables，容器 -p 8080:80 会绕过 UFW 暴露公网；仅本机访问请绑 -p 127.0.0.1:8080:80
 ```
 
 ## 12. 终检与只读排障
@@ -207,7 +211,7 @@ swapon --show && sysctl net.ipv4.tcp_congestion_control
 timedatectl | grep -E 'NTP|synchronized' && df -h /
 ```
 
-脚本菜单 `9` 还会写入 `/root/vps-init-report.md`，并提供纯本地硬件/流量与进程 OOM/备份差异查看（无外连）：
+脚本菜单 `9` 终检按三档分层输出（**安全基线红灯阻塞项** / **运维告警与安全审计黄灯项** / **可选优化与人工复核参考 `[-]`**——Swap 与 BBR 归为优化参考，不拖累安全基线），附加纯本地生成的 `~/.ssh/config` 片段并写入 `/root/vps-init-report.md`；同时在终检与项 `4` 提供纯本地只读安全审计（公网非 SSH 监听端口与 Docker 穿透标记、UID 0/sudo/NOPASSWD 特权账号、自动安全更新近期状态）以及硬件/流量、OOM 排查（无外连）；项 `9` 为备份浏览与白名单受控恢复中心（`jail.local`、`99-limit.conf`、`99-swappiness.conf`、`gai.conf` 支持校验、备份与失败自动回滚）：
 
 ```bash
 ps -eo pid,user,%mem,%cpu,rss,comm --sort=-%mem | head -n 11
