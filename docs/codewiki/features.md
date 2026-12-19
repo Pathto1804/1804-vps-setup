@@ -25,8 +25,8 @@
 | 5 | 读 sshd 实际端口；22/2222 时给随机建议并要求确认/输入目标端口，已是自定义端口则沿用 → `fw_prepare_for_ssh` → `ssh_harden --key-verified` | 单用户沿用第 4 步密钥验证（跳过重复闸门一），多用户白名单仍过闸门一；闸门二使用高危闸门框与纯本地 IP 预填，拒绝时旧端口规则保留且中止；通过后输出 `~/.ssh/config` 片段 |
 | 6 | jail 未就绪或端口不一致才 `f2b_apply --quick`（展示默认参数并支持一键确认，选否转逐项输入） | 读不到 sshd 端口或 jail 未就绪即中止 |
 | 7 | swap 未启用时按内存定档（≤2048MB → 2048，否则 4096）自动创建 `/swapfile` 并设 `vm.swappiness=10`（`run_swap_auto`） | 一次确认；btrfs/ZFS、OpenVZ/LXC、`/swapfile` 已存在但 fstab 无条目、空间不足等情况说明原因后跳过并继续 |
-| 8 | 显示拥塞控制与 qdisc，打印外部来源与风险说明（不写任何 sysctl） | 答"已自行应用"则重读一次并记录，未变成 bbr 只 warn；答否则继续 |
-| 9 | 复核自动更新 → Docker 询问（含 `-p` 绕过 UFW 警示，确认后调用受控 `base_do_docker`，默认跳过）→ 三档分层终检 → 无红灯输出完成回执并提示创建最终 Snapshot | 有红灯仅告警不打完成回执 |
+| 8 | 显示拥塞控制与 qdisc；已为 `bbr` 打印已满足并跳过；否则探测内核支持（`bbr_kernel_supported --load`） | 支持时询问是否启用标准两行原生 BBR（默认 `n`，失败只 warn 继续）；不支持时说明原因并跳过 |
+| 9 | 复核自动更新 → Docker 询问（说明支持 LinuxMirrors 与官方 APT 仓库及 `-p` 绕过 UFW 警示，确认后调用 `base_do_docker`，默认跳过）→ 三档分层终检 → 无红灯输出完成回执并提示创建最终 Snapshot | 有红灯仅告警不打完成回执 |
 
 `fw_prepare_for_ssh` 的细节：ufw 未启用时写默认策略（deny incoming / allow outgoing）；迁移期临时放行当前端口；放行目标端口；**仅首次初始化（ufw 未启用）时**先问是否放行 80/443（默认否），再问额外端口列表（可留空=不放行，仅 `tcp`）。业务端口统一经 `fw_allow_business_port`：**每次放行前重新取一次规则快照**（`fw_refresh`），已存在就跳过——跨步骤沿用旧快照会重复执行 `ufw allow` 并谎报"已放行"。启用前自检目标端口在规则里，否则拒绝 `enable`。
 
@@ -46,10 +46,10 @@
 | `4` 启用自动安全更新 | `20auto-upgrades` 两行已为 `"1"` 则跳过写入，否则先备份再写；`systemctl enable --now apt-daily.timer apt-daily-upgrade.timer`；随后检查并引导写入独立片段 `/etc/apt/apt.conf.d/51unattended-upgrades-1804` 开启旧内核与无用依赖自动清理（已满足或 `50unattended-upgrades` 已开启时跳过，菜单状态栏同步展示） |
 | `5` 系统安全清理 | `apt-get -s autoremove` 预览孤立包（有则二次确认默认 `n` 后经 `apt_run autoremove -y` 执行）→ 确认经 `apt_run clean` 清理 `/var/cache/apt/archives`（默认 `y`）→ running systemd 且有 `journalctl` 时可选 `--vacuum-time=7d --vacuum-size=100M`（默认 `n`） |
 | `6` journald 日志上限 | 非 systemd 或缺 `journalctl` 降级跳过返回 0；否则提供预设（`100M`/`200M`/`500M`）、自定义（`>=16M` 的 `M`/`G`）或移除 drop-in；先 `backup_file` 并原子替换 `/etc/systemd/journald.conf.d/99-limit.conf`（`644`），重启 `systemd-journald` 并复查（标准初始化第 2 步复用 `base_do_journald_init` 可选一键设 `100M`） |
-| `7` 安装 / 配置 Docker | 只读展示 `docker_state` 与 `UFW` 状态、LinuxMirrors 来源（`https://linuxmirrors.cn/docker.sh`）、免责声明、`docker` 组等价 root 及容器 `-p` 默认绕过 UFW 暴露公网（仅本机访问请绑 `127.0.0.1`）警示；可选 `1` 安装/升级（`--close-firewall false`）或 `2` 仅换加速（`--only-registry`），二次确认（默认 `n`）后复用 `exec_linuxmirrors_script`；执行前后比对 `fw_state_quick` 与 `sshd_port`，异常则高亮告警并返回 1 |
+| `7` 安装 / 配置 Docker | 只读展示 `docker_state`、`docker_log_rotation_state` 与 `UFW` 状态、免责声明与安全提醒（`docker` 组等价 root 及 `-p` 默认绕过 UFW 暴露公网警示）。提供 4 项：`1` LinuxMirrors 安装/升级（`--close-firewall false`）；`2` LinuxMirrors 仅换加速（`--only-registry`）；`3` Docker 官方 APT 仓库安装/升级（仅限 Debian/Ubuntu，下载 `${DOCKER_DOWNLOAD_BASE}/<id>/gpg` 至 `${DOCKER_KEYRING}`、原子写 `${DOCKER_APT_LIST}`、`apt_run` 安装官方套件并启服务）；`4` 配置容器默认日志轮转上限（预设 `10m×3` / `50m×3` / `100m×5` 或自定义，`jq`/`python3` 安全合并校验 `${DOCKER_DAEMON_JSON}`，拒绝盲覆盖非法旧 JSON；运行中 `reload` 失败回退 `restart`，校验或重载失败自动回滚）。选项 `1`–`3` 执行前后均比对 `fw_state_quick` 与 `sshd_port` |
 
-**写**：`/etc/apt/apt.conf.d/20auto-upgrades`、`/etc/apt/apt.conf.d/51unattended-upgrades-1804`、`/etc/systemd/journald.conf.d/99-limit.conf`、apt 包集合与缓存（所有实际 APT 写操作统一经带 `DPkg::Lock::Timeout=60` 的 `apt_run`）、可选 systemd journal；项 `7` 确认执行第三方脚本后由上游写入 Docker 套件及 `/etc/docker/daemon.json`。
-**不写**：不装 tcpdump/strace/sysstat，不直接修改 `/etc/systemd/journald.conf`，不自维护 Docker apt 源或自动将用户加入 `docker` 组。
+**写**：`/etc/apt/apt.conf.d/20auto-upgrades`、`/etc/apt/apt.conf.d/51unattended-upgrades-1804`、`/etc/systemd/journald.conf.d/99-limit.conf`、apt 包集合与缓存（所有实际 APT 写操作统一经带 `DPkg::Lock::Timeout=60` 的 `apt_run`）、可选 systemd journal；项 `7` 选项 `1`/`2` 由 LinuxMirrors 写入 Docker 套件与加速配置，选项 `3` 写入 `/etc/apt/keyrings/docker.asc` 与 `/etc/apt/sources.list.d/docker.list` 并安装官方套件，选项 `4` 受控合并写入 `/etc/docker/daemon.json`。
+**不写**：不装 tcpdump/strace/sysstat，不直接修改 `/etc/systemd/journald.conf`，不使用 `get.docker.com` 便利脚本，不自动将用户加入 `docker` 组。
 
 ---
 
@@ -151,8 +151,8 @@
 
 ## `8` 网络与 BBR
 
-- **BBR（绝对只读）**：显示当前 `tcp_congestion_control` / `default_qdisc`，以及 `/etc/sysctl.d/99-bbr.conf` 是否存在（该文件由用户按外部说明自行写入，本程序不创建）。`1` 打印外部来源与风险说明（`bbr_external_notes`，站点常量 `BBR_SITE`）；`2` 只读查看当前 sysctl 值与文件内容。不内置参数集、不写 sysctl；终检将 `tcp_congestion_control` 非 `bbr` 归为 `[-]` 可选优化参考（不判黄）。
-- **出站优先级（`/etc/gai.conf`）**：顶部状态栏显示 `出站优先`（`gai_state`，只读检测 `${GAI_CONF}` 中是否存在未注释的 `precedence ::ffff:0:0/96 100`）。`3` 交互确认后切换 IPv4 优先 / 系统默认（IPv6 优先）：仅维护 glibc 的 `precedence ::ffff:0:0/96 100` 行，**绝不通过 sysctl 禁用 IPv6**；文件存在时先 `backup_file` 备份，再通过同目录临时文件 + 原子 `mv` 替换并保留其余规则（新建时权限 `644`），写完后重读 `${GAI_CONF}` 复查。
+- **原生两行 BBR 开关（已移除第三方站点引流，见 [ADR-0007](../adr/0007-native-bbr-and-docker-official.md)）**：显示当前 `tcp_congestion_control` / `default_qdisc` 及 `/etc/sysctl.d/99-bbr.conf` 是否存在。`1`（`bbr_do_toggle`）：已启用且配置文件存在时经二次确认备份移除并尝试切回 `cubic`（或提示重启恢复默认）；未启用时先经 `bbr_kernel_supported --load` 校验内核支持（不支持拒绝写入），展示严格两行内容（`net.core.default_qdisc = fq`、`net.ipv4.tcp_congestion_control = bbr`），二次确认（默认 `y`）后经 `atomic_write_file` 原子写入并 `sysctl -p` 复查（`bbr` 与 `fq`），失败自动回滚并记审计日志；`2` 只读查看当前 sysctl 值、内核支持情况与配置文件内容。绝不内置任何非标 TCP 调优参数集；终检将 `tcp_congestion_control` 非 `bbr` 归为 `[-]` 可选优化参考（不判黄）。
+- **出站优先级与 DNS 验证**：顶部状态栏显示 `出站优先`（`gai_state`，只读检测 `${GAI_CONF}` 中是否存在未注释的 `precedence ::ffff:0:0/96 100`）。`3` 交互确认后切换 IPv4 优先 / 系统默认（IPv6 优先）：仅维护 glibc 的 `precedence ::ffff:0:0/96 100` 行，**绝不通过 sysctl 禁用 IPv6**；文件存在时先 `backup_file` 备份，再通过同目录临时文件 + 原子 `mv` 替换并保留其余规则（新建时权限 `644`），写完后重读 `${GAI_CONF}` 复查。`4`（`net_do_dns_check`，纯本地零外网只读）展示 `${RESOLV_CONF}` 有效行（含符号链接目标）、`resolvectl dns` 摘要（可选降级）、`${GAI_CONF}` 当前状态与生效规则行，以及 `getent ahosts localhost` 本地解析顺序和供用户手动验证双栈域名的参考命令。
 
 ---
 
@@ -184,5 +184,5 @@
 |---|---|
 | 上机前 | 查系统、记 SSH 端口、建 Snapshot、生成密钥、国内换源、可选 bench.sh |
 | 时区/NTP | `timedatectl list-timezones` 中任一有效时区 + 确认 NTP active（标准初始化仅在用户确认后可选复用内置修复） |
-| Docker | 可选通过主菜单 `2` 项 `7` 受控拉起或手动执行 `linuxmirrors.cn/docker.sh`，**必须选不关闭防火墙** |
+| Docker | 可选通过主菜单 `2` 项 `7` 使用官方 APT 仓库（推荐海外）、LinuxMirrors 脚本（推荐国内，选不关闭防火墙）安装，并可受控配置 `/etc/docker/daemon.json` 日志轮转上限 |
 | 收尾 | 核对报告 + 创建最终 Snapshot |

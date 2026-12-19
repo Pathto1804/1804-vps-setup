@@ -8,7 +8,7 @@
 
 ## 用户与定位
 
-- **个人自用**，不是通用产品。取舍（端口、工具集、swap 档位）基于作者自己的机器和线路；BBR/TCP 调优参数已不再内置，改由用户从外部来源自取。
+- **个人自用**，不是通用产品。取舍（端口、工具集、swap 档位）基于作者自己的机器和线路；不内置任何非标 TCP 调优参数集，仅提供标准两行原生内核 BBR 开关（见 [ADR-0007](../adr/0007-native-bbr-and-docker-official.md)）。
 - 不承诺向后兼容、不提供支持 SLA、不面向自动化批量部署。
 - 直接使用者的技能假设：会用 SSH、能读懂 shell 脚本、知道 Snapshot 是什么。
 
@@ -23,7 +23,7 @@
 ## 支持矩阵与产品边界
 
 - **平台**：一等 Debian 12（验收基线）/ 13；兼容 Debian 11、Ubuntu 20.04+（硬依赖 `sshd_config.d`；Ubuntu 22.10+ 自动切出 `ssh.socket`）；兼容 `x86_64` 与 `ARM64 (aarch64)` 架构。
-- **明确不做**：不含 ComfyUI 部署（由 `comfyui-tui.sh` 负责，无共享私有状态）；**不保存私有状态文件**（不读写 `/root/.vps-init.conf`）；**不支持无人值守**（强制 TTY）；**不自维护 Docker 源/安装逻辑**（仅菜单 `2` 项 `7` 受控拉起 `linuxmirrors.cn/docker.sh`）；**不装诊断提权工具**（`tcpdump`/`strace`/`sysstat`）；**不静默改 NTP/主机名**（仅经用户显式确认后可选复用内置能力；时区仅菜单 `3` 或标准初始化确认修改，`/etc/hosts` `127.0.1.1` 仅确认同步）；**默认不自动回滚**（受控校验回滚例外见 [architecture.md](architecture.md#失败与恢复语义)）；**不自动推断历史旧端口或收敛业务端口**。
+- **明确不做**：不含 ComfyUI 部署（由 `comfyui-tui.sh` 负责，无共享私有状态）；**不保存私有状态文件**（不读写 `/root/.vps-init.conf`）；**不支持无人值守**（强制 TTY）；**不内置非标 TCP 调优参数集，也不引流未审计第三方 BBR 站点**（仅菜单 `8` 在内核支持时开关标准两行原生 BBR）；**不使用 `get.docker.com` 便利脚本**（菜单 `2` 项 `7` 并列提供 LinuxMirrors 国内脚本与 Docker 官方 APT 仓库标准安装路径，及受控 `/etc/docker/daemon.json` 日志轮转配置，见 [ADR-0007](../adr/0007-native-bbr-and-docker-official.md)）；**不装诊断提权工具**（`tcpdump`/`strace`/`sysstat`）；**不静默改 NTP/主机名**（仅经用户显式确认后可选复用内置能力；时区仅菜单 `3` 或标准初始化确认修改，`/etc/hosts` `127.0.1.1` 仅确认同步）；**默认不自动回滚**（受控校验回滚例外见 [architecture.md](architecture.md#失败与恢复语义)）；**不自动推断历史旧端口或收敛业务端口**。
 
 ## 成功标准
 

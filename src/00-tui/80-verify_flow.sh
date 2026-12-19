@@ -412,8 +412,11 @@ bk_restore_hint() {
     fstab|fstab.[0-9]*)
       printf '  后续校验：findmnt --verify\n'
       ;;
-    99-swappiness.conf)
+    99-swappiness.conf|99-bbr.conf)
       printf '  后续应用：sysctl -p %q\n' "${live_file}"
+      ;;
+    daemon.json)
+      printf '  后续应用：systemctl reload docker（或 systemctl restart docker）\n'
       ;;
     99-limit.conf)
       printf '  后续应用：systemctl restart systemd-journald\n'
@@ -1246,17 +1249,21 @@ do_standard_init() {
   fi
   ui_step_done 7 9 "Swap"
 
-  # ---- 步骤 8：BBR（只读） ----
-  step_banner 8 "BBR 与 TCP 调优"
+  # ---- 步骤 8：原生 BBR ----
+  step_banner 8 "原生 BBR"
   printf '  当前拥塞控制： %s（qdisc %s）\n' "$(bbr_cc)" "$(bbr_qdisc)"
-  bbr_external_notes
-  if ask_yesno "已按外部说明自行应用完成？" n; then
-    printf '  重新检测：拥塞控制 = %s（qdisc %s）\n' "$(bbr_cc)" "$(bbr_qdisc)"
-    [[ "$(bbr_cc)" == "bbr" ]] && log "BBR 已启用" || warn "拥塞控制仍为 $(bbr_cc)：终检会把 BBR 标黄，可稍后回来复查"
+  if [[ "$(bbr_cc)" == "bbr" ]]; then
+    log "BBR 已启用（已满足）"
+  elif bbr_kernel_supported --load; then
+    if ask_yesno "是否启用原生 Linux 内核 BBR（仅写入标准两行配置）？" n; then
+      bbr_do_enable_core || warn "原生 BBR 启用未完成（可稍后回主菜单 8 重试），继续后续步骤"
+    else
+      log "跳过原生 BBR（可随时回主菜单 8 开启）"
+    fi
   else
-    log "跳过 BBR（本程序不写入任何 sysctl 调优参数）"
+    warn "当前内核不支持 BBR（可能为旧内核或受限容器宿主机），跳过并继续"
   fi
-  ui_step_done 8 9 "BBR 与 TCP 调优"
+  ui_step_done 8 9 "原生 BBR"
 
   # ---- 步骤 9：自动更新复核 + Docker 询问 + 终检 ----
   step_banner 9 "自动更新复核、Docker 与终检"
@@ -1264,7 +1271,7 @@ do_standard_init() {
   if command -v docker >/dev/null 2>&1; then
     log "Docker：已安装（$(docker_state)），跳过安装询问"
   else
-    printf '  %sDocker（可选）：%s将使用 LinuxMirrors 脚本安装（默认附加 --close-firewall false 保护 UFW）；docker 组权限等价 root；容器 -p 端口映射默认绕过 UFW 暴露公网，仅本机访问务必绑 127.0.0.1（如 -p 127.0.0.1:8080:80）。\n' "${C_D}" "${C_0}"
+    printf '  %sDocker（可选）：%s支持 Docker 官方 APT 仓库（海外推荐）或 LinuxMirrors 脚本（国内推荐，默认附加 --close-firewall false）；docker 组权限等价 root；容器 -p 端口映射默认绕过 UFW 暴露公网，仅本机访问务必绑 127.0.0.1（如 -p 127.0.0.1:8080:80）。\n' "${C_D}" "${C_0}"
     if ask_yesno "是否现在安装 / 配置 Docker（默认跳过，也可稍后在主菜单 2 → 项 7 操作）？" n; then
       base_do_docker || warn "Docker 安装/配置未完成或 UFW 复查异常（见上方提示），继续终检"
     else

@@ -813,8 +813,26 @@ _sysctl_val() { local v; v="$(sysctl -n "$1" 2>/dev/null | tr -d '\r')" || true;
 swap_active()    { [[ -n "$(swapon --show 2>/dev/null)" ]]; }
 swap_summary()   { local s; s="$(LC_ALL=C free -h 2>/dev/null | awk '/^Swap:/{print $2}')" || true; [[ -z "${s}" || "${s}" == "0B" || "${s}" == "0" ]] && printf '未启用' || printf '%s' "${s}"; }
 swappiness_now() { _sysctl_val vm.swappiness; }
+RESOLV_CONF="${RESOLV_CONF:-/etc/resolv.conf}"
 bbr_cc()         { _sysctl_val net.ipv4.tcp_congestion_control; }
 bbr_qdisc()      { _sysctl_val net.core.default_qdisc; }
+bbr_kernel_supported() {   # bbr_kernel_supported [--load]：只读探测；传 --load 时尝试 modprobe tcp_bbr 并复查
+  local load_mod=0 avail=""
+  [[ "${1:-}" == "--load" ]] && load_mod=1
+  avail="$(sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null | tr -d '\r')" || true
+  [[ " ${avail} " == *" bbr "* ]] && return 0
+  if command -v modprobe >/dev/null 2>&1; then
+    if (( load_mod )); then
+      if modprobe tcp_bbr >/dev/null 2>&1 || modprobe -n tcp_bbr >/dev/null 2>&1; then
+        avail="$(sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null | tr -d '\r')" || true
+        [[ " ${avail} " == *" bbr "* ]] && return 0
+      fi
+    else
+      modprobe -n tcp_bbr >/dev/null 2>&1 && return 0
+    fi
+  fi
+  return 1
+}
 gai_ipv4_preferred() {
   [[ -f "${GAI_CONF}" ]] || return 1
   awk '{ sub(/#.*/,""); if ($1=="precedence" && $2=="::ffff:0:0/96" && $3=="100") f=1 } END { exit !f }' "${GAI_CONF}" 2>/dev/null
@@ -1026,6 +1044,76 @@ apt_pending_count() {
 }
 
 # ============ 状态探测：Docker ============
+DOCKER_KEYRING="${DOCKER_KEYRING:-/etc/apt/keyrings/docker.asc}"
+DOCKER_APT_LIST="${DOCKER_APT_LIST:-/etc/apt/sources.list.d/docker.list}"
+DOCKER_DAEMON_JSON="${DOCKER_DAEMON_JSON:-/etc/docker/daemon.json}"
+DOCKER_DOWNLOAD_BASE="${DOCKER_DOWNLOAD_BASE:-https://download.docker.com/linux}"
+
+_os_release_val() {   # _os_release_val <KEY>：从 OS_RELEASE_FILE 读取键值（兼容打桩测试）
+  local key="$1" f="${OS_RELEASE_FILE:-/etc/os-release}" v=""
+  [[ -r "${f}" ]] || { printf ''; return 0; }
+  v="$(awk -F= -v k="${key}" '$1==k{val=substr($0,length(k)+2)} END{print val}' "${f}" 2>/dev/null | tr -d '\r')" || true
+  v="${v#\"}"; v="${v%\"}"
+  v="${v#\'}"; v="${v%\'}"
+  printf '%s' "${v}"
+}
+
+docker_log_rotation_state() {   # 只读解析 ${DOCKER_DAEMON_JSON} 中的 log-driver / max-size / max-file
+  local parsed="" drv="" ms="" mf="" trimmed=""
+  local -a parts=()
+  [[ -f "${DOCKER_DAEMON_JSON}" ]] || { printf '未配置（默认不限制）'; return 0; }
+  if command -v jq >/dev/null 2>&1; then
+    if ! jq -e 'type == "object"' "${DOCKER_DAEMON_JSON}" >/dev/null 2>&1; then
+      printf '配置文件 JSON 语法非法'
+      return 0
+    fi
+    parsed="$(jq -r '(.["log-driver"] // ""), (if (.["log-opts"] | type) == "object" then (.["log-opts"]["max-size"] // "") else "" end), (if (.["log-opts"] | type) == "object" then (.["log-opts"]["max-file"] // "") else "" end)' "${DOCKER_DAEMON_JSON}" 2>/dev/null | tr -d '\r')" || true
+    mapfile -t parts <<< "${parsed}"
+    drv="${parts[0]:-}"; ms="${parts[1]:-}"; mf="${parts[2]:-}"
+  elif command -v python3 >/dev/null 2>&1; then
+    if ! parsed="$(python3 -c '
+import json, sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict):
+        sys.exit(2)
+except Exception:
+    sys.exit(1)
+opts = data.get("log-opts")
+if not isinstance(opts, dict):
+    opts = {}
+drv = "" if data.get("log-driver") is None else str(data.get("log-driver"))
+ms = "" if opts.get("max-size") is None else str(opts.get("max-size"))
+mf = "" if opts.get("max-file") is None else str(opts.get("max-file"))
+print(drv)
+print(ms)
+print(mf)
+' "${DOCKER_DAEMON_JSON}" 2>/dev/null | tr -d '\r')"; then
+      printf '配置文件 JSON 语法非法'
+      return 0
+    fi
+    mapfile -t parts <<< "${parsed}"
+    drv="${parts[0]:-}"; ms="${parts[1]:-}"; mf="${parts[2]:-}"
+  else
+    trimmed="$(tr -d '[:space:]' < "${DOCKER_DAEMON_JSON}" 2>/dev/null || true)"
+    if [[ -z "${trimmed}" || "${trimmed}" == "{}" ]]; then
+      printf '未配置（默认不限制）'
+    else
+      printf '已存在（需 jq/python3 解析）'
+    fi
+    return 0
+  fi
+
+  if [[ -n "${ms}" || -n "${mf}" ]]; then
+    printf '%s（max-size=%s, max-file=%s）' "${drv:-json-file}" "${ms:-未设}" "${mf:-未设}"
+  elif [[ -n "${drv}" ]]; then
+    printf '%s（未限制大小/份数）' "${drv}"
+  else
+    printf '未配置（默认不限制）'
+  fi
+}
+
 docker_state() {
   local ver="" svc="" st_txt
   command -v docker >/dev/null 2>&1 || { printf '未安装'; return 0; }
@@ -1512,6 +1600,8 @@ bk_target_path() {
     51unattended-upgrades-1804) printf '%s' "$(ua_clean_file_path)" ;;
     fstab|fstab.[0-9]*) printf '%s' "${SWAP_FSTAB:-/etc/fstab}" ;;
     99-swappiness.conf) printf '%s' "${SWAP_SYSCTL_CONF:-/etc/sysctl.d/99-swappiness.conf}" ;;
+    99-bbr.conf)       printf '%s' "${BBR_CONF:-/etc/sysctl.d/99-bbr.conf}" ;;
+    daemon.json)       printf '%s' "${DOCKER_DAEMON_JSON:-/etc/docker/daemon.json}" ;;
     gai.conf)          printf '%s' "${GAI_CONF:-/etc/gai.conf}" ;;
     localtime)         printf '%s' "${LOCALTIME_FILE:-/etc/localtime}" ;;
     hosts)             printf '%s' "${HOSTS_FILE:-/etc/hosts}" ;;

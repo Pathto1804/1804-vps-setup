@@ -57,6 +57,7 @@
 | 2026-12-01 | 新增 MIT `LICENSE`；三入口引入统一 `APP_VERSION` 与免 root/TTY 的 `--version`/`--help`；CI 增设 macOS Bash 3.2 与 Debian 12 容器门禁，新增 Tag Release + `SHA256SUMS` 流水线 | 完成开源合规、可信版本分发与跨平台 CI 闭环 |
 | 2026-12-11 | 精简 CI/pre-push（文档快通道、并行测试）；repo 瘦身（提取 `src/lib/` 共享原语、`sync_check --full`、精简三入口与测试夹具） | 交付体积净减 >=30%，行为与测试全绿 |
 | 2026-12-18 | 统一纯 ASCII 盒框/高危闸门/Diff 着色/分页与主菜单待办联动；打通标准初始化断点（`+`/`-` 包名、`journald` 100M、重启续跑、可选 NTP/主机名、fail2ban `--quick`）与 SSH 键盘交互关闭/Docker 警示；补齐三档终检、`~/.ssh/config`、GitHub 公钥（含 `sk-`）、ARM64 探测、安全审计与 4 类白名单受控恢复 | `00-tui.sh` 交互体验、安全基线与运维闭环增强，全量测试与校验扩展 |
+| 2026-12-19 | 新增 [ADR-0007](../adr/0007-native-bbr-and-docker-official.md)：模块 `8` 移除第三方 BBR 引流并改为受控原生两行 BBR 开关及只读 DNS/出站优先级验证；模块 `2` 项 `7` 新增 Docker 官方 APT 仓库安装路径与 `/etc/docker/daemon.json` 日志轮转配置（均含失败自动回滚） | 信任面收敛、海外 Docker 零第三方脚本安装、防容器日志撑爆根分区 |
 
 ## 文档职责
 

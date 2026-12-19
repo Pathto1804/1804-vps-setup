@@ -163,9 +163,9 @@ echo 'vm.swappiness = 10' > /etc/sysctl.d/99-swappiness.conf
 
 > 脚本版：标准初始化第 7 步在 swap 未启用时会自动按内存定档（≤2G 内存 → 2G，否则 4G）创建 `/swapfile` 并设 `swappiness=10`，只确认一次；菜单 `7` 保留完整的交互式创建、两阶段无损替换（先完整校验确认再停用删旧，计入同分区待释放空间）、停用前低内存防 OOM 预警、原子写 swappiness、删除及 zram 设备探测提示。
 
-## 9. BBR + TCP 调优
+## 9. 原生 BBR、出站优先级与 DNS 检查
 
-两行配置就够用：
+标准两行内核配置就够用（不内置任何非标 TCP 调优参数集，也不再引流未审计的第三方站点）：
 
 ```bash
 cat > /etc/sysctl.d/99-bbr.conf <<'EOF'
@@ -176,7 +176,7 @@ sysctl -p /etc/sysctl.d/99-bbr.conf
 sysctl net.ipv4.tcp_congestion_control       # 检查点：输出 bbr
 ```
 
-想进一步调网络参数，自己去找匹配线路与内存的参数集（本项目指向 <https://omnitt.com>），审阅后自行应用。`00-tui.sh` 的菜单 `8`（「网络与 BBR」）中，BBR 部分仍**只读**：显示当前拥塞控制与队列规则、外部来源与风险说明，不提供也不写入任何 sysctl 参数集；项 `3` 另提供基于 `/etc/gai.conf` 的 IPv4 / IPv6 出站优先级切换（不通过 sysctl 禁用 IPv6）：
+`00-tui.sh` 的菜单 `8`（「网络与 BBR」）支持：① 在内核支持时受控开启/关闭以上两行原生 BBR（应用失败自动回滚）；② 只读查看 sysctl 值、内核支持与配置文件；③ 基于 `/etc/gai.conf` 切换 IPv4 / IPv6 出站优先级（不通过 sysctl 禁用 IPv6）；④ 纯本地只读检查 `/etc/resolv.conf`、`resolvectl dns` 与 `getent ahosts localhost`（手动验证双栈域名可执行 `getent ahosts deb.debian.org`）：
 
 ```bash
 # 如需让 glibc 优先选择 IPv4 出站（切回默认则先备份后移除该行）
@@ -196,14 +196,23 @@ systemctl enable --now apt-daily.timer apt-daily-upgrade.timer
 
 **装包不等于启用**：`unattended-upgrades` 装完时 `20auto-upgrades` 两行默认是 `"0"`（关闭），Ubuntu 无人值守镜像可能预置为 `"1"`、Debian 需自己开。之后安全补丁系统自己装（升级哪些源由 `50unattended-upgrades` 决定，默认含 security）。脚本版还会在 `/etc/apt/apt.conf.d/51unattended-upgrades-1804` 中引导开启 `Remove-Unused-Kernel-Packages` 与 `Remove-Unused-Dependencies`（自动清理旧内核与无用依赖），无需修改发行版默认 `50unattended-upgrades`。
 
-## 11. Docker（可选：菜单 2 项 7 或手动拉起）
+## 11. Docker（可选：菜单 2 项 7）
 
-标准初始化默认不安装 Docker；如需安装或仅配镜像加速，可在菜单 `2` → `7` 确认免责声明后拉起 [linuxmirrors](https://linuxmirrors.cn/docker.sh)（默认附加 `--close-firewall false` 并在执行后复查 UFW 与 SSH 端口规则），或手动运行（注意选**不关闭防火墙**，完整参数见 `--help`）：
+标准初始化默认不安装 Docker。菜单 `2` → `7` 提供 4 种操作：① 国内推荐通过 [linuxmirrors](https://linuxmirrors.cn/docker.sh) 安装/升级（默认附加 `--close-firewall false` 并在执行后复查 UFW 与 SSH 端口规则）；② 仅更换镜像加速（`--only-registry`）；③ **海外推荐通过 Docker 官方 APT 仓库安装**（零第三方脚本，显式 GPG 公钥 + 标准源 + `apt-get`）；④ **配置容器默认日志轮转上限**（`/etc/docker/daemon.json`，防止日志撑爆根分区）。
 
 ```bash
+# 方式 A：Docker 官方 APT 仓库（Debian/Ubuntu，海外推荐）
+apt-get install -y ca-certificates curl
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc   # Ubuntu 改为 ubuntu
+chmod a+r /etc/apt/keyrings/docker.asc
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $(. /etc/os-release && echo "$VERSION_CODENAME") stable" > /etc/apt/sources.list.d/docker.list
+apt-get update && apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+
+# 方式 B：LinuxMirrors 国内镜像（注意选不关闭防火墙）
 bash <(curl -fsSL https://linuxmirrors.cn/docker.sh) --source mirrors.aliyun.com --source-registry docker.1ms.run --install-latest true --close-firewall false
-# 仅改镜像加速可加 --only-registry；加入 docker 组等价 root 权限
-# 安全提醒：Docker 默认直接操作 iptables/nftables，容器 -p 8080:80 会绕过 UFW 暴露公网；仅本机访问请绑 -p 127.0.0.1:8080:80
+
+# 安全提醒：加入 docker 组等价 root 权限；容器 -p 8080:80 会绕过 UFW 暴露公网；仅本机访问请绑 -p 127.0.0.1:8080:80
 ```
 
 ## 12. 终检与只读排障

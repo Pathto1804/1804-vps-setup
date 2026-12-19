@@ -49,7 +49,7 @@ bash <(curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/Pathto18
 | `5` | UFW 与 SSH（UFW 支持 `allow`/`limit`/`deny` 与备注、删 SSH 规则高危闸门、SSH 禁空密/禁 X11/保活与全量 drop-in 扫描、闸门二一键就地回滚、改端口联动同步 fail2ban、纯本地 IP 预填与 `~/.ssh/config` 片段生成） |
 | `6` | fail2ban（写入独立 `jail.d/99-1804-sshd.local` 兼容老机器 `jail.local`；标准初始化一键默认参数；含封禁后端展示、可选累进封禁、`ignoreip` 白名单管理与选号/手输解封 IPv4/IPv6） |
 | `7` | Swap（两阶段无损替换、低内存防 OOM 预警、原子写 swappiness 与 zram 探测提示） |
-| `8` | 网络与 BBR（BBR 只读检查、`/etc/gai.conf` IPv4/IPv6 优先级切换） |
+| `8` | 网络与 BBR（原生两行 BBR 开关、`/etc/gai.conf` IPv4/IPv6 优先级切换、只读 DNS 与出站优先级验证） |
 | `9` | 终检与报告 / 排障（三档分层终检与安全审计、本机概览、服务与登录审计、日志、磁盘、定时任务、进程与 OOM、备份浏览与白名单受控恢复中心） |
 | `q` | 退出 |
 
@@ -57,7 +57,7 @@ bash <(curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/Pathto18
 
 ### 菜单 `2` 包清单
 
-必要项：`sudo ca-certificates curl gnupg ufw fail2ban unattended-upgrades needrestart iproute2 procps iputils-ping cron tzdata nano`；可选工具默认 `git wget vim tmux htop ncdu rsync lsof unzip zip xz-utils less jq`（支持 `+包名`/`-包名` 基于默认增减，不可与普通包名混用）。缺包时先列出清单并确认后再安装；菜单 `2` 项 `4` 开启自动安全更新并引导写入独立片段 `/etc/apt/apt.conf.d/51unattended-upgrades-1804`（旧内核与无用依赖自动清理），项 `5` 提供系统安全清理（`autoremove` 预览确认、`apt-get clean` 及可选 `journalctl` 日志裁剪），项 `6` 可配置 `systemd-journald` 持久化容量上限（`/etc/systemd/journald.conf.d/99-limit.conf`；标准初始化第 2 步可选一键设为 `100M`），项 `7` 支持确认免责声明后受控拉起 [LinuxMirrors Docker 脚本](https://linuxmirrors.cn/docker.sh)（默认附加 `--close-firewall false` 保护 UFW，支持安装/升级与 `--only-registry` 仅换镜像加速；注意容器 `-p` 默认绕过 UFW 暴露公网，仅本机访问请绑 `127.0.0.1`）。
+必要项：`sudo ca-certificates curl gnupg ufw fail2ban unattended-upgrades needrestart iproute2 procps iputils-ping cron tzdata nano`；可选工具默认 `git wget vim tmux htop ncdu rsync lsof unzip zip xz-utils less jq`（支持 `+包名`/`-包名` 基于默认增减，不可与普通包名混用）。缺包时先列出清单并确认后再安装；菜单 `2` 项 `4` 开启自动安全更新并引导写入独立片段 `/etc/apt/apt.conf.d/51unattended-upgrades-1804`（旧内核与无用依赖自动清理），项 `5` 提供系统安全清理（`autoremove` 预览确认、`apt-get clean` 及可选 `journalctl` 日志裁剪），项 `6` 可配置 `systemd-journald` 持久化容量上限（`/etc/systemd/journald.conf.d/99-limit.conf`；标准初始化第 2 步可选一键设为 `100M`），项 `7` 并列提供 [LinuxMirrors Docker 脚本](https://linuxmirrors.cn/docker.sh)（国内推荐，默认附加 `--close-firewall false` 保护 UFW，支持安装/升级与 `--only-registry` 仅换镜像加速）、**Docker 官方 APT 仓库标准安装路径**（海外推荐，零第三方脚本，显式 GPG keyring + 标准源 + `apt-get`）以及受控 `/etc/docker/daemon.json` **容器默认日志轮转上限**配置（防止日志撑爆根分区；注意容器 `-p` 默认绕过 UFW 暴露公网，仅本机访问请绑 `127.0.0.1`）。
 
 ### 三条铁律
 
@@ -138,7 +138,7 @@ bash 00-tui.sh      # 或 bash comfyui-tui.sh
 ```
 
 - 维护者知识库：[基础脚本 CodeWiki](docs/codewiki/README.md) · [ComfyUI CodeWiki](comfyui-docs/codewiki/README.md)
-- 架构决策：[ADR-0003 单入口与原生状态](docs/adr/0003-single-tui-native-state.md) · [ADR-0004 ComfyUI 第二入口](docs/adr/0004-comfyui-entry.md) · [ADR-0005 源码模块化构建](docs/adr/0005-modular-source-build.md) · [ADR-0006 本地隧道入口](docs/adr/0006-local-tunnel-entry.md)
+- 架构决策：[ADR-0003 单入口与原生状态](docs/adr/0003-single-tui-native-state.md) · [ADR-0004 ComfyUI 第二入口](docs/adr/0004-comfyui-entry.md) · [ADR-0005 源码模块化构建](docs/adr/0005-modular-source-build.md) · [ADR-0006 本地隧道入口](docs/adr/0006-local-tunnel-entry.md) · [ADR-0007 原生两行 BBR 与 Docker 官方源](docs/adr/0007-native-bbr-and-docker-official.md)
 - 开源协议：[MIT License](LICENSE)
 
 > 个人 VPS 工具集，按“原样（AS IS）”提供，不保证适用于所有环境。涉及防火墙、SSH、用户权限或公网暴露 `8188` 端口前，请务必阅读对应指南并保留云平台 Snapshot。

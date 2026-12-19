@@ -35,8 +35,8 @@ graph TD
 | 系统用户总览与在线会话（菜单 4 项 7/8） | `getent passwd`、`id`、`sshd -T`（`AllowUsers`）、`who`、`logname`、`SUDO_USER`、`pgrep -u` / `ps -u` |
 | fail2ban | `systemctl is-active fail2ban` + `fail2ban-client status sshd` / `get sshd actions` + `/etc/fail2ban/jail.d/99-1804-sshd.local`（优先）回退 `/etc/fail2ban/jail.local`（含 `[sshd]` 参数、`ignoreip` 与累进封禁配置） |
 | Swap | `/proc/swaps`（含 `/dev/zram*`）、`/proc/meminfo`（`MemAvailable` 防 OOM 预警）、`/etc/fstab`、`sysctl vm.swappiness` |
-| BBR | `sysctl net.ipv4.tcp_congestion_control`、`net.core.default_qdisc` |
-| 出站优先级 | `/etc/gai.conf`（是否存在未注释 `precedence ::ffff:0:0/96 100`） |
+| BBR | `sysctl net.ipv4.tcp_congestion_control`、`net.core.default_qdisc`、`net.ipv4.tcp_available_congestion_control`、`modprobe -n tcp_bbr`（只读探测） |
+| 出站优先级与 DNS（菜单 8） | `/etc/gai.conf`（是否存在未注释 `precedence ::ffff:0:0/96 100`）、`/etc/resolv.conf`、`resolvectl dns`（可选）、`getent ahosts localhost`（纯本地零外网） |
 | 本机只读概览（菜单 9 项 3） | `/etc/os-release`、`/proc/{cpuinfo,loadavg,uptime,net/dev}`（ARM64 CPU 型号回退 `lscpu` 与 `CPU part`）、`free`、`df`、`ip`、`ss`（缺失降级显示“不可用”，不外连） |
 | 公网非 SSH 端口与 Docker 穿透 | `ss -tulnp`（过滤回环与 SSH 端口，标注 `docker-proxy`/`dockerd` 绕过 UFW 风险） |
 | 特权账号审计 | `getent passwd`（UID 0）、`getent group sudo`（回退 `human_users` + `id -nG`）、`sudo -l -U`（`NOPASSWD`） |
@@ -46,7 +46,7 @@ graph TD
 | 自动更新与 journald 上限 | `/etc/apt/apt.conf.d/20auto-upgrades` + `/etc/apt/apt.conf.d/51unattended-upgrades-1804`（旧内核与无用依赖清理，回退读 `50unattended-upgrades`）+ `apt-daily*.timer`、`/etc/systemd/journald.conf.d/99-limit.conf` + `journalctl --disk-usage` |
 | 已装包 | `dpkg-query -W -f='${Status}'` |
 | 待升级事务 | `apt-get -s full-upgrade` 的 `Inst`/`Remv` 行 |
-| Docker 状态（菜单 2） | `docker --version` + `systemctl is-active docker`（非 systemd 降级 `docker info`） |
+| Docker 状态（菜单 2） | `docker --version` + `systemctl is-active docker`（非 systemd 降级 `docker info`）+ `/etc/docker/daemon.json`（只读解析日志轮转配置） |
 
 用户输入的偏好（可选工具清单、jail 参数、目标端口）**只存在于本次 Bash 进程**，不跨进程保存。服务所需的原生配置文件仍照旧创建与修改——它们是服务的持久状态，不是本项目的缓存。
 
@@ -62,7 +62,9 @@ graph TD
 | `/etc/fail2ban/jail.d/99-1804-sshd.local` | 菜单 6 / 标准初始化第 6 步 / 菜单 5 改端口联动 | 回到 fail2ban 默认或老机器 `jail.local`（不覆盖后者其他规则） |
 | `/etc/apt/apt.conf.d/20auto-upgrades`、`/etc/apt/apt.conf.d/51unattended-upgrades-1804` | 菜单 2 / 标准初始化第 2 步 | 自动安全更新或旧内核/无用依赖清理关闭（`20auto-upgrades` 缺失终检判红） |
 | `/etc/systemd/journald.conf.d/99-limit.conf` | 菜单 2 项 6（写/删前先 `backup_file` 备份，原子替换） | 恢复 systemd-journald 默认容量上限 |
-| `/etc/sysctl.d/99-bbr.conf` | 无（菜单 8 项 1/2 只读，文件由用户按外部说明自建） | 与 `sysctl` 当前值一起显示；缺失不影响安全基线，终检归为 `[-]` 可选优化参考 |
+| `/etc/sysctl.d/99-bbr.conf` | 菜单 8 项 1 / 标准初始化第 8 步（仅严格两行标准内核参数，写/删前先 `backup_file` 备份，失败自动回滚；不内置非标参数集） | 与 `sysctl` 当前值一起显示；缺失不影响安全基线，终检归为 `[-]` 可选优化参考 |
+| `/etc/apt/keyrings/docker.asc`、`/etc/apt/sources.list.d/docker.list` | 菜单 2 项 7 选项 3（Docker 官方 APT 仓库路径，先备份后原子写入） | 失去官方 Docker APT 仓库源定义 |
+| `/etc/docker/daemon.json` | 菜单 2 项 7 选项 4（受控合并日志轮转上限，写前校验并备份，重载/重启失败自动回滚） | 恢复 Docker 默认无上限容器日志 |
 | `/etc/gai.conf` | 菜单 8 项 3（存在时先 `backup_file` 备份，临时文件原子替换） | 恢复 glibc 默认（IPv6 优先） |
 | `/etc/sysctl.d/99-swappiness.conf`、`/etc/fstab` | 菜单 7（Swap） | swap 持久化丢失 |
 | `/etc/sudoers.d/<用户>` | 菜单 4（开启先写同目录隐藏临时文件 `.tmp.*`、`visudo -cf` 预检通过后备份原子替换，再 `visudo -c` 与 `sudo_state` 复核，失败回滚；关闭或删户前 `backup_file` 并删除后 `visudo -c`） | sudo 免密关闭 |
@@ -96,11 +98,13 @@ graph TD
 - **动作级**：菜单动作统一经 `act` 调用（临时关掉 `-e` 与 ERR trap），动作内每个危险步骤显式 `|| die_action` / `if !` 判错，失败只中止该动作并打印原因，TUI 继续可用。
 - **进程级**：启动前置检查与输入中断（EOF/Ctrl-D）用 `die`，退出码 1。`set -euo pipefail` + `shopt -s inherit_errexit` + ERR trap 在动作之外保持生效。
 - **`08` 的交互风格**：Swap 段保留 `set -uo pipefail`（不开 `-e`）、自有 helper、`trap cleanup EXIT`，由 `run_swap_menu()` 在子 shell 中运行，选项与 trap 不外泄。
-- **默认不自动回滚**。四类刻意例外：
+- **默认不自动回滚**。六类刻意例外：
   1. 菜单 5 → 从备份恢复 `01-hardening.conf`：先 `sshd -t`，失败则退回恢复前版本。
   2. 菜单 5 → `ssh_harden` 闸门二未确认时用户确认就地回滚：还原 `01-hardening.conf`、`sshd -t` 并重启 `ssh` 恢复原端口，保留旧端口放行规则且仍返回 1。
   3. 菜单 7：fstab 修改后 `findmnt --verify` 失败且修改前基线正常时，从备份自动恢复（另有停用前低内存防 OOM 闸门）。
   4. 菜单 9 项 9 → 备份中心白名单受控恢复（`jail.local`、`99-1804-sshd.local`、`99-limit.conf`、`99-swappiness.conf`、`gai.conf`）：写前做前置校验、临时快照与 `BK_ROOT` 归档备份，原子写盘后做服务/语法/值复查，失败即用临时快照即时回滚。
+  5. 菜单 8 项 1 / 标准初始化第 8 步 → 写入 `/etc/sysctl.d/99-bbr.conf` 后 `sysctl -p` 或复查（`bbr` / `fq`）失败时，从临时快照自动回滚文件并尝试恢复原 sysctl 值。
+  6. 菜单 2 项 7 选项 4 → 写入 `/etc/docker/daemon.json` 后 JSON 语法校验或 `systemctl reload/restart docker` 失败时，从临时快照自动回滚并记审计日志。
 - **锁死预案**：云控制台/VNC → 还原备份 → `systemctl reload ssh`；最终防线是上机前的 Snapshot。
 
 ## 基础脚本的交互形态：单入口 TUI
