@@ -30,6 +30,7 @@ TOOLS_EXTRA_DEFAULT="git wget vim tmux htop ncdu rsync lsof unzip zip xz-utils l
 SCRIPT_RAW_URL="https://raw.githubusercontent.com/Pathto1804/1804-vps-setup/main/00-tui.sh"
 LINUXMIRRORS_URL="https://linuxmirrors.cn/main.sh"
 LINUXMIRRORS_DOCKER_URL="https://linuxmirrors.cn/docker.sh"
+GITHUB_KEYS_BASE_URL="${GITHUB_KEYS_BASE_URL:-https://github.com}"
 
 # 本次进程内的管理员用户（不落盘；来源见 resolve_admin_user）
 ADMIN_USER=""

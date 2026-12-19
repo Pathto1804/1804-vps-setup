@@ -222,7 +222,11 @@ ssh_harden() {   # ssh_harden <目标端口> [--key-verified]：写 drop-in + �
     fi
   fi
   printf '\n'
-  log "SSH 加固完成。提醒：云安全组（或外部防火墙）若仍放行 ${cur}，请手动关闭。"
+  log "SSH 加固完成。可粘贴到本地 ~/.ssh/config 的配置片段："
+  printf '\n'
+  ssh_client_config_snippet "${target}" "${login_hint_user}"
+  printf '\n'
+  log "提醒：云安全组（或外部防火墙）若仍放行 ${cur}，请手动关闭。"
   log "云厂商预置用户（如 ubuntu/admin）若不在 AllowUsers 内已被屏蔽；确认不用可手动删除。"
 }
 

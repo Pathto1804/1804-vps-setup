@@ -230,7 +230,7 @@ user_do_sudo_menu() {   # 菜单 4 项 3：sudo 组与 NOPASSWD 免密管理
   esac
 }
 
-user_do_key_add() {
+user_do_key_add_manual() {
   local line added=0 ak k
   local -a newl=()
   need_admin || return 1
@@ -250,6 +250,112 @@ user_do_key_add() {
   [[ -f "${ak}" ]] && { backup_file "${ak}" >/dev/null || true; }
   ak_write_lines || return 1
   log "已追加 ${added} 个公钥到 ${ak}（当前共 $(ak_count) 把）"
+}
+
+user_do_key_add_github() {
+  local gh_user="" raw="" rc=0 line tmp_k="" fp_out="" ak k ex dup=0 added=0 skipped=0 ktype kprev
+  local -a newl=()
+  need_admin || return 1
+  gh_user="$(ask_input_opt "输入 GitHub 用户名（仅允许字母、数字、单连字符）" v_github_user_opt "取消")" \
+    || { die_action "输入中断"; return 1; }
+  [[ -n "${gh_user}" ]] || { log "已取消从 GitHub 拉取公钥"; return 0; }
+  command -v curl >/dev/null 2>&1 || { die_action "未找到 curl 命令，无法从 GitHub 拉取公钥"; return 1; }
+
+  log "拉取 ${GITHUB_KEYS_BASE_URL}/${gh_user}.keys"
+  raw="$(curl -fsSL --connect-timeout 10 --max-time 20 --max-filesize 65536 "${GITHUB_KEYS_BASE_URL}/${gh_user}.keys" 2>/dev/null)" || rc=$?
+  raw="${raw//$'\r'/}"
+  if (( rc != 0 )) || [[ -z "${raw}" ]]; then
+    die_action "从 GitHub 拉取公钥失败或响应为空（${gh_user}，exit ${rc}）"
+    return 1
+  fi
+
+  while IFS= read -r line; do
+    line="${line%$'\r'}"
+    [[ -n "${line}" ]] || continue
+    v_pubkey "${line}" >/dev/null 2>&1 || { warn "跳过非法公钥行：${line:0:40}"; continue; }
+    newl+=("${line}")
+  done <<< "${raw}"
+  if (( ${#newl[@]} == 0 )); then
+    die_action "未从 GitHub 响应中解析到任何合法公钥（${gh_user}）"
+    return 1
+  fi
+
+  tmp_k="$(mktemp)" || { die_action "创建临时公钥校验文件失败"; return 1; }
+  if ! printf '%s\n' "${newl[@]}" > "${tmp_k}"; then
+    rm -f -- "${tmp_k}"
+    die_action "写入临时公钥校验文件失败"
+    return 1
+  fi
+
+  printf '从 GitHub (%s) 获取到 %d 把合法公钥：\n' "${gh_user}" "${#newl[@]}"
+  if command -v ssh-keygen >/dev/null 2>&1; then
+    fp_out="$(ssh-keygen -lf "${tmp_k}" 2>/dev/null | tr -d '\r')" || true
+    if [[ -n "${fp_out}" ]]; then
+      while IFS= read -r line; do
+        [[ -n "${line}" ]] && printf '  %s\n' "${line}"
+      done <<< "${fp_out}"
+    else
+      warn "ssh-keygen -lf 未返回指纹，无法校验指纹；以下仅展示公钥类型与截断文本："
+      for k in "${newl[@]}"; do
+        ktype="${k%% *}"
+        kprev="${k:0:32}...${k: -16}"
+        printf '  %s (%s)\n' "${ktype}" "${kprev}"
+      done
+    fi
+  else
+    warn "未检测到 ssh-keygen 命令，无法校验 SHA256 指纹！以下仅展示公钥类型与前后截断文本："
+    for k in "${newl[@]}"; do
+      ktype="${k%% *}"
+      kprev="${k:0:32}...${k: -16}"
+      printf '  %s (%s)\n' "${ktype}" "${kprev}"
+    done
+  fi
+  rm -f -- "${tmp_k}"
+  tmp_k=""
+
+  ask_yesno "已核对以上 ${#newl[@]} 把公钥，确认追加到 ${ADMIN_USER} 的 authorized_keys？" n \
+    || { log "已取消追加公钥"; return 0; }
+
+  ak="$(ak_path)"
+  [[ -n "${ak}" ]] || { die_action "无法解析 ${ADMIN_USER} 的主目录"; return 1; }
+  AK_LINES=()
+  [[ -f "${ak}" ]] && mapfile -t AK_LINES < "${ak}"
+  for k in "${newl[@]}"; do
+    dup=0
+    if (( ${#AK_LINES[@]} > 0 )); then
+      for ex in "${AK_LINES[@]}"; do
+        if [[ "${ex}" == "${k}" ]]; then dup=1; break; fi
+      done
+    fi
+    if (( dup )); then
+      skipped=$((skipped + 1))
+    else
+      AK_LINES+=("${k}")
+      added=$((added + 1))
+    fi
+  done
+  if (( added == 0 )); then
+    log "以上 ${#newl[@]} 把公钥已全部存在于 ${ak}（跳过重复 ${skipped} 把，未改动文件）"
+    return 0
+  fi
+  [[ -f "${ak}" ]] && { backup_file "${ak}" >/dev/null || true; }
+  ak_write_lines || return 1
+  log "已从 GitHub (${gh_user}) 新增 ${added} 把公钥到 ${ak}（跳过重复 ${skipped} 把，当前共 $(ak_count) 把）"
+}
+
+user_do_key_add() {
+  need_admin || return 1
+  ui_box_top "追加 SSH 公钥 · ${ADMIN_USER}"
+  ui_box_item 1 "手动粘贴公钥"
+  ui_box_item 2 "从 GitHub 拉取公钥（校验指纹）"
+  ui_box_quit "取消"
+  ui_box_end
+  ask_menu "选择公钥来源" 2 "取消"
+  case "${UI_REPLY}" in
+    0) log "已取消追加公钥"; return 0 ;;
+    1) user_do_key_add_manual ;;
+    2) user_do_key_add_github ;;
+  esac
 }
 
 user_do_key_del() {

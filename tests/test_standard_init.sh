@@ -132,7 +132,7 @@ cp "${args[0]}" "${args[1]}"; [[ -n "${mode}" ]] && chmod "${mode}" "${args[1]}"
 ADMIN_USER="alice"
 assert_rc 1 act user_do_password <<< $'0\n'
 
-key_crlf=$'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest alice@host\r\n\r\n'
+key_crlf=$'1\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest alice@host\r\n\r\n'
 assert_rc 0 act user_do_key_add <<< "${key_crlf}"
 assert_rc 0 grep -qxF "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest alice@host" "${HOME_ALICE}/.ssh/authorized_keys"
 assert_rc 1 env LC_ALL=C grep -q $'\r' "${HOME_ALICE}/.ssh/authorized_keys"

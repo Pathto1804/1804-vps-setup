@@ -36,8 +36,24 @@ SYSCTL_LOG="${TEST_TMP}/systemctl_calls.log"
 JRN_LOG="${TEST_TMP}/journal_calls.log"
 NCDU_LOG="${TEST_TMP}/ncdu_calls.log"
 DU_LOG="${TEST_TMP}/du_calls.log"
-export SYSCTL_LOG JRN_LOG NCDU_LOG DU_LOG
+# shellcheck disable=SC2034
+SUDOERS_D_DIR="${TEST_TMP}/etc_sudoers_d"
+# shellcheck disable=SC2034
+UA_STAMP_FILE="${TEST_TMP}/upgrade-stamp"
+# shellcheck disable=SC2034
+UA_LOG_FILE="${TEST_TMP}/unattended-upgrades.log"
+mkdir -p "${SUDOERS_D_DIR}"
+export TEST_TMP SYSCTL_LOG JRN_LOG NCDU_LOG DU_LOG
 
+make_mock_bin sshd '[[ "${1:-}" == "-T" ]] && printf "port 22222\n"'
+make_mock_bin ss 'printf "Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\ntcp LISTEN 0 128 0.0.0.0:22222 0.0.0.0:* users:((\"sshd\",pid=100,fd=3))\n"'
+make_mock_bin getent '
+case "${1:-}" in
+  passwd) printf "root:x:0:0::/root:/bin/bash\nopsuser:x:1000:1000::%s:/bin/bash\n" "${TEST_TMP}" ;;
+  group)  [[ "${2:-}" == "sudo" ]] && printf "sudo:x:27:opsuser\n" || exit 2 ;;
+  *) exit 2 ;;
+esac'
+make_mock_bin sudo 'printf "    (ALL : ALL) ALL\n"; exit 0'
 make_mock_bin systemctl '
 echo "$*" >> "${SYSCTL_LOG}"
 case "${1:-}" in

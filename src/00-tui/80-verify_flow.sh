@@ -2,20 +2,26 @@
 V_RED=0
 V_YEL=0
 V_OK=0
+V_INFO=0
 declare -a V_LINES=()
-chk_ok()    { V_OK=$((V_OK+1));  V_LINES+=("[OK] $*"); printf '  %s[OK]%s %s\n' "${C_G}" "${C_0}" "$*"; }
-chk_bad()   { V_RED=$((V_RED+1)); V_LINES+=("[X] $*");  printf '  %s[X]%s %s\n' "${C_R}" "${C_0}" "$*"; }
-chk_warn()  { V_YEL=$((V_YEL+1)); V_LINES+=("[!] $*");  printf '  %s[!]%s %s\n' "${C_Y}" "${C_0}" "$*"; }
+chk_ok()    { V_OK=$((V_OK+1));     V_LINES+=("[OK] $*");  printf '  %s[OK]%s %s\n' "${C_G}" "${C_0}" "$*"; }
+chk_bad()   { V_RED=$((V_RED+1));   V_LINES+=("[X] $*");   printf '  %s[X]%s %s\n' "${C_R}" "${C_0}" "$*"; }
+chk_warn()  { V_YEL=$((V_YEL+1));   V_LINES+=("[!] $*");   printf '  %s[!]%s %s\n' "${C_Y}" "${C_0}" "$*"; }
+chk_info()  { V_INFO=$((V_INFO+1)); V_LINES+=("[-] $*");   printf '  %s[-]%s %s\n' "${C_D}" "${C_0}" "$*"; }
 
 _run_verify_body() {
   # 只读：全部结论来自当前系统状态，不从任何缓存推断历史端口/历史选择
-  local eff actual pwd_auth kbd_key kbd_auth root_login allow_users jail_raw j_port cc disk_usage
-  V_RED=0; V_YEL=0; V_OK=0; V_LINES=()
+  local eff actual pwd_auth kbd_key kbd_auth root_login allow_users jail_raw cc disk_usage
+  local extra_uid0="" priv_summary="" pub_ports="" ua_recent="" ssh_hint_user="" cfg_snippet=""
+  local fw_is_active=0
+  V_RED=0; V_YEL=0; V_OK=0; V_INFO=0; V_LINES=()
 
   log "1804 VPS Setup 终检"
-  printf '\n'
 
-  # ---- sshd 实际生效值 ----
+  # ---- 第 1 层：安全基线检查（红灯阻塞项） ----
+  printf '\n%s[安全基线检查（红灯阻塞项）]%s\n' "${C_B}" "${C_0}"
+  V_LINES+=("### 安全基线检查（红灯阻塞项）")
+
   eff="$(ssh_eff)"
   actual="$(sshd_port "${eff}")"
   if ! command -v sshd >/dev/null 2>&1; then
@@ -33,29 +39,25 @@ _run_verify_body() {
     if [[ "${root_login}" == "no" ]]; then chk_ok "permitrootlogin = no"; else chk_bad "permitrootlogin = ${root_login:-未知}（须为 no）"; fi
   fi
 
-  # ---- ufw ----
   fw_refresh
   if ! command -v ufw >/dev/null 2>&1; then
     chk_bad "ufw 未安装"
   elif [[ "$(fw_state)" != "active" ]]; then
     chk_bad "ufw 未启用"
   else
+    fw_is_active=1
     chk_ok "ufw 已启用（规则 $(fw_rule_count) 条）"
     if [[ -n "${actual}" ]] && fw_has_rule "${actual}/tcp"; then
       chk_ok "ufw 已放行当前 SSH 端口 ${actual}/tcp"
     else
       chk_bad "ufw 未放行当前 SSH 端口 ${actual:-?}/tcp"
     fi
-    # 不再从缓存推断历史旧端口：规则全量在报告里，由人工核对
-    chk_warn "历史端口无法自动判定：请人工核对下方规则中不再需要的历史 SSH 端口已移除（本程序不保存旧端口）"
   fi
 
-  # ---- fail2ban ----
   if ! command -v fail2ban-client >/dev/null 2>&1; then
     chk_bad "fail2ban 未安装"
   elif systemctl is-active --quiet fail2ban && fail2ban-client status sshd >/dev/null 2>&1; then
     chk_ok "fail2ban sshd jail 运行中"
-    # jail 端口：未写 port 时 fail2ban 用默认端口 22
     jail_raw="$(jail_val port)"
     jail_raw="${jail_raw//[[:space:]]/}"
     if [[ ! -f "${JAIL}" || -z "${actual}" ]]; then
@@ -73,7 +75,6 @@ _run_verify_body() {
     chk_bad "fail2ban 未运行或 sshd jail 未启用"
   fi
 
-  # ---- 自动安全更新 ----
   if ua_enabled; then chk_ok "unattended-upgrades 已启用"; else chk_bad "unattended-upgrades 未正确配置（检查 ${UA_FILE}）"; fi
   if command -v needrestart >/dev/null 2>&1; then
     chk_ok "needrestart 已安装（升级后会提示重启受影响服务）"
@@ -81,21 +82,78 @@ _run_verify_body() {
     chk_bad "needrestart 未安装（自动更新后服务不重启，libc/openssl 补丁不生效）"
   fi
 
-  # ---- 黄灯项 ----
-  if swap_active; then chk_ok "swap 已启用"; else chk_warn "swap 未启用（如内存充裕可接受）"; fi
-  cc="$(bbr_cc)"
-  if [[ "${cc}" == "bbr" ]]; then chk_ok "BBR 已启用"; else chk_warn "BBR 未启用（当前 ${cc:-未知}）"; fi
+  # ---- 第 2 层：运维告警与安全审计（黄灯告警项） ----
+  printf '\n%s[运维告警与安全审计（黄灯告警项）]%s\n' "${C_B}" "${C_0}"
+  V_LINES+=("")
+  V_LINES+=("### 运维告警与安全审计（黄灯告警项）")
+
   if ntp_active; then chk_ok "NTP 时间同步正常"; else chk_warn "NTP 未激活"; fi
-  disk_usage="$(df -P / | awk 'NR==2{gsub(/%/,""); print $5}')"
-  if [[ "${disk_usage:-100}" -lt 90 ]]; then chk_ok "根分区使用率 ${disk_usage}%"; else chk_warn "根分区使用率 ${disk_usage:-?}%（≥90%）"; fi
+  disk_usage="$(df -P / 2>/dev/null | awk 'NR==2{gsub(/%/,""); print $5}' || true)"
+  if [[ "${disk_usage}" =~ ^[0-9]+$ ]] && (( disk_usage < 90 )); then
+    chk_ok "根分区使用率 ${disk_usage}%"
+  else
+    chk_warn "根分区使用率 ${disk_usage:-?}%（>=90% 或无法读取）"
+  fi
   if [[ -f /var/run/reboot-required ]]; then chk_warn "存在 reboot-required，建议重启"; else chk_ok "无需重启"; fi
+
+  extra_uid0="$(diag_extra_uid0_users)"
+  priv_summary="$(diag_privileged_accounts)"
+  if [[ -n "${extra_uid0}" ]]; then
+    chk_warn "检测到除 root 外其他 UID 0 账号：${extra_uid0//$'\n'/ }（请立即核查）"
+  else
+    chk_ok "未发现除 root 外其他 UID 0 账号"
+  fi
+  _print_indented_block "${priv_summary}"
+
+  pub_ports="$(diag_public_ports "${actual}")"
+  if [[ "${pub_ports}" == *"docker-proxy"* || "${pub_ports}" == *"dockerd"* ]]; then
+    chk_warn "发现 Docker 映射公网监听端口（可能绕过 UFW），请核对下方列表"
+    _print_indented_block "${pub_ports}"
+  elif [[ "${pub_ports}" == "无" ]]; then
+    chk_ok "未发现公网非 SSH 监听端口"
+  elif [[ "${pub_ports}" == 不可用* ]]; then
+    chk_info "公网非 SSH 监听端口审计：${pub_ports}"
+  else
+    chk_info "发现公网非 SSH 监听端口（请人工核对是否必要）"
+    _print_indented_block "${pub_ports}"
+  fi
+
+  ua_recent="$(diag_ua_recent_status)"
+  chk_info "自动安全更新近期状态：${ua_recent}"
+
+  # ---- 第 3 层：可选优化与人工复核参考 ----
+  printf '\n%s[可选优化与人工复核参考]%s\n' "${C_B}" "${C_0}"
+  V_LINES+=("")
+  V_LINES+=("### 可选优化与人工复核参考")
+
+  if swap_active; then chk_ok "Swap 已启用"; else chk_info "Swap 未启用（如内存充裕可接受）"; fi
+  cc="$(bbr_cc)"
+  if [[ "${cc}" == "bbr" ]]; then chk_ok "BBR 已启用"; else chk_info "BBR 未启用（当前 ${cc:-未知}，可选优化参考）"; fi
+  if (( fw_is_active )); then
+    chk_info "历史端口无法自动判定：请人工核对下方 UFW 规则中不再需要的历史 SSH 端口"
+  fi
+
+  # ---- 本地 SSH 客户端配置建议 ----
+  allow_users="$(sshd_allowusers_raw "${eff}")"
+  ssh_hint_user="${ADMIN_USER:-}"
+  if [[ -z "${ssh_hint_user}" && -n "${allow_users}" ]]; then
+    local tok u
+    for tok in ${allow_users}; do
+      u="${tok%%@*}"
+      if [[ -n "${u}" && "${u}" != "root" ]]; then ssh_hint_user="${u}"; break; fi
+    done
+  fi
+  [[ -n "${ssh_hint_user}" ]] || ssh_hint_user="<admin_user>"
+  cfg_snippet="$(ssh_client_config_snippet "${actual:-<port>}" "${ssh_hint_user}")"
+
+  printf '\n%s[本地 SSH 客户端配置建议（~/.ssh/config）]%s\n' "${C_B}" "${C_0}"
+  _print_indented_block "${cfg_snippet}"
 
   # ---- 报告：只由实时检查结果生成 ----
   local hostn date_str os_name fw_rules
   hostn="$(hostname)"
   date_str="$(date '+%Y-%m-%d %H:%M:%S')"
   os_name="$(grep PRETTY_NAME /etc/os-release 2>/dev/null | cut -d'"' -f2)" || true
-  allow_users="$(sshd_allowusers_raw "${eff}")"
   [[ "$(fw_state)" == "active" ]] && fw_rules="${FW_RAW}" || fw_rules="${FW_ADDED}"
   {
     cat <<EOF
@@ -115,7 +173,21 @@ _run_verify_body() {
 - fail2ban： $(systemctl is-active fail2ban 2>/dev/null || true)；jail port = ${jail_raw:-未写入}
 - swap： $(swap_summary)；swappiness = $(swappiness_now)
 - BBR： $(bbr_cc)；qdisc = $(bbr_qdisc)
-- 自动安全更新： $(ua_state)
+- 自动安全更新： $(ua_state)（近期状态：${ua_recent}）
+
+## 安全审计明细（只读）
+
+### 特权账号与 sudo 审计
+
+\`\`\`
+${priv_summary}
+\`\`\`
+
+### 公网非 SSH 监听端口
+
+\`\`\`
+${pub_ports}
+\`\`\`
 
 ## ufw 规则（人工核对：不再需要的历史 SSH 端口应已移除）
 
@@ -123,18 +195,32 @@ _run_verify_body() {
 ${fw_rules}
 \`\`\`
 
-## 检查结果（通过 ${V_OK} / 红灯 ${V_RED} / 提示 ${V_YEL}）
+## 检查结果（通过 ${V_OK} / 红灯 ${V_RED} / 运维告警 ${V_YEL} / 优化参考 ${V_INFO}）
 
 EOF
     (( ${#V_LINES[@]} > 0 )) && printf '%s\n' "${V_LINES[@]}"
+    cat <<EOF
+
+## 本地 SSH 客户端配置建议（~/.ssh/config）
+
+\`\`\`
+${cfg_snippet}
+\`\`\`
+EOF
     true
   } > "${REPORT}" || true
 
   printf '\n'
   [[ -s "${REPORT}" ]] && log "报告已写入 ${REPORT}" \
     || warn "报告写入失败（${REPORT}）：检查 /root 是否可写；检查结果仍在上方屏幕输出中"
-  (( V_RED > 0 )) && { warn "存在 ${V_RED} 项红灯：安全基线未达成"; return 1; }
-  log "无红灯。核对报告后在云平台创建最终 Snapshot。"
+  if (( V_RED > 0 )); then
+    warn "存在 ${V_RED} 项红灯（通过 ${V_OK} / 红灯 ${V_RED} / 运维告警 ${V_YEL} / 优化参考 ${V_INFO}）：安全基线未达成"
+    return 1
+  elif (( V_YEL > 0 )); then
+    warn "安全基线无红灯，存在 ${V_YEL} 项运维告警（通过 ${V_OK} / 红灯 0 / 运维告警 ${V_YEL} / 优化参考 ${V_INFO}）。核对报告后在云平台创建最终 Snapshot。"
+  else
+    log "安全基线全部通过，无红灯、无运维告警（通过 ${V_OK} / 红灯 0 / 运维告警 0 / 优化参考 ${V_INFO}）。核对报告后在云平台创建最终 Snapshot。"
+  fi
 }
 
 run_verify() {
@@ -195,6 +281,9 @@ _run_service_audit_body() {
   ui_box_end
   _diag_sec "失败的 systemd 单元（systemctl --failed）"; _print_indented_block "$(diag_failed_units)"
   _diag_sec "关键服务状态";                              _print_indented_block "$(diag_key_services)"
+  _diag_sec "公网非 SSH 监听端口审计";                   _print_indented_block "$(diag_public_ports "$(sshd_port)")"
+  _diag_sec "特权账号与 sudo 审计";                      _print_indented_block "$(diag_privileged_accounts)"
+  _diag_sec "自动安全更新近期状态";                      _print_indented_block "$(diag_ua_recent_status)"
   _diag_sec "近期登录记录（last -n 10）";                _print_indented_block "$(diag_last_logins)"
   _diag_sec "近期失败登录（lastb -n 10）";               _print_indented_block "$(diag_lastb_failures)"
   _diag_sec "近期 SSH 认证失败日志（journalctl）";       _print_indented_block "$(diag_ssh_auth_journal)"
@@ -293,7 +382,11 @@ bk_restore_hint() {
     printf '  人工恢复参考：cp -a %q <目标路径>\n' "${bak_file}"
     return 0
   fi
-  printf '  %s人工恢复命令（本中心只读，不自动写盘）：%s\n' "${C_D}" "${C_0}"
+  if bk_is_restorable "${bak_file}"; then
+    printf '  %s人工恢复命令（也可在上层菜单选 [3] 受控恢复）：%s\n' "${C_D}" "${C_0}"
+  else
+    printf '  %s人工恢复命令（该文件仅提供只读对比，不自动写盘）：%s\n' "${C_D}" "${C_0}"
+  fi
   printf '    cp -a %q %q\n' "${bak_file}" "${live_file}"
   case "${base}" in
     01-hardening.conf)
@@ -380,10 +473,191 @@ bk_inspect_file() {
   _bk_inspect_file_body "${bak_file}" "${mode}" "${live_file}"
 }
 
+_bk_validate_gai_conf() {
+  awk '
+    {
+      sub(/\r$/, "")
+      sub(/#.*$/, "")
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "")
+      if ($0 == "") next
+      if ($1 != "label" && $1 != "precedence" && $1 != "scopev4" && $1 != "reload") { bad = 1; exit 1 }
+    }
+    END { exit (bad ? 1 : 0) }
+  ' "$1" 2>/dev/null
+}
+
+_bk_validate_swappiness_conf() {
+  awk '
+    {
+      sub(/\r$/, "")
+      sub(/#.*$/, "")
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "")
+      if ($0 == "") next
+      if ($0 ~ /^vm\.swappiness[[:space:]]*=[[:space:]]*[0-9]+$/) {
+        val = $0; sub(/^vm\.swappiness[[:space:]]*=[[:space:]]*/, "", val)
+        if (val ~ /^(0|[1-9][0-9]*)$/ && val + 0 >= 0 && val + 0 <= 100) { ok = 1; next }
+      }
+      bad = 1; exit 1
+    }
+    END { exit (ok && !bad ? 0 : 1) }
+  ' "$1" 2>/dev/null
+}
+
+_bk_validate_journald_limit() {
+  local f="$1" lim=""
+  grep -qE '^[[:space:]]*\[Journal\][[:space:]]*$' "${f}" 2>/dev/null || return 1
+  lim="$(_ini_val "${f}" "[Journal]" "SystemMaxUse")"
+  [[ -n "${lim}" ]] || return 1
+  v_journal_size "${lim}" >/dev/null 2>&1
+}
+
+_bk_write_restored() {
+  local bak_file="$1" live_file="$2" dir tmp=""
+  dir="$(dirname "${live_file}")"
+  mkdir -p "${dir}" || { die_action "创建目录 ${dir} 失败"; return 1; }
+  tmp="$(mktemp "${live_file}.tmp.XXXXXX")" || { die_action "创建临时恢复文件失败"; return 1; }
+  if ! cat "${bak_file}" > "${tmp}" || ! chmod 644 "${tmp}" || ! mv -f -- "${tmp}" "${live_file}"; then
+    rm -f -- "${tmp}"
+    die_action "写入 ${live_file} 失败"
+    return 1
+  fi
+  return 0
+}
+
+_bk_rollback_live() {
+  local live_file="$1" existed="$2" snap_tmp="$3" rb_tmp=""
+  if (( existed )) && [[ -n "${snap_tmp}" && -f "${snap_tmp}" ]]; then
+    rb_tmp="$(mktemp "${live_file}.rb.XXXXXX")" || { cp -a "${snap_tmp}" "${live_file}" 2>/dev/null || true; return 0; }
+    if cp -a "${snap_tmp}" "${rb_tmp}" && mv -f -- "${rb_tmp}" "${live_file}"; then
+      return 0
+    fi
+    rm -f -- "${rb_tmp}"
+    cp -a "${snap_tmp}" "${live_file}" 2>/dev/null || true
+  elif (( ! existed )); then
+    rm -f -- "${live_file}"
+  fi
+}
+
+bk_restore_file() {   # bk_restore_file <bak_file>：白名单受控恢复（前置校验 + 备份 + 原子写 + 校验失败自动回滚）
+  local bak_file="$1" base live_file expected_lim="" existed=0 snap_tmp="" ok=0 i
+  if ! bk_is_restorable "${bak_file}"; then
+    die_action "该文件不在受控恢复白名单内或非有效常规文件：${bak_file}"
+    return 1
+  fi
+  base="$(basename "${bak_file}")"
+  live_file="$(bk_target_path "${bak_file}")"
+
+  # ---- 前置检查与静态校验（未写盘、未弹窗确认前拦截） ----
+  case "${base}" in
+    jail.local)
+      f2b_installed || { die_action "未检测到 fail2ban-client，无法受控恢复 ${base}"; return 1; }
+      ;;
+    99-limit.conf)
+      systemd_present && command -v systemctl >/dev/null 2>&1 \
+        || { die_action "未检测到运行中的 systemd，无法受控恢复 ${base}"; return 1; }
+      _bk_validate_journald_limit "${bak_file}" \
+        || { die_action "备份文件 ${base} 静态校验失败（须含 [Journal] 与合法 SystemMaxUse=）"; return 1; }
+      expected_lim="$(_ini_val "${bak_file}" "[Journal]" "SystemMaxUse")"
+      ;;
+    99-swappiness.conf)
+      command -v sysctl >/dev/null 2>&1 || { die_action "未检测到 sysctl，无法受控恢复 ${base}"; return 1; }
+      _bk_validate_swappiness_conf "${bak_file}" \
+        || { die_action "备份文件 ${base} 静态校验失败（须含合法 vm.swappiness=0..100）"; return 1; }
+      ;;
+    gai.conf)
+      _bk_validate_gai_conf "${bak_file}" \
+        || { die_action "备份文件 ${base} 静态校验失败（含非法指令）"; return 1; }
+      ;;
+  esac
+
+  printf '  备份文件：%s\n  目标路径：%s\n' "${bak_file}" "${live_file}"
+  ask_yesno "确认将 ${base} 受控恢复至 ${live_file}（自动备份，校验失败自动回滚）？" n \
+    || { log "已取消受控恢复 ${base}"; return 0; }
+
+  # 临时快照用于本次失败即时回滚（避免同秒时间戳碰撞或内容相同复用），同时留档到 BK_ROOT
+  if [[ -f "${live_file}" ]]; then
+    existed=1
+    snap_tmp="$(mktemp)" || { die_action "创建回滚临时快照失败"; return 1; }
+    if ! cp -a "${live_file}" "${snap_tmp}"; then
+      rm -f -- "${snap_tmp}"
+      die_action "保存 ${live_file} 回滚快照失败"
+      return 1
+    fi
+    if ! backup_file "${live_file}" >/dev/null; then
+      rm -f -- "${snap_tmp}"
+      die_action "恢复前归档备份 ${live_file} 失败，已中止"
+      return 1
+    fi
+  fi
+
+  if ! _bk_write_restored "${bak_file}" "${live_file}"; then
+    [[ -n "${snap_tmp}" ]] && rm -f -- "${snap_tmp}"
+    return 1
+  fi
+
+  # ---- 应用与后置复查，失败自动回滚 ----
+  case "${base}" in
+    jail.local)
+      if fail2ban-client -t >/dev/null 2>&1 && systemctl restart fail2ban >/dev/null 2>&1; then
+        for i in $(seq 1 10); do
+          if fail2ban-client status sshd >/dev/null 2>&1; then ok=1; break; fi
+          sleep 0.5
+        done
+      fi
+      if (( ! ok )); then
+        _bk_rollback_live "${live_file}" "${existed}" "${snap_tmp}"
+        systemctl restart fail2ban >/dev/null 2>&1 || true
+        [[ -n "${snap_tmp}" ]] && rm -f -- "${snap_tmp}"
+        die_action "fail2ban 校验/重启或 sshd jail 复查失败，已自动回滚 ${live_file}"
+        return 1
+      fi
+      ;;
+    99-limit.conf)
+      if systemctl restart systemd-journald >/dev/null 2>&1 && [[ "$(journald_limit_val)" == "${expected_lim}" ]]; then
+        ok=1
+      fi
+      if (( ! ok )); then
+        _bk_rollback_live "${live_file}" "${existed}" "${snap_tmp}"
+        systemctl restart systemd-journald >/dev/null 2>&1 || true
+        [[ -n "${snap_tmp}" ]] && rm -f -- "${snap_tmp}"
+        die_action "systemd-journald 重启或 SystemMaxUse 复查失败，已自动回滚 ${live_file}"
+        return 1
+      fi
+      ;;
+    99-swappiness.conf)
+      if sysctl -p "${live_file}" >/dev/null 2>&1; then
+        ok=1
+      fi
+      if (( ! ok )); then
+        _bk_rollback_live "${live_file}" "${existed}" "${snap_tmp}"
+        (( existed )) && { sysctl -p "${live_file}" >/dev/null 2>&1 || true; }
+        [[ -n "${snap_tmp}" ]] && rm -f -- "${snap_tmp}"
+        die_action "sysctl -p ${live_file} 应用失败，已自动回滚 ${live_file}"
+        return 1
+      fi
+      ;;
+    gai.conf)
+      if [[ -r "${live_file}" ]] && _bk_validate_gai_conf "${live_file}"; then
+        ok=1
+      fi
+      if (( ! ok )); then
+        _bk_rollback_live "${live_file}" "${existed}" "${snap_tmp}"
+        [[ -n "${snap_tmp}" ]] && rm -f -- "${snap_tmp}"
+        die_action "gai.conf 复查校验失败，已自动回滚 ${live_file}"
+        return 1
+      fi
+      ;;
+  esac
+
+  [[ -n "${snap_tmp}" ]] && rm -f -- "${snap_tmp}"
+  log "已受控恢复 ${live_file} 并通过校验/复查"
+  return 0
+}
+
 run_backup_browser() {
   local -a dirs=() files=()
-  local d f fname fnames dir file i
-  ui_box_top "备份浏览与差异对比中心（只读）"
+  local d f fname fnames dir file i can_restore max_opt
+  ui_box_top "备份浏览与受控恢复中心"
   ui_box_end
   mapfile -t dirs < <(bk_list_dirs)
   (( ${#dirs[@]} > 0 )) || { log "暂无有效备份快照（目录 ${BK_ROOT} 不存在或无 YYYYmmdd-HHMMSS 备份）"; return 0; }
@@ -417,17 +691,26 @@ run_backup_browser() {
       file="${files[$((UI_REPLY - 1))]}"
 
       while :; do
+        can_restore=0
+        bk_is_restorable "${file}" && can_restore=1
         ui_box_top "已选文件：$(basename "${file}")"
         ui_box_line "${C_D}${file}${C_0}"
         ui_box_item 1 "与当前系统配置对比（diff -u + 人工恢复命令）"
         ui_box_item 2 "查看备份文件完整内容（+ 人工恢复命令）"
+        if (( can_restore )); then
+          ui_box_item 3 "受控恢复此配置（自动备份 + 校验失败自动回滚）"
+          max_opt=3
+        else
+          max_opt=2
+        fi
         ui_box_quit "返回文件列表"
         ui_box_end
-        ask_menu "选择操作" 2 "返回文件列表"
+        ask_menu "选择操作" "${max_opt}" "返回文件列表"
         case "${UI_REPLY}" in
           0) break ;;
           1) bk_inspect_file "${file}" "diff" ;;
           2) bk_inspect_file "${file}" "full" ;;
+          3) bk_restore_file "${file}" || true ;;
         esac
       done
     done
@@ -462,7 +745,7 @@ verify_menu() {
     ui_box_item 6 "磁盘大目录定位（ncdu / du，只读）"
     ui_box_item 7 "定时任务总览（timers / cron，只读）"
     ui_box_item 8 "进程资源 Top 与 OOM 排查（只读）"
-    ui_box_item 9 "备份浏览与差异对比中心（只读）"
+    ui_box_item 9 "备份浏览与受控恢复中心"
     ui_box_quit
     ui_box_end
     ask_menu "选择操作" 9
