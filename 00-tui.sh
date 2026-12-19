@@ -77,7 +77,7 @@ _on_exit_cleanup() {
   return "${rc}"
 }
 trap '_on_exit_cleanup' EXIT
-APP_VERSION="0.1.0"
+APP_VERSION="0.2.0"
 
 if [[ -t 1 ]]; then
   C_G=$'\e[32m'; C_Y=$'\e[33m'; C_R=$'\e[31m'; C_B=$'\e[1m'; C_D=$'\e[90m'; C_0=$'\e[0m'
