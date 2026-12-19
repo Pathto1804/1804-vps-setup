@@ -11,10 +11,18 @@ set -euo pipefail
 # 空值会被照常写进系统配置。开启后交互读取遇 EOF/Ctrl-D 即中止脚本。（bash >= 4.4）
 shopt -s inherit_errexit
 
-SCRIPT_NAME="$(basename "${BASH_SOURCE[0]}")"
+case "${BASH_SOURCE[0]:-}" in
+  ""|/dev/fd/*|/proc/self/fd/*|/proc/[0-9]*/fd/*) SCRIPT_NAME="00-tui.sh" ;;
+  *) SCRIPT_NAME="$(basename "${BASH_SOURCE[0]}")" ;;
+esac
 BK_ROOT="/root/vps-init-backups"
-# 备份目录保留份数（超出删最旧；bk_prune 只匹配 YYYYmmdd-HHMMSS 目录）
-BK_KEEP=20
+# 备份按目标文件维度保留份数（超出删最旧；bk_prune 只匹配 YYYYmmdd-HHMMSS 目录）
+BK_KEEP_PER_FILE="${BK_KEEP_PER_FILE:-10}"
+# 运行时并发互斥锁路径（仅存易失运行时目录，不引入项目私有配置）
+LOCK_FILE="${LOCK_FILE:-/run/1804-vps-tui.lock}"
+LOCK_FD=""
+LOCK_MODE=""
+LOCK_DIR_HELD=""
 REPORT="/root/vps-init-report.md"
 UA_FILE="/etc/apt/apt.conf.d/20auto-upgrades"
 SSHD_CFG="/etc/ssh/sshd_config"
@@ -41,7 +49,15 @@ CONNECT_HOST_NOTE=""
 AK_TMP=""
 declare -a AK_LINES=()
 
-trap 'if [[ -n "${AK_TMP}" ]]; then rm -f -- "${AK_TMP}"; fi' EXIT
+_on_exit_cleanup() {
+  local rc=$?
+  if [[ -n "${AK_TMP:-}" ]]; then rm -f -- "${AK_TMP}"; fi
+  if declare -F release_runtime_lock >/dev/null 2>&1; then
+    release_runtime_lock
+  fi
+  return "${rc}"
+}
+trap '_on_exit_cleanup' EXIT
 APP_VERSION="0.1.0"
 
 if [[ -t 1 ]]; then
@@ -1094,30 +1110,33 @@ ak_path()  { user_ak_path "${ADMIN_USER}"; }
 ak_count() { user_ak_count "${ADMIN_USER}"; }
 
 _ak_abort() {
+  local ak_target="${2:-${AK_TMP%.*}}"
   rm -f -- "${AK_TMP}"
   AK_TMP=""
+  audit_log "authorized_keys_write" "${ak_target}" "fail" "reason=$1"
   die_action "$1"
   return 1
 }
 
 ak_write_lines() {   # 用 AK_LINES 原子替换 authorized_keys（保留属主与 700/600 权限）
   local u="${ADMIN_USER}" h gid ak tmp
-  user_exists "${u}" || { die_action "用户 ${u} 不存在，无法写 authorized_keys"; return 1; }
+  user_exists "${u}" || { audit_log "authorized_keys_write" "${u}" "fail" "user_missing"; die_action "用户 ${u} 不存在，无法写 authorized_keys"; return 1; }
   h="$(user_home "${u}")" || true
-  [[ -n "${h}" && -d "${h}" ]] || { die_action "无法解析 ${u} 的主目录"; return 1; }
+  [[ -n "${h}" && -d "${h}" ]] || { audit_log "authorized_keys_write" "${u}" "fail" "home_missing"; die_action "无法解析 ${u} 的主目录"; return 1; }
   gid="$(user_gid "${u}")"
   ak="${h}/.ssh/authorized_keys"
-  { mkdir -p "${h}/.ssh" && chmod 700 "${h}/.ssh"; } || { die_action "无法准备 ${h}/.ssh（检查目录属主与权限）"; return 1; }
+  { mkdir -p "${h}/.ssh" && chmod 700 "${h}/.ssh"; } || { audit_log "authorized_keys_write" "${ak}" "fail" "ssh_dir_failed"; die_action "无法准备 ${h}/.ssh（检查目录属主与权限）"; return 1; }
   tmp="${ak}.tmp.$$"; AK_TMP="${tmp}"
-  install -m 600 -o "${u}" -g "${gid}" /dev/null "${tmp}" || { _ak_abort "无法在 ${h}/.ssh 创建临时文件（检查属主与权限）"; return 1; }
+  install -m 600 -o "${u}" -g "${gid}" /dev/null "${tmp}" || { _ak_abort "无法在 ${h}/.ssh 创建临时文件（检查属主与权限）" "${ak}"; return 1; }
   if (( ${#AK_LINES[@]} > 0 )); then
-    printf '%s\n' "${AK_LINES[@]}" > "${tmp}" || { _ak_abort "写入临时公钥文件失败"; return 1; }
+    printf '%s\n' "${AK_LINES[@]}" > "${tmp}" || { _ak_abort "写入临时公钥文件失败" "${ak}"; return 1; }
   fi
-  { chown "${u}:${gid}" "${tmp}" && chmod 600 "${tmp}" && mv -f "${tmp}" "${ak}"; } || { _ak_abort "替换 ${ak} 失败（临时文件已清理）"; return 1; }
+  { chown "${u}:${gid}" "${tmp}" && chmod 600 "${tmp}" && mv -f "${tmp}" "${ak}"; } || { _ak_abort "替换 ${ak} 失败（临时文件已清理）" "${ak}"; return 1; }
   AK_TMP=""
   chown "${u}:${gid}" "${h}/.ssh" "${ak}" 2>/dev/null || true
   chmod 700 "${h}/.ssh"
   chmod 600 "${ak}"
+  audit_log "authorized_keys_write" "${ak}" "ok" "user=${u}"
 }
 
 # ============ 状态探测：fail2ban ============
@@ -1702,11 +1721,16 @@ bk_list_dirs() { _bk_dirs -r; }
 bk_list_files() {
   local dir="$1"
   [[ -d "${dir}" ]] || return 0
-  find "${dir}" -mindepth 1 -maxdepth 1 \( -type f -o -type l \) 2>/dev/null | LC_ALL=C sort || true
+  find "${dir}" -mindepth 1 -maxdepth 1 \( -type f -o -type l \) ! -name '.*.path' 2>/dev/null | LC_ALL=C sort || true
 }
 
 bk_target_path() {
-  local bak_file="$1" base
+  local bak_file="$1" base meta_path
+  meta_path="$(_bk_read_meta_path "${bak_file}")"
+  if [[ -n "${meta_path}" ]]; then
+    printf '%s' "${meta_path}"
+    return 0
+  fi
   base="$(basename "${bak_file}")"
   case "${base}" in
     01-hardening.conf) printf '%s' "${HARD}" ;;
@@ -1816,59 +1840,187 @@ _bk_dirs() {
     -regextype posix-extended -regex '.*/[0-9]{8}-[0-9]{6}' 2>/dev/null | LC_ALL=C sort ${sort_opt} || true
 }
 
+_bk_meta_file() {   # _bk_meta_file <dir> <saved_name> -> <dir>/.<saved_name>.path
+  printf '%s/.%s.path' "$1" "$2"
+}
+
+_bk_read_meta_path() {   # _bk_read_meta_path <bak_file> -> 原路径（无有效元文件输出空）
+  local bak_file="$1" dir name meta p=""
+  if [[ "${bak_file}" == */* ]]; then
+    dir="${bak_file%/*}"
+    name="${bak_file##*/}"
+    [[ -n "${dir}" ]] || dir="/"
+  else
+    dir="."
+    name="${bak_file}"
+  fi
+  meta="$(_bk_meta_file "${dir}" "${name}")"
+  if [[ -f "${meta}" && -r "${meta}" ]]; then
+    IFS= read -r p < "${meta}" || true
+    p="${p%$'\r'}"
+    [[ -n "${p}" ]] && printf '%s' "${p}"
+  fi
+  return 0
+}
+
+_bk_write_meta_path() {   # _bk_write_meta_path <dir> <saved_name> <orig_path>
+  local meta
+  meta="$(_bk_meta_file "$1" "$2")"
+  printf '%s\n' "$3" > "${meta}"
+}
+
+_bk_alloc_name() {   # _bk_alloc_name <dir> <base>：同秒同目录已有同名备份顺延 <base>.2/.3，绝不覆盖
+  local dir="$1" base="$2"
+  local cand="${base}" n=1
+  while [[ -e "${dir}/${cand}" || -L "${dir}/${cand}" ]]; do
+    n=$((n + 1))
+    cand="${base}.${n}"
+  done
+  printf '%s' "${cand}"
+}
+
+_bk_find_reusable() {   # _bk_find_reusable <dir> <base> <orig_path>：选同路径中编号最大（最新）的备份名
+  local dir="$1" base="$2" orig_path="$3" cand cname meta_p best="" best_num=-1 suf num
+  [[ -d "${dir}" ]] || return 0
+  for cand in "${dir}/${base}" "${dir}/${base}".[0-9]*; do
+    [[ -f "${cand}" ]] || continue
+    cname="${cand##*/}"
+    if [[ "${cname}" == "${base}" ]]; then
+      num=0
+    else
+      suf="${cname#"${base}".}"
+      [[ "${suf}" =~ ^[0-9]+$ ]] || continue
+      num=$((10#${suf}))
+    fi
+    meta_p="$(_bk_read_meta_path "${cand}")"
+    if [[ "${meta_p}" == "${orig_path}" ]] || [[ -z "${meta_p}" && "${cname}" == "${base}" ]]; then
+      if (( num > best_num )); then
+        best_num="${num}"
+        best="${cname}"
+      fi
+    fi
+  done
+  [[ -n "${best}" ]] && printf '%s' "${best}"
+  return 0
+}
+
 backup_file() {
-  local path="$1" stamp dir newest base
+  local path="$1" stamp dir newest base reuse_name="" dest_name="" saved_name=""
   [[ -e "${path}" ]] || { printf ''; return 0; }
-  base="$(basename "${path}")"
-  # 最新一份内容相同则不新建目录，只把它的时间戳刷新为当前时刻
+  base="$(basename -- "${path}")"
+  # 最新目录内同目标路径且内容未变则不新建备份，只刷新时间戳并迁移/补写元数据
   newest="$(_bk_dirs | tail -n 1)" || true
   stamp="$(date +%Y%m%d-%H%M%S)"
   dir="${BK_ROOT}/${stamp}"
-  if [[ -n "${newest}" && -f "${newest}/${base}" ]] && cmp -s "${path}" "${newest}/${base}"; then
+  if [[ -n "${newest}" ]]; then
+    reuse_name="$(_bk_find_reusable "${newest}" "${base}" "${path}")"
+  fi
+  if [[ -n "${reuse_name}" ]] && cmp -s "${path}" "${newest}/${reuse_name}"; then
     if [[ "${dir}" != "${newest}" ]]; then
-      mkdir -p "${dir}" || return 1
-      mv "${newest}/${base}" "${dir}/${base}" || return 1
+      mkdir -p -- "${dir}" || return 1
+      dest_name="$(_bk_alloc_name "${dir}" "${base}")"
+      mv -- "${newest}/${reuse_name}" "${dir}/${dest_name}" || return 1
+      rm -f -- "$(_bk_meta_file "${newest}" "${reuse_name}")"
+      _bk_write_meta_path "${dir}" "${dest_name}" "${path}" || return 1
       rmdir -- "${newest}" 2>/dev/null || true
+    else
+      dest_name="${reuse_name}"
+      _bk_write_meta_path "${dir}" "${dest_name}" "${path}" || return 1
     fi
-    printf '%s%s 内容未变，复用备份 %s/%s%s\n' "${C_G}" "${path}" "${BK_ROOT}" "${stamp}" "${C_0}" >&2
+    printf '%s%s 内容未变，复用备份 %s/%s%s\n' "${C_G}" "${path}" "${dir}" "${dest_name}" "${C_0}" >&2
   else
-    mkdir -p "${dir}" || return 1
-    cp -a "${path}" "${dir}/" || return 1
-    printf '%s已备份 %s -> %s/%s\n' "${C_G}" "${path}" "${dir}" "${C_0}" >&2
+    mkdir -p -- "${dir}" || return 1
+    saved_name="$(_bk_alloc_name "${dir}" "${base}")"
+    cp -a -- "${path}" "${dir}/${saved_name}" || return 1
+    _bk_write_meta_path "${dir}" "${saved_name}" "${path}" || return 1
+    printf '%s已备份 %s -> %s/%s%s\n' "${C_G}" "${path}" "${dir}" "${saved_name}" "${C_0}" >&2
   fi
   bk_prune
   printf '%s' "${dir}"
 }
 
-# bk_prune：只保留最近 BK_KEEP 份时间戳备份目录
+# bk_prune：按目标文件维度裁剪，每个分组各自保留最新 BK_KEEP_PER_FILE 份
 bk_prune() {
-  local -a dirs=()
-  local i
-  mapfile -t dirs < <(_bk_dirs)
-  (( ${#dirs[@]} > BK_KEEP )) || return 0
-  for (( i = 0; i < ${#dirs[@]} - BK_KEEP; i++ )); do
-    rm -rf -- "${dirs[$i]}"
+  local keep="${BK_KEEP_PER_FILE:-10}" d f name meta_p gkey cnt mbase orig_name
+  local -a dirs=() files=() metas=()
+  local -A seen_counts=()
+  [[ "${keep}" =~ ^[0-9]+$ ]] && (( keep >= 1 )) || keep=10
+  mapfile -t dirs < <(_bk_dirs -r)
+  (( ${#dirs[@]} > 0 )) || return 0
+  for d in "${dirs[@]}"; do
+    [[ -d "${d}" ]] || continue
+    mapfile -t files < <(
+      find "${d}" -mindepth 1 -maxdepth 1 \( -type f -o -type l \) ! -name '.*.path' 2>/dev/null \
+        | awk -F/ '{
+            n = $NF
+            if (match(n, /\.[0-9]+$/)) { b = substr(n, 1, RSTART - 1); num = substr(n, RSTART + 1) + 0 }
+            else { b = n; num = 0 }
+            printf "%s\t%010d\t%s\n", b, num, $0
+          }' \
+        | LC_ALL=C sort -t$'\t' -k1,1 -k2,2nr \
+        | cut -f3- || true
+    )
+    for f in "${files[@]}"; do
+      [[ -n "${f}" ]] || continue
+      name="$(basename -- "${f}")"
+      meta_p="$(_bk_read_meta_path "${f}")"
+      if [[ -n "${meta_p}" ]]; then
+        gkey="${meta_p}"
+      elif [[ "${name}" =~ ^fstab\.[0-9]+$ ]]; then
+        gkey="fstab"
+      else
+        gkey="${name}"
+      fi
+      cnt="${seen_counts["${gkey}"]:-0}"
+      cnt=$((cnt + 1))
+      seen_counts["${gkey}"]="${cnt}"
+      if (( cnt > keep )); then
+        rm -f -- "${f}" "$(_bk_meta_file "${d}" "${name}")"
+      fi
+    done
+    mapfile -t metas < <(find "${d}" -mindepth 1 -maxdepth 1 \( -type f -o -type l \) -name '.*.path' 2>/dev/null || true)
+    for meta_p in "${metas[@]}"; do
+      [[ -n "${meta_p}" ]] || continue
+      mbase="$(basename -- "${meta_p}")"
+      orig_name="${mbase#.}"
+      orig_name="${orig_name%.path}"
+      if [[ ! -e "${d}/${orig_name}" && ! -L "${d}/${orig_name}" ]]; then
+        rm -f -- "${meta_p}"
+      fi
+    done
+    rmdir -- "${d}" 2>/dev/null || true
   done
 }
 
-# atomic_write_file <目标路径> [权限=644]：从 stdin 原子写入（自动 mkdir/备份/chmod）
+# atomic_write_file <目标路径> [权限=644]：从 stdin 原子写入（自动 mkdir/备份/chmod/审计）
 atomic_write_file() {
   local path="$1" mode="${2:-644}" dir tmp=""
   dir="$(dirname "${path}")"
-  mkdir -p "${dir}" || { die_action "创建目录 ${dir} 失败"; return 1; }
+  mkdir -p "${dir}" || { audit_log "write_file" "${path}" "fail" "mkdir_failed"; die_action "创建目录 ${dir} 失败"; return 1; }
   if [[ -e "${path}" ]]; then
-    backup_file "${path}" >/dev/null || { die_action "备份 ${path} 失败，已中止写入"; return 1; }
+    backup_file "${path}" >/dev/null || { audit_log "write_file" "${path}" "fail" "backup_failed"; die_action "备份 ${path} 失败，已中止写入"; return 1; }
   fi
-  tmp="$(mktemp "${path}.tmp.XXXXXX")" || { die_action "创建临时文件失败"; return 1; }
+  tmp="$(mktemp "${path}.tmp.XXXXXX")" || { audit_log "write_file" "${path}" "fail" "mktemp_failed"; die_action "创建临时文件失败"; return 1; }
   if ! cat > "${tmp}" || ! chmod "${mode}" "${tmp}" || ! mv -f -- "${tmp}" "${path}"; then
     rm -f -- "${tmp}"
+    audit_log "write_file" "${path}" "fail" "write_failed"
     die_action "写入 ${path} 失败"
     return 1
   fi
+  audit_log "write_file" "${path}" "ok" "mode=${mode}"
   return 0
 }
 
-# ============ 共享系统前置、包管理与换源原语 ============
+# ============ 共享系统前置、审计、包管理与换源原语 ============
+AUDIT_TAG="${AUDIT_TAG:-1804-vps-tui}"
+
+audit_log() {   # audit_log <action> <target> <result> [detail]：写入原生系统日志，缺失 logger 时静默降级
+  local action="${1:-unknown}" target="${2:--}" result="${3:-unknown}" detail="${4:-}"
+  command -v logger >/dev/null 2>&1 || return 0
+  logger -t "${AUDIT_TAG}" -- "action=${action} target=${target} result=${result}${detail:+ detail=${detail}}" 2>/dev/null || true
+  return 0
+}
+
 require_root() { [[ "${EUID}" -eq 0 ]] || die "${1:-需要 root 运行，请用：sudo -i 后重跑}"; }
 require_tty()  { [[ -t 0 ]] || die "${1:-需要交互终端运行，不支持无人值守}"; }
 
@@ -2158,8 +2310,8 @@ base_do_journald_limit() {
     5)
       [[ -e "${JOURNALD_LIMIT_CONF}" ]] || { log "未找到 ${JOURNALD_LIMIT_CONF}，当前已是系统默认"; return 0; }
       ask_yesno "确认移除 ${JOURNALD_LIMIT_CONF} 并重启 systemd-journald 恢复默认？" n || { log "已取消移除"; return 0; }
-      backup_file "${JOURNALD_LIMIT_CONF}" >/dev/null || { die_action "备份 ${JOURNALD_LIMIT_CONF} 失败，已中止移除"; return 1; }
-      rm -f -- "${JOURNALD_LIMIT_CONF}" || { die_action "移除 ${JOURNALD_LIMIT_CONF} 失败"; return 1; }
+      backup_file "${JOURNALD_LIMIT_CONF}" >/dev/null || { audit_log "journald_limit_remove" "${JOURNALD_LIMIT_CONF}" "fail" "backup_failed"; die_action "备份 ${JOURNALD_LIMIT_CONF} 失败，已中止移除"; return 1; }
+      rm -f -- "${JOURNALD_LIMIT_CONF}" || { audit_log "journald_limit_remove" "${JOURNALD_LIMIT_CONF}" "fail" "rm_failed"; die_action "移除 ${JOURNALD_LIMIT_CONF} 失败"; return 1; }
       ;;
   esac
 
@@ -2170,12 +2322,13 @@ base_do_journald_limit() {
     want="${new_lim}"
   fi
 
-  systemctl restart systemd-journald || { die_action "重启 systemd-journald 失败；请手动排查：systemctl status systemd-journald"; return 1; }
+  systemctl restart systemd-journald || { [[ -z "${want}" ]] && audit_log "journald_limit_remove" "${JOURNALD_LIMIT_CONF}" "fail" "restart_failed"; die_action "重启 systemd-journald 失败；请手动排查：systemctl status systemd-journald"; return 1; }
   local post_lim; post_lim="$(journald_limit_val)"
-  [[ "${post_lim}" == "${want}" ]] || { die_action "复查 ${JOURNALD_LIMIT_CONF} 失败（当前值：${post_lim}）"; return 1; }
+  [[ "${post_lim}" == "${want}" ]] || { [[ -z "${want}" ]] && audit_log "journald_limit_remove" "${JOURNALD_LIMIT_CONF}" "fail" "postcheck=${post_lim}"; die_action "复查 ${JOURNALD_LIMIT_CONF} 失败（当前值：${post_lim}）"; return 1; }
   if [[ -n "${want}" ]]; then
     log "已将 journald SystemMaxUse 设为 ${want}（${JOURNALD_LIMIT_CONF}，当前占用：$(journald_disk_usage)）"
   else
+    audit_log "journald_limit_remove" "${JOURNALD_LIMIT_CONF}" "ok"
     log "已移除 ${JOURNALD_LIMIT_CONF} 并重启 systemd-journald，已恢复系统默认"
   fi
 }
@@ -2343,9 +2496,10 @@ _admin_ready() {
 
 _rm_sudoers_file() {
   local f="$1" visudo_err="$2"
-  backup_file "${f}" >/dev/null || { die_action "备份 ${f} 失败"; return 1; }
-  rm -f -- "${f}" || { die_action "删除 ${f} 失败"; return 1; }
-  visudo -c >/dev/null 2>&1 || { die_action "${visudo_err}"; return 1; }
+  backup_file "${f}" >/dev/null || { audit_log "sudoers_remove" "${f}" "fail" "backup_failed"; die_action "备份 ${f} 失败"; return 1; }
+  rm -f -- "${f}" || { audit_log "sudoers_remove" "${f}" "fail" "rm_failed"; die_action "删除 ${f} 失败"; return 1; }
+  visudo -c >/dev/null 2>&1 || { audit_log "sudoers_remove" "${f}" "fail" "visudo_failed"; die_action "${visudo_err}"; return 1; }
+  audit_log "sudoers_remove" "${f}" "ok"
 }
 
 _user_pw_manual() {
@@ -2493,11 +2647,12 @@ user_do_sudo() {
   if [[ "${new}" == "yes" ]]; then
     backup_file "${f}" >/dev/null || true
     printf '%s ALL=(ALL) NOPASSWD: ALL\n' "${u}" > "${f}" \
-      || { die_action "写入 ${f} 失败（检查 ${SUDOERS_D_DIR} 是否可写、磁盘是否只读）"; return 1; }
+      || { audit_log "sudoers_write" "${f}" "fail" "write_failed"; die_action "写入 ${f} 失败（检查 ${SUDOERS_D_DIR} 是否可写、磁盘是否只读）"; return 1; }
     { chmod 0440 "${f}" && chown root:root "${f}" && visudo -c >/dev/null 2>&1; } \
-      || { rm -f "${f}"; die_action "sudoers 校验失败（权限或语法），已删除 ${f}；请勿破坏 sudo"; return 1; }
+      || { rm -f "${f}"; audit_log "sudoers_write" "${f}" "rollback" "visudo_failed"; die_action "sudoers 校验失败（权限或语法），已删除 ${f}；请勿破坏 sudo"; return 1; }
     st="$(sudo_state "${u}")"
-    [[ "${st}" == "yes" ]] || { die_action "已写入 ${f} 但 sudo -l 仍显示 NOPASSWD 未生效（${st}）：确认 /etc/sudoers 里 includedir 未被注释"; return 1; }
+    [[ "${st}" == "yes" ]] || { audit_log "sudoers_write" "${f}" "fail" "postcheck=${st}"; die_action "已写入 ${f} 但 sudo -l 仍显示 NOPASSWD 未生效（${st}）：确认 /etc/sudoers 里 includedir 未被注释"; return 1; }
+    audit_log "sudoers_write" "${f}" "ok" "user=${u}"
     log "已开启免密并通过 sudo -l 确认：${f}"
   else
     if [[ -f "${f}" ]]; then
@@ -3079,6 +3234,7 @@ ssh_harden_restore_hard() {
 _ssh_harden_abort() {
   local existed="$1" bak="$2" msg="$3" hint="${4:-}"
   ssh_harden_restore_hard "${existed}" "${bak}"
+  audit_log "ssh_harden" "${HARD}" "rollback" "${msg}"
   die_action "${msg}"
   [[ -n "${hint}" ]] && warn "${hint}"
   return 1
@@ -3162,6 +3318,7 @@ ssh_harden() {   # ssh_harden <目标端口> [--key-verified]：写 drop-in + �
     ui_gate_end
     if ! ask_yesno "${gate1_prompt}" n; then
       ssh_harden_restore_hard "${hard_existed}" "${prev_bak}"
+      audit_log "ssh_harden" "${HARD}" "rollback" "gate1_rejected"
       warn "先验证密钥登录再加固。已还原 ${HARD} 且未 reload ssh，当前 ssh 配置未变，可安全返回"
       return 1
     fi
@@ -3171,9 +3328,9 @@ ssh_harden() {   # ssh_harden <目标端口> [--key-verified]：写 drop-in + �
   if systemctl is-enabled ssh.socket >/dev/null 2>&1 || systemctl is-active ssh.socket >/dev/null 2>&1; then
     log "检测到 ssh.socket 套接字激活，切换回标准 ssh.service 模式（否则新端口不生效）"
     { systemctl disable --now ssh.socket && systemctl enable ssh.service; } \
-      || { die_action "切换 ssh.socket → ssh.service 失败，未重启 sshd（配置已写但未生效）"; return 1; }
+      || { audit_log "ssh_harden" "${HARD}" "fail" "ssh_socket_switch_failed"; die_action "切换 ssh.socket → ssh.service 失败，未重启 sshd（配置已写但未生效）"; return 1; }
   fi
-  systemctl restart ssh || { die_action "ssh 启动失败（sshd -t 已过，多为权限/服务名问题）；备份在 ${BK_ROOT}/"; return 1; }
+  systemctl restart ssh || { audit_log "ssh_harden" "${HARD}" "fail" "ssh_restart_failed"; die_action "ssh 启动失败（sshd -t 已过，多为权限/服务名问题）；备份在 ${BK_ROOT}/"; return 1; }
   log "sshd 已生效：新端口 ${target}"
 
   if command -v ss >/dev/null 2>&1; then
@@ -3205,6 +3362,7 @@ ssh_harden() {   # ssh_harden <目标端口> [--key-verified]：写 drop-in + �
 
   # 闸门二：新终端验证（铁律 3）
   if ! ask_yesno "新终端已用新端口成功登录？" n; then
+    audit_log "ssh_harden" "${HARD}" "warn" "gate2_unconfirmed port=${target} old=${cur}"
     warn "未确认新端口可用。当前 ${cur}/tcp 放行规则保持不动以保旧会话可回退。"
     warn "恢复指引：若已锁死，用云控制台/VNC 登录后还原 ${BK_ROOT}/ 下备份，再 systemctl reload ssh"
     return 1
@@ -3212,10 +3370,16 @@ ssh_harden() {   # ssh_harden <目标端口> [--key-verified]：写 drop-in + �
   if (( migration )) && command -v ufw >/dev/null 2>&1; then
     fw_refresh
     if [[ "$(fw_state)" == "active" ]] && fw_has_rule "${cur}/tcp"; then
-      ufw delete allow "${cur}/tcp" && log "已移除 ${cur}/tcp 临时放行规则（ufw）" \
-        || warn "删除 ${cur}/tcp 规则失败，请手动执行：ufw delete allow ${cur}/tcp"
+      if ufw delete allow "${cur}/tcp"; then
+        audit_log "ufw_delete" "${cur}/tcp" "ok" "migration_cleanup"
+        log "已移除 ${cur}/tcp 临时放行规则（ufw）"
+      else
+        audit_log "ufw_delete" "${cur}/tcp" "fail" "migration_cleanup"
+        warn "删除 ${cur}/tcp 规则失败，请手动执行：ufw delete allow ${cur}/tcp"
+      fi
     fi
   fi
+  audit_log "ssh_harden" "${HARD}" "ok" "port=${target} allowusers=${HARDEN_ALLOWUSERS}"
   printf '\n'
   log "SSH 加固完成。可粘贴到本地 ~/.ssh/config 的配置片段："
   printf '\n'
@@ -3228,7 +3392,8 @@ ssh_harden() {   # ssh_harden <目标端口> [--key-verified]：写 drop-in + �
 fw_ensure_port() {   # fw_ensure_port <端口> <日志前缀>：已放行跳过，未放行则 allow 并刷新
   local p="$1" label="${2:-端口}"
   if ! fw_has_rule "${p}/tcp"; then
-    ufw allow "${p}/tcp" || { die_action "放行${label} ${p}/tcp 失败"; return 1; }
+    ufw allow "${p}/tcp" || { audit_log "ufw_allow" "${p}/tcp" "fail"; die_action "放行${label} ${p}/tcp 失败"; return 1; }
+    audit_log "ufw_allow" "${p}/tcp" "ok"
     fw_refresh
     log "已放行${label} ${p}/tcp"
   fi
@@ -3248,11 +3413,14 @@ fw_prepare_for_ssh() {   # fw_prepare_for_ssh <当前端口> <目标端口>
   if [[ "$(fw_state)" != "active" ]]; then
     fresh=1
     log "配置 UFW：默认拒绝入站，允许出站"
-    ufw default deny incoming  || { die_action "设置 ufw 默认入站策略失败"; return 1; }
-    ufw default allow outgoing || { die_action "设置 ufw 默认出站策略失败"; return 1; }
+    ufw default deny incoming  || { audit_log "ufw_default" "incoming" "fail" "policy=deny"; die_action "设置 ufw 默认入站策略失败"; return 1; }
+    audit_log "ufw_default" "incoming" "ok" "policy=deny"
+    ufw default allow outgoing || { audit_log "ufw_default" "outgoing" "fail" "policy=allow"; die_action "设置 ufw 默认出站策略失败"; return 1; }
+    audit_log "ufw_default" "outgoing" "ok" "policy=allow"
   fi
   if [[ "${cur}" != "${target}" ]] && ! fw_has_rule "${cur}/tcp"; then
-    ufw allow "${cur}/tcp" || { die_action "放行当前 SSH 端口 ${cur}/tcp 失败"; return 1; }
+    ufw allow "${cur}/tcp" || { audit_log "ufw_allow" "${cur}/tcp" "fail" "migration_temp"; die_action "放行当前 SSH 端口 ${cur}/tcp 失败"; return 1; }
+    audit_log "ufw_allow" "${cur}/tcp" "ok" "migration_temp"
     fw_refresh
     log "已临时放行当前 SSH 端口 ${cur}/tcp（迁移期间保退路，闸门二确认后才删除）"
   fi
@@ -3279,7 +3447,8 @@ fw_prepare_for_ssh() {   # fw_prepare_for_ssh <当前端口> <目标端口>
     die_action "ufw 中未见迁移期旧端口 ${cur}/tcp 放行规则，拒绝启用（防锁死）。请检查 ufw 输出后重试"; return 1
   fi
   if [[ "$(fw_state)" != "active" ]]; then
-    ufw --force enable || { die_action "启用 ufw 失败"; return 1; }
+    ufw --force enable || { audit_log "ufw_enable" "ufw" "fail"; die_action "启用 ufw 失败"; return 1; }
+    audit_log "ufw_enable" "ufw" "ok"
     log "UFW 已启用（默认拒绝入站：仅上述端口可达）"
   else
     log "UFW 已启用且规则就绪（已满足，未改动现有规则）"
@@ -3320,8 +3489,13 @@ fw_do_allow() {
   for p in ${ports//,/ }; do
     [[ -n "${p}" ]] || continue
     for proto in ${protos}; do
-      if [[ -n "${src}" ]]; then ufw allow from "${src}" to any port "${p}" proto "${proto}" || { die_action "放行 ${p}/${proto} 失败"; return 0; }
-      else ufw allow "${p}/${proto}" || { die_action "放行 ${p}/${proto} 失败"; return 0; }; fi
+      if [[ -n "${src}" ]]; then
+        ufw allow from "${src}" to any port "${p}" proto "${proto}" || { audit_log "ufw_allow" "${p}/${proto}" "fail" "from=${src}"; die_action "放行 ${p}/${proto} 失败"; return 0; }
+        audit_log "ufw_allow" "${p}/${proto}" "ok" "from=${src}"
+      else
+        ufw allow "${p}/${proto}" || { audit_log "ufw_allow" "${p}/${proto}" "fail"; die_action "放行 ${p}/${proto} 失败"; return 0; }
+        audit_log "ufw_allow" "${p}/${proto}" "ok"
+      fi
       log "已放行 ${p}/${proto}${src:+（仅 ${src}）}"
     done
   done
@@ -3349,7 +3523,13 @@ fw_do_delete() {
   printf '将删除：[%s] %s\n' "${num}" "${rule}"
   [[ "${port}" == "${sshp}/tcp" ]] && warn "这是当前 SSH 端口的放行规则：删除会立刻断开当前连接，若没有其他端口可用就是锁死"
   if ask_yesno "确认删除这条规则？" n; then
-    ufw --force delete "${num}" && log "已删除编号 ${num}" || warn "删除编号 ${num} 失败（列表可能已变化），请重开菜单核对"
+    if ufw --force delete "${num}"; then
+      audit_log "ufw_delete" "${port:-rule#${num}}" "ok"
+      log "已删除编号 ${num}"
+    else
+      audit_log "ufw_delete" "${port:-rule#${num}}" "fail"
+      warn "删除编号 ${num} 失败（列表可能已变化），请重开菜单核对"
+    fi
     fw_refresh
   fi
 }
@@ -3364,7 +3544,8 @@ fw_do_toggle() {
     ui_gate_line "必做动作：确认外部云安全组或替代防火墙已接管防护后再确认。"
     ui_gate_end
     if ask_yesno "确认禁用 ufw？" n; then
-      ufw disable || { die_action "禁用 ufw 失败"; return 0; }
+      ufw disable || { audit_log "ufw_disable" "ufw" "fail"; die_action "禁用 ufw 失败"; return 0; }
+      audit_log "ufw_disable" "ufw" "ok"
       log "ufw 已禁用"
     else
       log "保持启用"
@@ -3378,7 +3559,8 @@ fw_do_toggle() {
     fw_ensure_port "${sshp}" "SSH 端口" || return 0
   fi
   if ask_yesno "启用 ufw（默认拒绝入站）？" y; then
-    ufw --force enable || { die_action "启用 ufw 失败"; return 0; }
+    ufw --force enable || { audit_log "ufw_enable" "ufw" "fail"; die_action "启用 ufw 失败"; return 0; }
+    audit_log "ufw_enable" "ufw" "ok"
     log "ufw 已启用"
   fi
 }
@@ -3408,7 +3590,8 @@ fw_do_default() {
     warn "入站默认放行 = 防火墙基本失效（只剩未放行项被挡不住），仅在调试时用"
     ask_yesno "确认把入站默认策略改为 allow？" n || return 0
   fi
-  ufw default "${val}" "${dir}" || { die_action "修改${dir_cn}默认策略失败"; return 0; }
+  ufw default "${val}" "${dir}" || { audit_log "ufw_default" "${dir}" "fail" "policy=${val}"; die_action "修改${dir_cn}默认策略失败"; return 0; }
+  audit_log "ufw_default" "${dir}" "ok" "policy=${val}"
   fw_refresh
   log "默认策略已更新：入站 $(fw_default_in) / 出站 $(fw_default_out)"
 }
@@ -3464,12 +3647,14 @@ fw_do_restore() {
   ask_yesno "确认恢复？" n || return 0
   cur="$(sshd_port)"
   prev="$(backup_file "${HARD}")" || true
-  cp -a "${d}/01-hardening.conf" "${HARD}" || { die_action "复制备份文件到 ${HARD} 失败"; return 0; }
+  cp -a "${d}/01-hardening.conf" "${HARD}" || { audit_log "ssh_restore" "${HARD}" "fail" "copy_failed"; die_action "复制备份文件到 ${HARD} 失败"; return 0; }
   if ! sshd -t; then
     warn "恢复后的文件语法校验失败，已还原恢复前的版本"
     [[ -n "${prev}" ]] && cp -a "${prev}/01-hardening.conf" "${HARD}" || rm -f -- "${HARD}"
+    audit_log "ssh_restore" "${HARD}" "rollback" "sshd_t_failed"
     return 0
   fi
+  audit_log "ssh_restore" "${HARD}" "ok" "from=${d}"
   log "已恢复 ${HARD}"
 
   newport="$(awk '/^[Pp]ort[[:space:]]/ {p=$2} END{print p}' "${HARD}" | tr -d '\r')" || true
@@ -3692,7 +3877,13 @@ f2b_do_ban() {
     ask_yesno "确认封禁 ${ip}？" n || { log "已取消"; return 0; }
     act_cmd="banip"; verb="封禁"; hint="已在"
   fi
-  fail2ban-client set sshd "${act_cmd}" "${ip}" && log "已请求${verb} ${ip}" || warn "${verb}失败（该 IP 可能${hint}封禁列表中）"
+  if fail2ban-client set sshd "${act_cmd}" "${ip}"; then
+    audit_log "f2b_${act_cmd}" "${ip}" "ok"
+    log "已请求${verb} ${ip}"
+  else
+    audit_log "f2b_${act_cmd}" "${ip}" "fail"
+    warn "${verb}失败（该 IP 可能${hint}封禁列表中）"
+  fi
   printf '\n'
   fail2ban-client status sshd || true
 }
@@ -3864,7 +4055,7 @@ swap_fstab_has()      { awk -v p="$1" '$1==p{f=1} END{exit (f?0:1)}' "${SWAP_FST
 
 swap_fstab_backup() {
   SWAP_FSTAB_BAK_COUNT=$((SWAP_FSTAB_BAK_COUNT + 1))
-  local stamp; stamp="$(date +%Y%m%d-%H%M%S)"
+  local stamp bak_dir bak_name; stamp="$(date +%Y%m%d-%H%M%S)"
   mkdir -p -- "${BK_ROOT}/${stamp}" || swap_die "创建备份目录 ${BK_ROOT}/${stamp} 失败"
   (( SWAP_FSTAB_BAK_COUNT > 1 )) && SWAP_FSTAB_BAK="${BK_ROOT}/${stamp}/fstab.${SWAP_FSTAB_BAK_COUNT}" \
     || SWAP_FSTAB_BAK="${BK_ROOT}/${stamp}/fstab"
@@ -3873,6 +4064,9 @@ swap_fstab_backup() {
     SWAP_FSTAB_BAK="${BK_ROOT}/${stamp}/fstab.${SWAP_FSTAB_BAK_COUNT}"
   done
   cp -a -- "${SWAP_FSTAB}" "${SWAP_FSTAB_BAK}" || swap_die "备份 ${SWAP_FSTAB} 失败"
+  bak_dir="$(dirname -- "${SWAP_FSTAB_BAK}")"
+  bak_name="$(basename -- "${SWAP_FSTAB_BAK}")"
+  _bk_write_meta_path "${bak_dir}" "${bak_name}" "${SWAP_FSTAB}" || swap_die "写入 ${SWAP_FSTAB} 备份元数据失败"
   bk_prune
   swap_info "已备份 fstab -> ${SWAP_FSTAB_BAK}"
 }
@@ -3887,7 +4081,8 @@ swap_fstab_verify_or_restore() {
   findmnt --verify >/dev/null 2>&1 && return 0
   if (( SWAP_FSTAB_BASELINE == 0 )); then
     swap_err "fstab 校验失败，正在从备份恢复..."
-    cat "${SWAP_FSTAB_BAK}" > "${SWAP_FSTAB}" || swap_die "恢复 ${SWAP_FSTAB} 失败，请手动执行: cp -a ${SWAP_FSTAB_BAK} ${SWAP_FSTAB}"
+    cat "${SWAP_FSTAB_BAK}" > "${SWAP_FSTAB}" || { audit_log "fstab_restore" "${SWAP_FSTAB}" "fail" "restore_failed"; swap_die "恢复 ${SWAP_FSTAB} 失败，请手动执行: cp -a ${SWAP_FSTAB_BAK} ${SWAP_FSTAB}"; }
+    audit_log "fstab_restore" "${SWAP_FSTAB}" "rollback" "verify_failed"
     swap_die "fstab 已恢复原状，操作中止"
   else
     swap_warn "fstab 校验发现问题，但修改前基线同样异常（非本次修改引起），请手动检查: ${SWAP_FSTAB}"
@@ -3896,18 +4091,20 @@ swap_fstab_verify_or_restore() {
 
 swap_fstab_append() {
   swap_fstab_prepare
-  printf '%s none swap sw 0 0\n' "$1" >> "${SWAP_FSTAB}" || swap_die "写入 ${SWAP_FSTAB} 失败"
+  printf '%s none swap sw 0 0\n' "$1" >> "${SWAP_FSTAB}" || { audit_log "fstab_append" "${SWAP_FSTAB}" "fail" "entry=$1"; swap_die "写入 ${SWAP_FSTAB} 失败"; }
   swap_fstab_verify_or_restore
+  audit_log "fstab_append" "${SWAP_FSTAB}" "ok" "entry=$1"
 }
 
 swap_fstab_remove() {
   local tmp
   swap_fstab_prepare
-  tmp=$(mktemp) || swap_die "创建临时文件失败"
-  awk -v p="$1" '$1 != p' "${SWAP_FSTAB}" > "${tmp}" || { rm -f "${tmp}"; swap_die "处理 ${SWAP_FSTAB} 失败"; }
-  cat "${tmp}" > "${SWAP_FSTAB}" || { rm -f "${tmp}"; swap_die "写回 ${SWAP_FSTAB} 失败，请手动检查备份: ${SWAP_FSTAB_BAK}"; }
+  tmp=$(mktemp) || { audit_log "fstab_remove" "${SWAP_FSTAB}" "fail" "mktemp_failed"; swap_die "创建临时文件失败"; }
+  awk -v p="$1" '$1 != p' "${SWAP_FSTAB}" > "${tmp}" || { rm -f "${tmp}"; audit_log "fstab_remove" "${SWAP_FSTAB}" "fail" "awk_failed"; swap_die "处理 ${SWAP_FSTAB} 失败"; }
+  cat "${tmp}" > "${SWAP_FSTAB}" || { rm -f "${tmp}"; audit_log "fstab_remove" "${SWAP_FSTAB}" "fail" "write_failed"; swap_die "写回 ${SWAP_FSTAB} 失败，请手动检查备份: ${SWAP_FSTAB_BAK}"; }
   rm -f "${tmp}"
   swap_fstab_verify_or_restore
+  audit_log "fstab_remove" "${SWAP_FSTAB}" "ok" "entry=$1"
 }
 
 swap_size_to_mb() {
@@ -3931,7 +4128,8 @@ swap_write_swappiness() {
   else
     printf 'vm.swappiness = %s\n' "${val}" >> "${SWAP_SYSCTL_CONF}"
   fi
-  sysctl -p "${SWAP_SYSCTL_CONF}" >/dev/null || swap_die "应用 swappiness 失败"
+  sysctl -p "${SWAP_SYSCTL_CONF}" >/dev/null || { audit_log "swappiness_set" "${SWAP_SYSCTL_CONF}" "fail" "value=${val}"; swap_die "应用 swappiness 失败"; }
+  audit_log "swappiness_set" "${SWAP_SYSCTL_CONF}" "ok" "value=${val}"
   swap_ok "swappiness 已设置为 ${val}（写入 ${SWAP_SYSCTL_CONF}）"
 }
 
@@ -3939,10 +4137,11 @@ swap_delete_file() {
   local path="$1"
   if swap_is_active "${path}"; then
     swap_info "正在停用 ${path}（若 swap 正被使用可能需要一些时间）..."
-    swapoff "${path}" 2>/dev/null || { swap_err "swapoff 失败: ${path}"; return 1; }
+    swapoff "${path}" 2>/dev/null || { audit_log "swap_delete" "${path}" "fail" "swapoff_failed"; swap_err "swapoff 失败: ${path}"; return 1; }
   fi
-  rm -f -- "${path}" || { swap_err "删除文件失败: ${path}"; return 1; }
+  rm -f -- "${path}" || { audit_log "swap_delete" "${path}" "fail" "rm_failed"; swap_err "删除文件失败: ${path}"; return 1; }
   swap_fstab_has "${path}" && swap_fstab_remove "${path}"
+  audit_log "swap_delete" "${path}" "ok"
   swap_ok "已删除 ${path}"
 }
 
@@ -4263,10 +4462,12 @@ gai_write_pref() {   # gai_write_pref <1=IPv4优先 | 0=恢复默认>
   } | atomic_write_file "${GAI_CONF}" 644 || return 1
 
   if [[ "${enable}" == "1" ]]; then
-    gai_ipv4_preferred || { die_action "写入 ${GAI_CONF} 后复查未生效"; return 1; }
+    gai_ipv4_preferred || { audit_log "gai_pref" "${GAI_CONF}" "fail" "mode=ipv4"; die_action "写入 ${GAI_CONF} 后复查未生效"; return 1; }
+    audit_log "gai_pref" "${GAI_CONF}" "ok" "mode=ipv4"
     log "已切换为 IPv4 优先（${GAI_CONF} 复查通过）"
   else
-    ! gai_ipv4_preferred || { die_action "移除 ${GAI_CONF} 规则后复查仍为 IPv4 优先"; return 1; }
+    ! gai_ipv4_preferred || { audit_log "gai_pref" "${GAI_CONF}" "fail" "mode=default"; die_action "移除 ${GAI_CONF} 规则后复查仍为 IPv4 优先"; return 1; }
+    audit_log "gai_pref" "${GAI_CONF}" "ok" "mode=default"
     log "已切回系统默认（IPv6 优先，${GAI_CONF} 复查通过）"
   fi
 }
@@ -4685,9 +4886,14 @@ bk_restore_hint() {
   local bak_file="$1" live_file="$2" base
   base="$(basename "${bak_file}")"
   printf '\n'
-  if [[ "${base}" == "authorized_keys" ]]; then
-    printf '  %s提示：%sauthorized_keys 属用户级文件，无法仅凭文件名确定所属账号（如 /home/<用户>/.ssh/authorized_keys 或 /root/.ssh/authorized_keys）。\n' "${C_Y}" "${C_0}"
-    printf '  人工恢复参考：cp -a %q /home/<用户>/.ssh/authorized_keys && chmod 600 /home/<用户>/.ssh/authorized_keys\n' "${bak_file}"
+  if [[ "${base}" == "authorized_keys" || "${base}" == authorized_keys.[0-9]* ]]; then
+    if [[ -n "${live_file}" ]]; then
+      printf '  %s人工恢复命令（该文件仅提供只读对比，不自动写盘）：%s\n' "${C_D}" "${C_0}"
+      printf '    cp -a %q %q && chmod 600 %q\n' "${bak_file}" "${live_file}" "${live_file}"
+    else
+      printf '  %s提示：%sauthorized_keys 属用户级文件，无法仅凭文件名确定所属账号（如 /home/<用户>/.ssh/authorized_keys 或 /root/.ssh/authorized_keys）。\n' "${C_Y}" "${C_0}"
+      printf '  人工恢复参考：cp -a %q /home/<用户>/.ssh/authorized_keys && chmod 600 /home/<用户>/.ssh/authorized_keys\n' "${bak_file}"
+    fi
     return 0
   fi
   if [[ -z "${live_file}" ]]; then
@@ -4904,6 +5110,7 @@ bk_restore_file() {   # bk_restore_file <bak_file>：白名单受控恢复（前
   fi
 
   if ! _bk_write_restored "${bak_file}" "${live_file}"; then
+    audit_log "bk_restore" "${live_file}" "fail" "write_failed"
     [[ -n "${snap_tmp}" ]] && rm -f -- "${snap_tmp}"
     return 1
   fi
@@ -4921,6 +5128,7 @@ bk_restore_file() {   # bk_restore_file <bak_file>：白名单受控恢复（前
         _bk_rollback_live "${live_file}" "${existed}" "${snap_tmp}"
         systemctl restart fail2ban >/dev/null 2>&1 || true
         [[ -n "${snap_tmp}" ]] && rm -f -- "${snap_tmp}"
+        audit_log "bk_restore" "${live_file}" "rollback" "fail2ban_check_failed"
         die_action "fail2ban 校验/重启或 sshd jail 复查失败，已自动回滚 ${live_file}"
         return 1
       fi
@@ -4933,6 +5141,7 @@ bk_restore_file() {   # bk_restore_file <bak_file>：白名单受控恢复（前
         _bk_rollback_live "${live_file}" "${existed}" "${snap_tmp}"
         systemctl restart systemd-journald >/dev/null 2>&1 || true
         [[ -n "${snap_tmp}" ]] && rm -f -- "${snap_tmp}"
+        audit_log "bk_restore" "${live_file}" "rollback" "journald_check_failed"
         die_action "systemd-journald 重启或 SystemMaxUse 复查失败，已自动回滚 ${live_file}"
         return 1
       fi
@@ -4945,6 +5154,7 @@ bk_restore_file() {   # bk_restore_file <bak_file>：白名单受控恢复（前
         _bk_rollback_live "${live_file}" "${existed}" "${snap_tmp}"
         (( existed )) && { sysctl -p "${live_file}" >/dev/null 2>&1 || true; }
         [[ -n "${snap_tmp}" ]] && rm -f -- "${snap_tmp}"
+        audit_log "bk_restore" "${live_file}" "rollback" "sysctl_failed"
         die_action "sysctl -p ${live_file} 应用失败，已自动回滚 ${live_file}"
         return 1
       fi
@@ -4956,6 +5166,7 @@ bk_restore_file() {   # bk_restore_file <bak_file>：白名单受控恢复（前
       if (( ! ok )); then
         _bk_rollback_live "${live_file}" "${existed}" "${snap_tmp}"
         [[ -n "${snap_tmp}" ]] && rm -f -- "${snap_tmp}"
+        audit_log "bk_restore" "${live_file}" "rollback" "gai_check_failed"
         die_action "gai.conf 复查校验失败，已自动回滚 ${live_file}"
         return 1
       fi
@@ -4963,6 +5174,7 @@ bk_restore_file() {   # bk_restore_file <bak_file>：白名单受控恢复（前
   esac
 
   [[ -n "${snap_tmp}" ]] && rm -f -- "${snap_tmp}"
+  audit_log "bk_restore" "${live_file}" "ok" "from=${bak_file}"
   log "已受控恢复 ${live_file} 并通过校验/复查"
   return 0
 }
@@ -5128,9 +5340,11 @@ timezone_do_set() {
   backup_dir="$(backup_file "${bak_path}")" || { die_action "备份 ${bak_path} 失败，未修改时区"; return 1; }
   [[ -n "${backup_dir}" && ( -e "${backup_dir}/localtime" || -L "${backup_dir}/localtime" ) ]] \
     || { die_action "未能确认 ${bak_path} 备份，未修改时区"; return 1; }
-  timedatectl set-timezone "${tz}" || { die_action "timedatectl 设置时区失败；原时区为 ${current}，备份位于 ${backup_dir}"; return 1; }
+  timedatectl set-timezone "${tz}" || { audit_log "timezone_set" "${tz}" "fail"; die_action "timedatectl 设置时区失败；原时区为 ${current}，备份位于 ${backup_dir}"; return 1; }
+  local prev_tz="${current}"
   current="$(cur_tz)"
-  [[ "${current}" == "${tz}" ]] || { die_action "时区设置后复查为 ${current}，预期 ${tz}；备份位于 ${backup_dir}"; return 1; }
+  [[ "${current}" == "${tz}" ]] || { audit_log "timezone_set" "${tz}" "fail" "postcheck=${current}"; die_action "时区设置后复查为 ${current}，预期 ${tz}；备份位于 ${backup_dir}"; return 1; }
+  audit_log "timezone_set" "${tz}" "ok" "prev=${prev_tz}"
   log "时区已设置为 ${tz}（复查通过）；原值备份位于 ${backup_dir}"
 }
 
@@ -5169,14 +5383,15 @@ hostname_do_set() {
   ask_yesno "确认将主机名从 ${cur} 改为 ${new_h}（并同步更新 ${HOSTS_FILE}）？" n || { log "已取消主机名修改"; return 0; }
 
   if command -v hostnamectl >/dev/null 2>&1 && systemd_present; then
-    hostnamectl set-hostname "${new_h}" || { die_action "hostnamectl set-hostname ${new_h} 失败"; return 1; }
+    hostnamectl set-hostname "${new_h}" || { audit_log "hostname_set" "${new_h}" "fail"; die_action "hostnamectl set-hostname ${new_h} 失败"; return 1; }
   else
     warn "未检测到运行中的 systemd 或 hostnamectl，使用降级方式更新 ${HOSTNAME_FILE}"
-    printf '%s\n' "${new_h}" | atomic_write_file "${HOSTNAME_FILE}" 644 || return 1
+    printf '%s\n' "${new_h}" | atomic_write_file "${HOSTNAME_FILE}" 644 || { audit_log "hostname_set" "${new_h}" "fail" "write_hostname_failed"; return 1; }
     command -v hostname >/dev/null 2>&1 && { hostname "${new_h}" 2>/dev/null || warn "当前环境无法直接调用 hostname 更新运行态（重启后生效）"; }
   fi
 
-  hostname_sync_hosts "${new_h}" || return 1
+  hostname_sync_hosts "${new_h}" || { audit_log "hostname_set" "${new_h}" "fail" "sync_hosts_failed"; return 1; }
+  audit_log "hostname_set" "${new_h}" "ok" "prev=${cur}"
   after="$(sys_hostname)"
   [[ "${after}" == "${new_h}" ]] && log "主机名已设置为 ${new_h}（复查通过）" \
     || warn "主机名配置已写入并同步 ${HOSTS_FILE}，但当前探测返回 ${after}（预期 ${new_h}；容器环境或当前会话可能需重连生效）"
@@ -5611,11 +5826,66 @@ ${SCRIPT_NAME} v${APP_VERSION} — Debian/Ubuntu 个人 VPS 基础安全初始�
 EOF
 }
 
+acquire_runtime_lock() {
+  local lock_dir pid="" parent
+  parent="$(dirname -- "${LOCK_FILE}")"
+  mkdir -p -- "${parent}" || die "无法创建运行时锁目录：${parent}"
+  if command -v flock >/dev/null 2>&1; then
+    if ! exec {LOCK_FD}<>"${LOCK_FILE}"; then
+      LOCK_FD=""
+      die "无法打开运行时锁文件：${LOCK_FILE}"
+    fi
+    if ! flock -n "${LOCK_FD}"; then
+      pid="$(tr -d '[:space:]' < "${LOCK_FILE}" 2>/dev/null || true)"
+      [[ "${pid}" =~ ^[0-9]+$ ]] || pid=""
+      { exec {LOCK_FD}>&-; } 2>/dev/null || true
+      LOCK_FD=""
+      die "已有另一个 ${SCRIPT_NAME} 实例正在运行（锁文件：${LOCK_FILE}${pid:+，PID ${pid}}），请等待其退出或关闭旧会话后再试"
+    fi
+    LOCK_MODE="flock"
+    printf '%s\n' "$$" > "${LOCK_FILE}" 2>/dev/null || true
+    return 0
+  fi
+
+  lock_dir="${LOCK_FILE}.d"
+  if ! mkdir -- "${lock_dir}" 2>/dev/null; then
+    if [[ -d "${lock_dir}" ]]; then
+      pid="$(tr -d '[:space:]' < "${lock_dir}/pid" 2>/dev/null || true)"
+      [[ "${pid}" =~ ^[0-9]+$ ]] || pid=""
+      die "已有另一个 ${SCRIPT_NAME} 实例正在运行（锁文件：${LOCK_FILE}${pid:+，PID ${pid}}），请等待其退出或关闭旧会话后再试"
+    fi
+    die "无法创建运行时锁目录：${lock_dir}"
+  fi
+  LOCK_MODE="mkdir"
+  LOCK_DIR_HELD="${lock_dir}"
+  printf '%s\n' "$$" > "${lock_dir}/pid" 2>/dev/null || true
+  return 0
+}
+
+release_runtime_lock() {
+  if [[ "${LOCK_MODE:-}" == "flock" ]]; then
+    if [[ -n "${LOCK_FD:-}" ]]; then
+      { exec {LOCK_FD}>&-; } 2>/dev/null || true
+      LOCK_FD=""
+    fi
+    LOCK_MODE=""
+  elif [[ "${LOCK_MODE:-}" == "mkdir" ]]; then
+    if [[ -n "${LOCK_DIR_HELD:-}" ]]; then
+      rm -f -- "${LOCK_DIR_HELD}/pid" 2>/dev/null || true
+      rmdir -- "${LOCK_DIR_HELD}" 2>/dev/null || true
+      LOCK_DIR_HELD=""
+    fi
+    LOCK_MODE=""
+  fi
+  return 0
+}
+
 main() {
   if handle_cli_meta "$@"; then return 0; fi
-  require_root "需要 root 运行，请用：sudo bash ${SCRIPT_NAME}"
+  require_root "需要 root 运行，请先执行 sudo -i 切换到 root 后重跑"
   require_tty "需要交互终端运行，不支持无人值守（防锁死设计）"
   require_distro
+  acquire_runtime_lock
   while :; do
     draw_main_menu
     ask_main

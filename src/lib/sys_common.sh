@@ -1,4 +1,13 @@
-# ============ 共享系统前置、包管理与换源原语 ============
+# ============ 共享系统前置、审计、包管理与换源原语 ============
+AUDIT_TAG="${AUDIT_TAG:-1804-vps-tui}"
+
+audit_log() {   # audit_log <action> <target> <result> [detail]：写入原生系统日志，缺失 logger 时静默降级
+  local action="${1:-unknown}" target="${2:--}" result="${3:-unknown}" detail="${4:-}"
+  command -v logger >/dev/null 2>&1 || return 0
+  logger -t "${AUDIT_TAG}" -- "action=${action} target=${target} result=${result}${detail:+ detail=${detail}}" 2>/dev/null || true
+  return 0
+}
+
 require_root() { [[ "${EUID}" -eq 0 ]] || die "${1:-需要 root 运行，请用：sudo -i 后重跑}"; }
 require_tty()  { [[ -t 0 ]] || die "${1:-需要交互终端运行，不支持无人值守}"; }
 

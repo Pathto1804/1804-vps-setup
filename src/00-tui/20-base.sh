@@ -208,8 +208,8 @@ base_do_journald_limit() {
     5)
       [[ -e "${JOURNALD_LIMIT_CONF}" ]] || { log "未找到 ${JOURNALD_LIMIT_CONF}，当前已是系统默认"; return 0; }
       ask_yesno "确认移除 ${JOURNALD_LIMIT_CONF} 并重启 systemd-journald 恢复默认？" n || { log "已取消移除"; return 0; }
-      backup_file "${JOURNALD_LIMIT_CONF}" >/dev/null || { die_action "备份 ${JOURNALD_LIMIT_CONF} 失败，已中止移除"; return 1; }
-      rm -f -- "${JOURNALD_LIMIT_CONF}" || { die_action "移除 ${JOURNALD_LIMIT_CONF} 失败"; return 1; }
+      backup_file "${JOURNALD_LIMIT_CONF}" >/dev/null || { audit_log "journald_limit_remove" "${JOURNALD_LIMIT_CONF}" "fail" "backup_failed"; die_action "备份 ${JOURNALD_LIMIT_CONF} 失败，已中止移除"; return 1; }
+      rm -f -- "${JOURNALD_LIMIT_CONF}" || { audit_log "journald_limit_remove" "${JOURNALD_LIMIT_CONF}" "fail" "rm_failed"; die_action "移除 ${JOURNALD_LIMIT_CONF} 失败"; return 1; }
       ;;
   esac
 
@@ -220,12 +220,13 @@ base_do_journald_limit() {
     want="${new_lim}"
   fi
 
-  systemctl restart systemd-journald || { die_action "重启 systemd-journald 失败；请手动排查：systemctl status systemd-journald"; return 1; }
+  systemctl restart systemd-journald || { [[ -z "${want}" ]] && audit_log "journald_limit_remove" "${JOURNALD_LIMIT_CONF}" "fail" "restart_failed"; die_action "重启 systemd-journald 失败；请手动排查：systemctl status systemd-journald"; return 1; }
   local post_lim; post_lim="$(journald_limit_val)"
-  [[ "${post_lim}" == "${want}" ]] || { die_action "复查 ${JOURNALD_LIMIT_CONF} 失败（当前值：${post_lim}）"; return 1; }
+  [[ "${post_lim}" == "${want}" ]] || { [[ -z "${want}" ]] && audit_log "journald_limit_remove" "${JOURNALD_LIMIT_CONF}" "fail" "postcheck=${post_lim}"; die_action "复查 ${JOURNALD_LIMIT_CONF} 失败（当前值：${post_lim}）"; return 1; }
   if [[ -n "${want}" ]]; then
     log "已将 journald SystemMaxUse 设为 ${want}（${JOURNALD_LIMIT_CONF}，当前占用：$(journald_disk_usage)）"
   else
+    audit_log "journald_limit_remove" "${JOURNALD_LIMIT_CONF}" "ok"
     log "已移除 ${JOURNALD_LIMIT_CONF} 并重启 systemd-journald，已恢复系统默认"
   fi
 }

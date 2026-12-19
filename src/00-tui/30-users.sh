@@ -5,9 +5,10 @@ _admin_ready() {
 
 _rm_sudoers_file() {
   local f="$1" visudo_err="$2"
-  backup_file "${f}" >/dev/null || { die_action "备份 ${f} 失败"; return 1; }
-  rm -f -- "${f}" || { die_action "删除 ${f} 失败"; return 1; }
-  visudo -c >/dev/null 2>&1 || { die_action "${visudo_err}"; return 1; }
+  backup_file "${f}" >/dev/null || { audit_log "sudoers_remove" "${f}" "fail" "backup_failed"; die_action "备份 ${f} 失败"; return 1; }
+  rm -f -- "${f}" || { audit_log "sudoers_remove" "${f}" "fail" "rm_failed"; die_action "删除 ${f} 失败"; return 1; }
+  visudo -c >/dev/null 2>&1 || { audit_log "sudoers_remove" "${f}" "fail" "visudo_failed"; die_action "${visudo_err}"; return 1; }
+  audit_log "sudoers_remove" "${f}" "ok"
 }
 
 _user_pw_manual() {
@@ -155,11 +156,12 @@ user_do_sudo() {
   if [[ "${new}" == "yes" ]]; then
     backup_file "${f}" >/dev/null || true
     printf '%s ALL=(ALL) NOPASSWD: ALL\n' "${u}" > "${f}" \
-      || { die_action "写入 ${f} 失败（检查 ${SUDOERS_D_DIR} 是否可写、磁盘是否只读）"; return 1; }
+      || { audit_log "sudoers_write" "${f}" "fail" "write_failed"; die_action "写入 ${f} 失败（检查 ${SUDOERS_D_DIR} 是否可写、磁盘是否只读）"; return 1; }
     { chmod 0440 "${f}" && chown root:root "${f}" && visudo -c >/dev/null 2>&1; } \
-      || { rm -f "${f}"; die_action "sudoers 校验失败（权限或语法），已删除 ${f}；请勿破坏 sudo"; return 1; }
+      || { rm -f "${f}"; audit_log "sudoers_write" "${f}" "rollback" "visudo_failed"; die_action "sudoers 校验失败（权限或语法），已删除 ${f}；请勿破坏 sudo"; return 1; }
     st="$(sudo_state "${u}")"
-    [[ "${st}" == "yes" ]] || { die_action "已写入 ${f} 但 sudo -l 仍显示 NOPASSWD 未生效（${st}）：确认 /etc/sudoers 里 includedir 未被注释"; return 1; }
+    [[ "${st}" == "yes" ]] || { audit_log "sudoers_write" "${f}" "fail" "postcheck=${st}"; die_action "已写入 ${f} 但 sudo -l 仍显示 NOPASSWD 未生效（${st}）：确认 /etc/sudoers 里 includedir 未被注释"; return 1; }
+    audit_log "sudoers_write" "${f}" "ok" "user=${u}"
     log "已开启免密并通过 sudo -l 确认：${f}"
   else
     if [[ -f "${f}" ]]; then

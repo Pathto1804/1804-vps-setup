@@ -644,30 +644,33 @@ ak_path()  { user_ak_path "${ADMIN_USER}"; }
 ak_count() { user_ak_count "${ADMIN_USER}"; }
 
 _ak_abort() {
+  local ak_target="${2:-${AK_TMP%.*}}"
   rm -f -- "${AK_TMP}"
   AK_TMP=""
+  audit_log "authorized_keys_write" "${ak_target}" "fail" "reason=$1"
   die_action "$1"
   return 1
 }
 
 ak_write_lines() {   # 用 AK_LINES 原子替换 authorized_keys（保留属主与 700/600 权限）
   local u="${ADMIN_USER}" h gid ak tmp
-  user_exists "${u}" || { die_action "用户 ${u} 不存在，无法写 authorized_keys"; return 1; }
+  user_exists "${u}" || { audit_log "authorized_keys_write" "${u}" "fail" "user_missing"; die_action "用户 ${u} 不存在，无法写 authorized_keys"; return 1; }
   h="$(user_home "${u}")" || true
-  [[ -n "${h}" && -d "${h}" ]] || { die_action "无法解析 ${u} 的主目录"; return 1; }
+  [[ -n "${h}" && -d "${h}" ]] || { audit_log "authorized_keys_write" "${u}" "fail" "home_missing"; die_action "无法解析 ${u} 的主目录"; return 1; }
   gid="$(user_gid "${u}")"
   ak="${h}/.ssh/authorized_keys"
-  { mkdir -p "${h}/.ssh" && chmod 700 "${h}/.ssh"; } || { die_action "无法准备 ${h}/.ssh（检查目录属主与权限）"; return 1; }
+  { mkdir -p "${h}/.ssh" && chmod 700 "${h}/.ssh"; } || { audit_log "authorized_keys_write" "${ak}" "fail" "ssh_dir_failed"; die_action "无法准备 ${h}/.ssh（检查目录属主与权限）"; return 1; }
   tmp="${ak}.tmp.$$"; AK_TMP="${tmp}"
-  install -m 600 -o "${u}" -g "${gid}" /dev/null "${tmp}" || { _ak_abort "无法在 ${h}/.ssh 创建临时文件（检查属主与权限）"; return 1; }
+  install -m 600 -o "${u}" -g "${gid}" /dev/null "${tmp}" || { _ak_abort "无法在 ${h}/.ssh 创建临时文件（检查属主与权限）" "${ak}"; return 1; }
   if (( ${#AK_LINES[@]} > 0 )); then
-    printf '%s\n' "${AK_LINES[@]}" > "${tmp}" || { _ak_abort "写入临时公钥文件失败"; return 1; }
+    printf '%s\n' "${AK_LINES[@]}" > "${tmp}" || { _ak_abort "写入临时公钥文件失败" "${ak}"; return 1; }
   fi
-  { chown "${u}:${gid}" "${tmp}" && chmod 600 "${tmp}" && mv -f "${tmp}" "${ak}"; } || { _ak_abort "替换 ${ak} 失败（临时文件已清理）"; return 1; }
+  { chown "${u}:${gid}" "${tmp}" && chmod 600 "${tmp}" && mv -f "${tmp}" "${ak}"; } || { _ak_abort "替换 ${ak} 失败（临时文件已清理）" "${ak}"; return 1; }
   AK_TMP=""
   chown "${u}:${gid}" "${h}/.ssh" "${ak}" 2>/dev/null || true
   chmod 700 "${h}/.ssh"
   chmod 600 "${ak}"
+  audit_log "authorized_keys_write" "${ak}" "ok" "user=${u}"
 }
 
 # ============ 状态探测：fail2ban ============
@@ -1252,11 +1255,16 @@ bk_list_dirs() { _bk_dirs -r; }
 bk_list_files() {
   local dir="$1"
   [[ -d "${dir}" ]] || return 0
-  find "${dir}" -mindepth 1 -maxdepth 1 \( -type f -o -type l \) 2>/dev/null | LC_ALL=C sort || true
+  find "${dir}" -mindepth 1 -maxdepth 1 \( -type f -o -type l \) ! -name '.*.path' 2>/dev/null | LC_ALL=C sort || true
 }
 
 bk_target_path() {
-  local bak_file="$1" base
+  local bak_file="$1" base meta_path
+  meta_path="$(_bk_read_meta_path "${bak_file}")"
+  if [[ -n "${meta_path}" ]]; then
+    printf '%s' "${meta_path}"
+    return 0
+  fi
   base="$(basename "${bak_file}")"
   case "${base}" in
     01-hardening.conf) printf '%s' "${HARD}" ;;

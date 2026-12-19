@@ -85,7 +85,7 @@ chown -R <用户名>:<用户名> /home/<用户名>/.ssh
 
 ## 5–6. 防火墙 + SSH 加固
 
-> 脚本版在菜单 `0` 步 5 或菜单 `5`（`6` 重新加固、`7` 改端口、`8` 看生效值、`9` 从备份恢复）：修改前自动备份到 `/root/vps-init-backups/<时间戳>/`（最多保留 20 份，且不读写旧版 `.vps-init.conf`）。
+> 脚本版在菜单 `0` 步 5 或菜单 `5`（`6` 重新加固、`7` 改端口、`8` 看生效值、`9` 从备份恢复）：修改前自动备份到 `/root/vps-init-backups/<时间戳>/`（按目标文件维度默认各保留最新 10 份（含隐藏原路径元数据），且不读写旧版 `.vps-init.conf`）。
 
 ```bash
 ufw default deny incoming && ufw default allow outgoing

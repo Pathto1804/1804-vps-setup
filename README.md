@@ -65,7 +65,7 @@ bash <(curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/Pathto18
 2. 密钥登录和 `sudo -v` 先于关闭密码认证。
 3. 新端口验证成功、云平台安全组修改完成后，才删除旧端口规则。
 
-写配置前均备份至 `/root/vps-init-backups/<时间戳>/`（默认保留 20 份），详见[手动教程与排障](docs/tutorial.md)。
+写配置前均备份至 `/root/vps-init-backups/<时间戳>/`（同目录保存隐藏 `.<文件名>.path` 原路径元数据，按目标文件维度默认各保留最新 10 份，避免高频修改挤掉早期关键配置备份）。`00-tui.sh` 通过易失运行时锁（`/run/1804-vps-tui.lock`，优先 `flock -n`、缺失时降级 `mkdir` 锁目录）防止并发运行冲突（`--version`/`--help` 不受影响），进程替换运行时脚本名自动回退为 `00-tui.sh` 且非 root 提示引导 `sudo -i`，关键配置变更同时经 `logger -t 1804-vps-tui` 写入原生系统日志（缺失 `logger` 时静默降级）。详见[手动教程与排障](docs/tutorial.md)。
 
 ---
 

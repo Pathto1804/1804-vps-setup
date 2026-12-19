@@ -119,7 +119,13 @@ f2b_do_ban() {
     ask_yesno "确认封禁 ${ip}？" n || { log "已取消"; return 0; }
     act_cmd="banip"; verb="封禁"; hint="已在"
   fi
-  fail2ban-client set sshd "${act_cmd}" "${ip}" && log "已请求${verb} ${ip}" || warn "${verb}失败（该 IP 可能${hint}封禁列表中）"
+  if fail2ban-client set sshd "${act_cmd}" "${ip}"; then
+    audit_log "f2b_${act_cmd}" "${ip}" "ok"
+    log "已请求${verb} ${ip}"
+  else
+    audit_log "f2b_${act_cmd}" "${ip}" "fail"
+    warn "${verb}失败（该 IP 可能${hint}封禁列表中）"
+  fi
   printf '\n'
   fail2ban-client status sshd || true
 }

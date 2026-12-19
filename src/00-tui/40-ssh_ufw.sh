@@ -84,6 +84,7 @@ ssh_harden_restore_hard() {
 _ssh_harden_abort() {
   local existed="$1" bak="$2" msg="$3" hint="${4:-}"
   ssh_harden_restore_hard "${existed}" "${bak}"
+  audit_log "ssh_harden" "${HARD}" "rollback" "${msg}"
   die_action "${msg}"
   [[ -n "${hint}" ]] && warn "${hint}"
   return 1
@@ -167,6 +168,7 @@ ssh_harden() {   # ssh_harden <目标端口> [--key-verified]：写 drop-in + �
     ui_gate_end
     if ! ask_yesno "${gate1_prompt}" n; then
       ssh_harden_restore_hard "${hard_existed}" "${prev_bak}"
+      audit_log "ssh_harden" "${HARD}" "rollback" "gate1_rejected"
       warn "先验证密钥登录再加固。已还原 ${HARD} 且未 reload ssh，当前 ssh 配置未变，可安全返回"
       return 1
     fi
@@ -176,9 +178,9 @@ ssh_harden() {   # ssh_harden <目标端口> [--key-verified]：写 drop-in + �
   if systemctl is-enabled ssh.socket >/dev/null 2>&1 || systemctl is-active ssh.socket >/dev/null 2>&1; then
     log "检测到 ssh.socket 套接字激活，切换回标准 ssh.service 模式（否则新端口不生效）"
     { systemctl disable --now ssh.socket && systemctl enable ssh.service; } \
-      || { die_action "切换 ssh.socket → ssh.service 失败，未重启 sshd（配置已写但未生效）"; return 1; }
+      || { audit_log "ssh_harden" "${HARD}" "fail" "ssh_socket_switch_failed"; die_action "切换 ssh.socket → ssh.service 失败，未重启 sshd（配置已写但未生效）"; return 1; }
   fi
-  systemctl restart ssh || { die_action "ssh 启动失败（sshd -t 已过，多为权限/服务名问题）；备份在 ${BK_ROOT}/"; return 1; }
+  systemctl restart ssh || { audit_log "ssh_harden" "${HARD}" "fail" "ssh_restart_failed"; die_action "ssh 启动失败（sshd -t 已过，多为权限/服务名问题）；备份在 ${BK_ROOT}/"; return 1; }
   log "sshd 已生效：新端口 ${target}"
 
   if command -v ss >/dev/null 2>&1; then
@@ -210,6 +212,7 @@ ssh_harden() {   # ssh_harden <目标端口> [--key-verified]：写 drop-in + �
 
   # 闸门二：新终端验证（铁律 3）
   if ! ask_yesno "新终端已用新端口成功登录？" n; then
+    audit_log "ssh_harden" "${HARD}" "warn" "gate2_unconfirmed port=${target} old=${cur}"
     warn "未确认新端口可用。当前 ${cur}/tcp 放行规则保持不动以保旧会话可回退。"
     warn "恢复指引：若已锁死，用云控制台/VNC 登录后还原 ${BK_ROOT}/ 下备份，再 systemctl reload ssh"
     return 1
@@ -217,10 +220,16 @@ ssh_harden() {   # ssh_harden <目标端口> [--key-verified]：写 drop-in + �
   if (( migration )) && command -v ufw >/dev/null 2>&1; then
     fw_refresh
     if [[ "$(fw_state)" == "active" ]] && fw_has_rule "${cur}/tcp"; then
-      ufw delete allow "${cur}/tcp" && log "已移除 ${cur}/tcp 临时放行规则（ufw）" \
-        || warn "删除 ${cur}/tcp 规则失败，请手动执行：ufw delete allow ${cur}/tcp"
+      if ufw delete allow "${cur}/tcp"; then
+        audit_log "ufw_delete" "${cur}/tcp" "ok" "migration_cleanup"
+        log "已移除 ${cur}/tcp 临时放行规则（ufw）"
+      else
+        audit_log "ufw_delete" "${cur}/tcp" "fail" "migration_cleanup"
+        warn "删除 ${cur}/tcp 规则失败，请手动执行：ufw delete allow ${cur}/tcp"
+      fi
     fi
   fi
+  audit_log "ssh_harden" "${HARD}" "ok" "port=${target} allowusers=${HARDEN_ALLOWUSERS}"
   printf '\n'
   log "SSH 加固完成。可粘贴到本地 ~/.ssh/config 的配置片段："
   printf '\n'
@@ -233,7 +242,8 @@ ssh_harden() {   # ssh_harden <目标端口> [--key-verified]：写 drop-in + �
 fw_ensure_port() {   # fw_ensure_port <端口> <日志前缀>：已放行跳过，未放行则 allow 并刷新
   local p="$1" label="${2:-端口}"
   if ! fw_has_rule "${p}/tcp"; then
-    ufw allow "${p}/tcp" || { die_action "放行${label} ${p}/tcp 失败"; return 1; }
+    ufw allow "${p}/tcp" || { audit_log "ufw_allow" "${p}/tcp" "fail"; die_action "放行${label} ${p}/tcp 失败"; return 1; }
+    audit_log "ufw_allow" "${p}/tcp" "ok"
     fw_refresh
     log "已放行${label} ${p}/tcp"
   fi
@@ -253,11 +263,14 @@ fw_prepare_for_ssh() {   # fw_prepare_for_ssh <当前端口> <目标端口>
   if [[ "$(fw_state)" != "active" ]]; then
     fresh=1
     log "配置 UFW：默认拒绝入站，允许出站"
-    ufw default deny incoming  || { die_action "设置 ufw 默认入站策略失败"; return 1; }
-    ufw default allow outgoing || { die_action "设置 ufw 默认出站策略失败"; return 1; }
+    ufw default deny incoming  || { audit_log "ufw_default" "incoming" "fail" "policy=deny"; die_action "设置 ufw 默认入站策略失败"; return 1; }
+    audit_log "ufw_default" "incoming" "ok" "policy=deny"
+    ufw default allow outgoing || { audit_log "ufw_default" "outgoing" "fail" "policy=allow"; die_action "设置 ufw 默认出站策略失败"; return 1; }
+    audit_log "ufw_default" "outgoing" "ok" "policy=allow"
   fi
   if [[ "${cur}" != "${target}" ]] && ! fw_has_rule "${cur}/tcp"; then
-    ufw allow "${cur}/tcp" || { die_action "放行当前 SSH 端口 ${cur}/tcp 失败"; return 1; }
+    ufw allow "${cur}/tcp" || { audit_log "ufw_allow" "${cur}/tcp" "fail" "migration_temp"; die_action "放行当前 SSH 端口 ${cur}/tcp 失败"; return 1; }
+    audit_log "ufw_allow" "${cur}/tcp" "ok" "migration_temp"
     fw_refresh
     log "已临时放行当前 SSH 端口 ${cur}/tcp（迁移期间保退路，闸门二确认后才删除）"
   fi
@@ -284,7 +297,8 @@ fw_prepare_for_ssh() {   # fw_prepare_for_ssh <当前端口> <目标端口>
     die_action "ufw 中未见迁移期旧端口 ${cur}/tcp 放行规则，拒绝启用（防锁死）。请检查 ufw 输出后重试"; return 1
   fi
   if [[ "$(fw_state)" != "active" ]]; then
-    ufw --force enable || { die_action "启用 ufw 失败"; return 1; }
+    ufw --force enable || { audit_log "ufw_enable" "ufw" "fail"; die_action "启用 ufw 失败"; return 1; }
+    audit_log "ufw_enable" "ufw" "ok"
     log "UFW 已启用（默认拒绝入站：仅上述端口可达）"
   else
     log "UFW 已启用且规则就绪（已满足，未改动现有规则）"
@@ -325,8 +339,13 @@ fw_do_allow() {
   for p in ${ports//,/ }; do
     [[ -n "${p}" ]] || continue
     for proto in ${protos}; do
-      if [[ -n "${src}" ]]; then ufw allow from "${src}" to any port "${p}" proto "${proto}" || { die_action "放行 ${p}/${proto} 失败"; return 0; }
-      else ufw allow "${p}/${proto}" || { die_action "放行 ${p}/${proto} 失败"; return 0; }; fi
+      if [[ -n "${src}" ]]; then
+        ufw allow from "${src}" to any port "${p}" proto "${proto}" || { audit_log "ufw_allow" "${p}/${proto}" "fail" "from=${src}"; die_action "放行 ${p}/${proto} 失败"; return 0; }
+        audit_log "ufw_allow" "${p}/${proto}" "ok" "from=${src}"
+      else
+        ufw allow "${p}/${proto}" || { audit_log "ufw_allow" "${p}/${proto}" "fail"; die_action "放行 ${p}/${proto} 失败"; return 0; }
+        audit_log "ufw_allow" "${p}/${proto}" "ok"
+      fi
       log "已放行 ${p}/${proto}${src:+（仅 ${src}）}"
     done
   done
@@ -354,7 +373,13 @@ fw_do_delete() {
   printf '将删除：[%s] %s\n' "${num}" "${rule}"
   [[ "${port}" == "${sshp}/tcp" ]] && warn "这是当前 SSH 端口的放行规则：删除会立刻断开当前连接，若没有其他端口可用就是锁死"
   if ask_yesno "确认删除这条规则？" n; then
-    ufw --force delete "${num}" && log "已删除编号 ${num}" || warn "删除编号 ${num} 失败（列表可能已变化），请重开菜单核对"
+    if ufw --force delete "${num}"; then
+      audit_log "ufw_delete" "${port:-rule#${num}}" "ok"
+      log "已删除编号 ${num}"
+    else
+      audit_log "ufw_delete" "${port:-rule#${num}}" "fail"
+      warn "删除编号 ${num} 失败（列表可能已变化），请重开菜单核对"
+    fi
     fw_refresh
   fi
 }
@@ -369,7 +394,8 @@ fw_do_toggle() {
     ui_gate_line "必做动作：确认外部云安全组或替代防火墙已接管防护后再确认。"
     ui_gate_end
     if ask_yesno "确认禁用 ufw？" n; then
-      ufw disable || { die_action "禁用 ufw 失败"; return 0; }
+      ufw disable || { audit_log "ufw_disable" "ufw" "fail"; die_action "禁用 ufw 失败"; return 0; }
+      audit_log "ufw_disable" "ufw" "ok"
       log "ufw 已禁用"
     else
       log "保持启用"
@@ -383,7 +409,8 @@ fw_do_toggle() {
     fw_ensure_port "${sshp}" "SSH 端口" || return 0
   fi
   if ask_yesno "启用 ufw（默认拒绝入站）？" y; then
-    ufw --force enable || { die_action "启用 ufw 失败"; return 0; }
+    ufw --force enable || { audit_log "ufw_enable" "ufw" "fail"; die_action "启用 ufw 失败"; return 0; }
+    audit_log "ufw_enable" "ufw" "ok"
     log "ufw 已启用"
   fi
 }
@@ -413,7 +440,8 @@ fw_do_default() {
     warn "入站默认放行 = 防火墙基本失效（只剩未放行项被挡不住），仅在调试时用"
     ask_yesno "确认把入站默认策略改为 allow？" n || return 0
   fi
-  ufw default "${val}" "${dir}" || { die_action "修改${dir_cn}默认策略失败"; return 0; }
+  ufw default "${val}" "${dir}" || { audit_log "ufw_default" "${dir}" "fail" "policy=${val}"; die_action "修改${dir_cn}默认策略失败"; return 0; }
+  audit_log "ufw_default" "${dir}" "ok" "policy=${val}"
   fw_refresh
   log "默认策略已更新：入站 $(fw_default_in) / 出站 $(fw_default_out)"
 }
@@ -469,12 +497,14 @@ fw_do_restore() {
   ask_yesno "确认恢复？" n || return 0
   cur="$(sshd_port)"
   prev="$(backup_file "${HARD}")" || true
-  cp -a "${d}/01-hardening.conf" "${HARD}" || { die_action "复制备份文件到 ${HARD} 失败"; return 0; }
+  cp -a "${d}/01-hardening.conf" "${HARD}" || { audit_log "ssh_restore" "${HARD}" "fail" "copy_failed"; die_action "复制备份文件到 ${HARD} 失败"; return 0; }
   if ! sshd -t; then
     warn "恢复后的文件语法校验失败，已还原恢复前的版本"
     [[ -n "${prev}" ]] && cp -a "${prev}/01-hardening.conf" "${HARD}" || rm -f -- "${HARD}"
+    audit_log "ssh_restore" "${HARD}" "rollback" "sshd_t_failed"
     return 0
   fi
+  audit_log "ssh_restore" "${HARD}" "ok" "from=${d}"
   log "已恢复 ${HARD}"
 
   newport="$(awk '/^[Pp]ort[[:space:]]/ {p=$2} END{print p}' "${HARD}" | tr -d '\r')" || true

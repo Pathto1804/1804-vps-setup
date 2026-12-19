@@ -372,9 +372,14 @@ bk_restore_hint() {
   local bak_file="$1" live_file="$2" base
   base="$(basename "${bak_file}")"
   printf '\n'
-  if [[ "${base}" == "authorized_keys" ]]; then
-    printf '  %s提示：%sauthorized_keys 属用户级文件，无法仅凭文件名确定所属账号（如 /home/<用户>/.ssh/authorized_keys 或 /root/.ssh/authorized_keys）。\n' "${C_Y}" "${C_0}"
-    printf '  人工恢复参考：cp -a %q /home/<用户>/.ssh/authorized_keys && chmod 600 /home/<用户>/.ssh/authorized_keys\n' "${bak_file}"
+  if [[ "${base}" == "authorized_keys" || "${base}" == authorized_keys.[0-9]* ]]; then
+    if [[ -n "${live_file}" ]]; then
+      printf '  %s人工恢复命令（该文件仅提供只读对比，不自动写盘）：%s\n' "${C_D}" "${C_0}"
+      printf '    cp -a %q %q && chmod 600 %q\n' "${bak_file}" "${live_file}" "${live_file}"
+    else
+      printf '  %s提示：%sauthorized_keys 属用户级文件，无法仅凭文件名确定所属账号（如 /home/<用户>/.ssh/authorized_keys 或 /root/.ssh/authorized_keys）。\n' "${C_Y}" "${C_0}"
+      printf '  人工恢复参考：cp -a %q /home/<用户>/.ssh/authorized_keys && chmod 600 /home/<用户>/.ssh/authorized_keys\n' "${bak_file}"
+    fi
     return 0
   fi
   if [[ -z "${live_file}" ]]; then
@@ -591,6 +596,7 @@ bk_restore_file() {   # bk_restore_file <bak_file>：白名单受控恢复（前
   fi
 
   if ! _bk_write_restored "${bak_file}" "${live_file}"; then
+    audit_log "bk_restore" "${live_file}" "fail" "write_failed"
     [[ -n "${snap_tmp}" ]] && rm -f -- "${snap_tmp}"
     return 1
   fi
@@ -608,6 +614,7 @@ bk_restore_file() {   # bk_restore_file <bak_file>：白名单受控恢复（前
         _bk_rollback_live "${live_file}" "${existed}" "${snap_tmp}"
         systemctl restart fail2ban >/dev/null 2>&1 || true
         [[ -n "${snap_tmp}" ]] && rm -f -- "${snap_tmp}"
+        audit_log "bk_restore" "${live_file}" "rollback" "fail2ban_check_failed"
         die_action "fail2ban 校验/重启或 sshd jail 复查失败，已自动回滚 ${live_file}"
         return 1
       fi
@@ -620,6 +627,7 @@ bk_restore_file() {   # bk_restore_file <bak_file>：白名单受控恢复（前
         _bk_rollback_live "${live_file}" "${existed}" "${snap_tmp}"
         systemctl restart systemd-journald >/dev/null 2>&1 || true
         [[ -n "${snap_tmp}" ]] && rm -f -- "${snap_tmp}"
+        audit_log "bk_restore" "${live_file}" "rollback" "journald_check_failed"
         die_action "systemd-journald 重启或 SystemMaxUse 复查失败，已自动回滚 ${live_file}"
         return 1
       fi
@@ -632,6 +640,7 @@ bk_restore_file() {   # bk_restore_file <bak_file>：白名单受控恢复（前
         _bk_rollback_live "${live_file}" "${existed}" "${snap_tmp}"
         (( existed )) && { sysctl -p "${live_file}" >/dev/null 2>&1 || true; }
         [[ -n "${snap_tmp}" ]] && rm -f -- "${snap_tmp}"
+        audit_log "bk_restore" "${live_file}" "rollback" "sysctl_failed"
         die_action "sysctl -p ${live_file} 应用失败，已自动回滚 ${live_file}"
         return 1
       fi
@@ -643,6 +652,7 @@ bk_restore_file() {   # bk_restore_file <bak_file>：白名单受控恢复（前
       if (( ! ok )); then
         _bk_rollback_live "${live_file}" "${existed}" "${snap_tmp}"
         [[ -n "${snap_tmp}" ]] && rm -f -- "${snap_tmp}"
+        audit_log "bk_restore" "${live_file}" "rollback" "gai_check_failed"
         die_action "gai.conf 复查校验失败，已自动回滚 ${live_file}"
         return 1
       fi
@@ -650,6 +660,7 @@ bk_restore_file() {   # bk_restore_file <bak_file>：白名单受控恢复（前
   esac
 
   [[ -n "${snap_tmp}" ]] && rm -f -- "${snap_tmp}"
+  audit_log "bk_restore" "${live_file}" "ok" "from=${bak_file}"
   log "已受控恢复 ${live_file} 并通过校验/复查"
   return 0
 }
@@ -815,9 +826,11 @@ timezone_do_set() {
   backup_dir="$(backup_file "${bak_path}")" || { die_action "备份 ${bak_path} 失败，未修改时区"; return 1; }
   [[ -n "${backup_dir}" && ( -e "${backup_dir}/localtime" || -L "${backup_dir}/localtime" ) ]] \
     || { die_action "未能确认 ${bak_path} 备份，未修改时区"; return 1; }
-  timedatectl set-timezone "${tz}" || { die_action "timedatectl 设置时区失败；原时区为 ${current}，备份位于 ${backup_dir}"; return 1; }
+  timedatectl set-timezone "${tz}" || { audit_log "timezone_set" "${tz}" "fail"; die_action "timedatectl 设置时区失败；原时区为 ${current}，备份位于 ${backup_dir}"; return 1; }
+  local prev_tz="${current}"
   current="$(cur_tz)"
-  [[ "${current}" == "${tz}" ]] || { die_action "时区设置后复查为 ${current}，预期 ${tz}；备份位于 ${backup_dir}"; return 1; }
+  [[ "${current}" == "${tz}" ]] || { audit_log "timezone_set" "${tz}" "fail" "postcheck=${current}"; die_action "时区设置后复查为 ${current}，预期 ${tz}；备份位于 ${backup_dir}"; return 1; }
+  audit_log "timezone_set" "${tz}" "ok" "prev=${prev_tz}"
   log "时区已设置为 ${tz}（复查通过）；原值备份位于 ${backup_dir}"
 }
 
@@ -856,14 +869,15 @@ hostname_do_set() {
   ask_yesno "确认将主机名从 ${cur} 改为 ${new_h}（并同步更新 ${HOSTS_FILE}）？" n || { log "已取消主机名修改"; return 0; }
 
   if command -v hostnamectl >/dev/null 2>&1 && systemd_present; then
-    hostnamectl set-hostname "${new_h}" || { die_action "hostnamectl set-hostname ${new_h} 失败"; return 1; }
+    hostnamectl set-hostname "${new_h}" || { audit_log "hostname_set" "${new_h}" "fail"; die_action "hostnamectl set-hostname ${new_h} 失败"; return 1; }
   else
     warn "未检测到运行中的 systemd 或 hostnamectl，使用降级方式更新 ${HOSTNAME_FILE}"
-    printf '%s\n' "${new_h}" | atomic_write_file "${HOSTNAME_FILE}" 644 || return 1
+    printf '%s\n' "${new_h}" | atomic_write_file "${HOSTNAME_FILE}" 644 || { audit_log "hostname_set" "${new_h}" "fail" "write_hostname_failed"; return 1; }
     command -v hostname >/dev/null 2>&1 && { hostname "${new_h}" 2>/dev/null || warn "当前环境无法直接调用 hostname 更新运行态（重启后生效）"; }
   fi
 
-  hostname_sync_hosts "${new_h}" || return 1
+  hostname_sync_hosts "${new_h}" || { audit_log "hostname_set" "${new_h}" "fail" "sync_hosts_failed"; return 1; }
+  audit_log "hostname_set" "${new_h}" "ok" "prev=${cur}"
   after="$(sys_hostname)"
   [[ "${after}" == "${new_h}" ]] && log "主机名已设置为 ${new_h}（复查通过）" \
     || warn "主机名配置已写入并同步 ${HOSTS_FILE}，但当前探测返回 ${after}（预期 ${new_h}；容器环境或当前会话可能需重连生效）"

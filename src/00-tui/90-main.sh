@@ -103,11 +103,66 @@ ${SCRIPT_NAME} v${APP_VERSION} — Debian/Ubuntu 个人 VPS 基础安全初始�
 EOF
 }
 
+acquire_runtime_lock() {
+  local lock_dir pid="" parent
+  parent="$(dirname -- "${LOCK_FILE}")"
+  mkdir -p -- "${parent}" || die "无法创建运行时锁目录：${parent}"
+  if command -v flock >/dev/null 2>&1; then
+    if ! exec {LOCK_FD}<>"${LOCK_FILE}"; then
+      LOCK_FD=""
+      die "无法打开运行时锁文件：${LOCK_FILE}"
+    fi
+    if ! flock -n "${LOCK_FD}"; then
+      pid="$(tr -d '[:space:]' < "${LOCK_FILE}" 2>/dev/null || true)"
+      [[ "${pid}" =~ ^[0-9]+$ ]] || pid=""
+      { exec {LOCK_FD}>&-; } 2>/dev/null || true
+      LOCK_FD=""
+      die "已有另一个 ${SCRIPT_NAME} 实例正在运行（锁文件：${LOCK_FILE}${pid:+，PID ${pid}}），请等待其退出或关闭旧会话后再试"
+    fi
+    LOCK_MODE="flock"
+    printf '%s\n' "$$" > "${LOCK_FILE}" 2>/dev/null || true
+    return 0
+  fi
+
+  lock_dir="${LOCK_FILE}.d"
+  if ! mkdir -- "${lock_dir}" 2>/dev/null; then
+    if [[ -d "${lock_dir}" ]]; then
+      pid="$(tr -d '[:space:]' < "${lock_dir}/pid" 2>/dev/null || true)"
+      [[ "${pid}" =~ ^[0-9]+$ ]] || pid=""
+      die "已有另一个 ${SCRIPT_NAME} 实例正在运行（锁文件：${LOCK_FILE}${pid:+，PID ${pid}}），请等待其退出或关闭旧会话后再试"
+    fi
+    die "无法创建运行时锁目录：${lock_dir}"
+  fi
+  LOCK_MODE="mkdir"
+  LOCK_DIR_HELD="${lock_dir}"
+  printf '%s\n' "$$" > "${lock_dir}/pid" 2>/dev/null || true
+  return 0
+}
+
+release_runtime_lock() {
+  if [[ "${LOCK_MODE:-}" == "flock" ]]; then
+    if [[ -n "${LOCK_FD:-}" ]]; then
+      { exec {LOCK_FD}>&-; } 2>/dev/null || true
+      LOCK_FD=""
+    fi
+    LOCK_MODE=""
+  elif [[ "${LOCK_MODE:-}" == "mkdir" ]]; then
+    if [[ -n "${LOCK_DIR_HELD:-}" ]]; then
+      rm -f -- "${LOCK_DIR_HELD}/pid" 2>/dev/null || true
+      rmdir -- "${LOCK_DIR_HELD}" 2>/dev/null || true
+      LOCK_DIR_HELD=""
+    fi
+    LOCK_MODE=""
+  fi
+  return 0
+}
+
 main() {
   if handle_cli_meta "$@"; then return 0; fi
-  require_root "需要 root 运行，请用：sudo bash ${SCRIPT_NAME}"
+  require_root "需要 root 运行，请先执行 sudo -i 切换到 root 后重跑"
   require_tty "需要交互终端运行，不支持无人值守（防锁死设计）"
   require_distro
+  acquire_runtime_lock
   while :; do
     draw_main_menu
     ask_main

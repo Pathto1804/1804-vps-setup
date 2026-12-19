@@ -54,7 +54,9 @@ graph TD
 
 | 路径 | 写入者 | 删除后 |
 |---|---|---|
-| `/root/vps-init-backups/<时间戳>/` | 所有写配置的动作（`backup_file`） | 失去人工回滚副本 |
+| `/run/1804-vps-tui.lock`（或无 `flock` 时的 `.d/`） | `00-tui.sh` 运行时互斥锁（易失路径；`--version`/`--help` 与前置检查失败不触碰） | 退出自动释放（`flock` 模式仅关 FD 不删文件；`mkdir` 降级模式清理锁目录） |
+| 原生系统日志（`logger -t 1804-vps-tui`） | `audit_log`（关键配置写/删/恢复/回滚） | 不新增私有状态文件；缺失 `logger` 静默降级 |
+| `/root/vps-init-backups/<时间戳>/` | 所有写配置的动作（`backup_file` / `swap_fstab_backup`，含隐藏 `.<saved_name>.path` 原路径元文件） | 失去人工回滚副本 |
 | `/root/vps-init-report.md` | 菜单 9（终检） | 重跑生成 |
 | `/etc/ssh/sshd_config.d/01-hardening.conf` | 菜单 5 / 标准初始化第 5 步 | sshd 回到未加固状态 |
 | `/etc/fail2ban/jail.local` | 菜单 6 / 标准初始化第 6 步 | 回到 fail2ban 默认（盯 22，等于失效） |
@@ -67,7 +69,7 @@ graph TD
 | `~/.ssh/authorized_keys` | 菜单 4 | 公钥丢失 |
 | `/etc/localtime`、`/etc/hosts`、`/etc/hostname` | 菜单 3（修改前 `backup_file` 备份到 `/root/vps-init-backups/<时间戳>/`） | 可从备份人工恢复原时区或 hosts 映射 |
 
-备份目录只保留最近 `BK_KEEP`=20 份，超出由 `bk_prune` 删最旧；内容与最新一份相同则复用该目录并刷新时间戳。裁剪只匹配 `YYYYmmdd-HHMMSS` 目录名。
+备份按目标文件维度裁剪，每个分组键（优先读隐藏元文件 `.<saved_name>.path`，兼容无元文件的历史备份且归并 `fstab.[0-9]*`）各自保留最新 `BK_KEEP_PER_FILE`=10 份（共享 `src/lib/backup.sh` 兜底 `${BK_KEEP_PER_FILE:-10}`），超出由 `bk_prune` 删除对应备份与元文件并清理孤立 `.*.path` 及空时间戳目录。同秒同目录已有同名备份均顺延 `<base>.2`/`.3` 避免覆盖；最新目录内同路径最新一份内容未变则复用该备份并刷新时间戳及元数据。裁剪只匹配 `YYYYmmdd-HHMMSS` 目录名。
 
 ## 执行顺序与前置自检
 
@@ -75,7 +77,7 @@ graph TD
 
 | 位置 | 前置断言 | 违反时 |
 |---|---|---|
-| 进程启动 | root + TTY + Debian/Ubuntu | `die`，退出码 1 |
+| 进程启动 | root（引导 `sudo -i`） + TTY + Debian/Ubuntu + 运行时互斥锁（`acquire_runtime_lock`） | `die`，退出码 1（锁冲突报告持锁 PID；`--version`/`--help` 不碰锁） |
 | 菜单 4 移出 sudo 组 | 目标用户不得是 `AllowUsers` 中唯一的非 root 管理员 | 硬拦截拒绝移出 |
 | 菜单 4 删除普通用户 | 仅限 UID 1000–59999；非当前操作用户（`SUDO_USER`/`logname`/`who`）；非 `AllowUsers` 唯一非 root；`sshd -T` 失败时全机可登录普通用户 > 1 | 三道 fail-closed 硬拦截拒绝删除 |
 | 菜单 5 加固 | `sshd_config` 已启用 `Include` drop-in；有效多用户 `AllowUsers`（>=2）可确认沿用，否则 `ADMIN_USER` 存在且 UID 非 0；写入后 `sshd -T` 校验端口及禁密码/禁键盘交互（自适应 OpenSSH 版本）/禁 root 生效 | 拒绝写 `AllowUsers` 或还原 `01-hardening.conf` |

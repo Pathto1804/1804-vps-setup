@@ -11,10 +11,18 @@ set -euo pipefail
 # 空值会被照常写进系统配置。开启后交互读取遇 EOF/Ctrl-D 即中止脚本。（bash >= 4.4）
 shopt -s inherit_errexit
 
-SCRIPT_NAME="$(basename "${BASH_SOURCE[0]}")"
+case "${BASH_SOURCE[0]:-}" in
+  ""|/dev/fd/*|/proc/self/fd/*|/proc/[0-9]*/fd/*) SCRIPT_NAME="00-tui.sh" ;;
+  *) SCRIPT_NAME="$(basename "${BASH_SOURCE[0]}")" ;;
+esac
 BK_ROOT="/root/vps-init-backups"
-# 备份目录保留份数（超出删最旧；bk_prune 只匹配 YYYYmmdd-HHMMSS 目录）
-BK_KEEP=20
+# 备份按目标文件维度保留份数（超出删最旧；bk_prune 只匹配 YYYYmmdd-HHMMSS 目录）
+BK_KEEP_PER_FILE="${BK_KEEP_PER_FILE:-10}"
+# 运行时并发互斥锁路径（仅存易失运行时目录，不引入项目私有配置）
+LOCK_FILE="${LOCK_FILE:-/run/1804-vps-tui.lock}"
+LOCK_FD=""
+LOCK_MODE=""
+LOCK_DIR_HELD=""
 REPORT="/root/vps-init-report.md"
 UA_FILE="/etc/apt/apt.conf.d/20auto-upgrades"
 SSHD_CFG="/etc/ssh/sshd_config"
@@ -41,4 +49,12 @@ CONNECT_HOST_NOTE=""
 AK_TMP=""
 declare -a AK_LINES=()
 
-trap 'if [[ -n "${AK_TMP}" ]]; then rm -f -- "${AK_TMP}"; fi' EXIT
+_on_exit_cleanup() {
+  local rc=$?
+  if [[ -n "${AK_TMP:-}" ]]; then rm -f -- "${AK_TMP}"; fi
+  if declare -F release_runtime_lock >/dev/null 2>&1; then
+    release_runtime_lock
+  fi
+  return "${rc}"
+}
+trap '_on_exit_cleanup' EXIT

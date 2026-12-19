@@ -54,7 +54,7 @@ swap_fstab_has()      { awk -v p="$1" '$1==p{f=1} END{exit (f?0:1)}' "${SWAP_FST
 
 swap_fstab_backup() {
   SWAP_FSTAB_BAK_COUNT=$((SWAP_FSTAB_BAK_COUNT + 1))
-  local stamp; stamp="$(date +%Y%m%d-%H%M%S)"
+  local stamp bak_dir bak_name; stamp="$(date +%Y%m%d-%H%M%S)"
   mkdir -p -- "${BK_ROOT}/${stamp}" || swap_die "创建备份目录 ${BK_ROOT}/${stamp} 失败"
   (( SWAP_FSTAB_BAK_COUNT > 1 )) && SWAP_FSTAB_BAK="${BK_ROOT}/${stamp}/fstab.${SWAP_FSTAB_BAK_COUNT}" \
     || SWAP_FSTAB_BAK="${BK_ROOT}/${stamp}/fstab"
@@ -63,6 +63,9 @@ swap_fstab_backup() {
     SWAP_FSTAB_BAK="${BK_ROOT}/${stamp}/fstab.${SWAP_FSTAB_BAK_COUNT}"
   done
   cp -a -- "${SWAP_FSTAB}" "${SWAP_FSTAB_BAK}" || swap_die "备份 ${SWAP_FSTAB} 失败"
+  bak_dir="$(dirname -- "${SWAP_FSTAB_BAK}")"
+  bak_name="$(basename -- "${SWAP_FSTAB_BAK}")"
+  _bk_write_meta_path "${bak_dir}" "${bak_name}" "${SWAP_FSTAB}" || swap_die "写入 ${SWAP_FSTAB} 备份元数据失败"
   bk_prune
   swap_info "已备份 fstab -> ${SWAP_FSTAB_BAK}"
 }
@@ -77,7 +80,8 @@ swap_fstab_verify_or_restore() {
   findmnt --verify >/dev/null 2>&1 && return 0
   if (( SWAP_FSTAB_BASELINE == 0 )); then
     swap_err "fstab 校验失败，正在从备份恢复..."
-    cat "${SWAP_FSTAB_BAK}" > "${SWAP_FSTAB}" || swap_die "恢复 ${SWAP_FSTAB} 失败，请手动执行: cp -a ${SWAP_FSTAB_BAK} ${SWAP_FSTAB}"
+    cat "${SWAP_FSTAB_BAK}" > "${SWAP_FSTAB}" || { audit_log "fstab_restore" "${SWAP_FSTAB}" "fail" "restore_failed"; swap_die "恢复 ${SWAP_FSTAB} 失败，请手动执行: cp -a ${SWAP_FSTAB_BAK} ${SWAP_FSTAB}"; }
+    audit_log "fstab_restore" "${SWAP_FSTAB}" "rollback" "verify_failed"
     swap_die "fstab 已恢复原状，操作中止"
   else
     swap_warn "fstab 校验发现问题，但修改前基线同样异常（非本次修改引起），请手动检查: ${SWAP_FSTAB}"
@@ -86,18 +90,20 @@ swap_fstab_verify_or_restore() {
 
 swap_fstab_append() {
   swap_fstab_prepare
-  printf '%s none swap sw 0 0\n' "$1" >> "${SWAP_FSTAB}" || swap_die "写入 ${SWAP_FSTAB} 失败"
+  printf '%s none swap sw 0 0\n' "$1" >> "${SWAP_FSTAB}" || { audit_log "fstab_append" "${SWAP_FSTAB}" "fail" "entry=$1"; swap_die "写入 ${SWAP_FSTAB} 失败"; }
   swap_fstab_verify_or_restore
+  audit_log "fstab_append" "${SWAP_FSTAB}" "ok" "entry=$1"
 }
 
 swap_fstab_remove() {
   local tmp
   swap_fstab_prepare
-  tmp=$(mktemp) || swap_die "创建临时文件失败"
-  awk -v p="$1" '$1 != p' "${SWAP_FSTAB}" > "${tmp}" || { rm -f "${tmp}"; swap_die "处理 ${SWAP_FSTAB} 失败"; }
-  cat "${tmp}" > "${SWAP_FSTAB}" || { rm -f "${tmp}"; swap_die "写回 ${SWAP_FSTAB} 失败，请手动检查备份: ${SWAP_FSTAB_BAK}"; }
+  tmp=$(mktemp) || { audit_log "fstab_remove" "${SWAP_FSTAB}" "fail" "mktemp_failed"; swap_die "创建临时文件失败"; }
+  awk -v p="$1" '$1 != p' "${SWAP_FSTAB}" > "${tmp}" || { rm -f "${tmp}"; audit_log "fstab_remove" "${SWAP_FSTAB}" "fail" "awk_failed"; swap_die "处理 ${SWAP_FSTAB} 失败"; }
+  cat "${tmp}" > "${SWAP_FSTAB}" || { rm -f "${tmp}"; audit_log "fstab_remove" "${SWAP_FSTAB}" "fail" "write_failed"; swap_die "写回 ${SWAP_FSTAB} 失败，请手动检查备份: ${SWAP_FSTAB_BAK}"; }
   rm -f "${tmp}"
   swap_fstab_verify_or_restore
+  audit_log "fstab_remove" "${SWAP_FSTAB}" "ok" "entry=$1"
 }
 
 swap_size_to_mb() {
@@ -121,7 +127,8 @@ swap_write_swappiness() {
   else
     printf 'vm.swappiness = %s\n' "${val}" >> "${SWAP_SYSCTL_CONF}"
   fi
-  sysctl -p "${SWAP_SYSCTL_CONF}" >/dev/null || swap_die "应用 swappiness 失败"
+  sysctl -p "${SWAP_SYSCTL_CONF}" >/dev/null || { audit_log "swappiness_set" "${SWAP_SYSCTL_CONF}" "fail" "value=${val}"; swap_die "应用 swappiness 失败"; }
+  audit_log "swappiness_set" "${SWAP_SYSCTL_CONF}" "ok" "value=${val}"
   swap_ok "swappiness 已设置为 ${val}（写入 ${SWAP_SYSCTL_CONF}）"
 }
 
@@ -129,10 +136,11 @@ swap_delete_file() {
   local path="$1"
   if swap_is_active "${path}"; then
     swap_info "正在停用 ${path}（若 swap 正被使用可能需要一些时间）..."
-    swapoff "${path}" 2>/dev/null || { swap_err "swapoff 失败: ${path}"; return 1; }
+    swapoff "${path}" 2>/dev/null || { audit_log "swap_delete" "${path}" "fail" "swapoff_failed"; swap_err "swapoff 失败: ${path}"; return 1; }
   fi
-  rm -f -- "${path}" || { swap_err "删除文件失败: ${path}"; return 1; }
+  rm -f -- "${path}" || { audit_log "swap_delete" "${path}" "fail" "rm_failed"; swap_err "删除文件失败: ${path}"; return 1; }
   swap_fstab_has "${path}" && swap_fstab_remove "${path}"
+  audit_log "swap_delete" "${path}" "ok"
   swap_ok "已删除 ${path}"
 }
 

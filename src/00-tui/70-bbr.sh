@@ -31,10 +31,12 @@ gai_write_pref() {   # gai_write_pref <1=IPv4优先 | 0=恢复默认>
   } | atomic_write_file "${GAI_CONF}" 644 || return 1
 
   if [[ "${enable}" == "1" ]]; then
-    gai_ipv4_preferred || { die_action "写入 ${GAI_CONF} 后复查未生效"; return 1; }
+    gai_ipv4_preferred || { audit_log "gai_pref" "${GAI_CONF}" "fail" "mode=ipv4"; die_action "写入 ${GAI_CONF} 后复查未生效"; return 1; }
+    audit_log "gai_pref" "${GAI_CONF}" "ok" "mode=ipv4"
     log "已切换为 IPv4 优先（${GAI_CONF} 复查通过）"
   else
-    ! gai_ipv4_preferred || { die_action "移除 ${GAI_CONF} 规则后复查仍为 IPv4 优先"; return 1; }
+    ! gai_ipv4_preferred || { audit_log "gai_pref" "${GAI_CONF}" "fail" "mode=default"; die_action "移除 ${GAI_CONF} 规则后复查仍为 IPv4 优先"; return 1; }
+    audit_log "gai_pref" "${GAI_CONF}" "ok" "mode=default"
     log "已切回系统默认（IPv6 优先，${GAI_CONF} 复查通过）"
   fi
 }

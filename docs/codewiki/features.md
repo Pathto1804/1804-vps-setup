@@ -2,7 +2,7 @@
 
 基础入口 `00-tui.sh`。本节按**主菜单编号**排列：每项写清状态来源、动作、写哪些文件、失败语义与验证口径。菜单编号与脚本实际输出一致，改菜单必须同批更新本节与 README。
 
-启动本身不写任何文件；传入 `--version`/`-v` 或 `--help`/`-h` 时在前置 root/TTY 校验前直接输出版本或帮助并退出（`rc=0`，未知参数返回 `rc=2`）。所有写操作都必须由用户在子菜单里显式选择。ComfyUI 入口 `comfyui-tui.sh` 的菜单见 [`comfyui-docs/codewiki/features.md`](../../comfyui-docs/codewiki/features.md)。
+启动本身不写任何文件；传入 `--version`/`-v` 或 `--help`/`-h` 时在前置 root/TTY 校验与运行时互斥锁之前直接输出版本或帮助并退出（`rc=0`，未知参数返回 `rc=2`）。`00-tui.sh` 通过进程替换 `bash <(...)` 运行时脚本名兜底回退为 `00-tui.sh`，非 root 提权提示统一引导 `sudo -i`；通过前置检查后获取 `/run/1804-vps-tui.lock` 并发互斥锁（优先 `flock -n`，缺失时降级原子 `mkdir` 锁目录）。所有写操作都必须由用户在子菜单里显式选择，关键配置变更通过 `audit_log` 写入原生系统日志（`logger -t 1804-vps-tui`，缺失时静默降级）。ComfyUI 入口 `comfyui-tui.sh` 的菜单见 [`comfyui-docs/codewiki/features.md`](../../comfyui-docs/codewiki/features.md)。
 
 ---
 
@@ -164,7 +164,7 @@
 - `6` 磁盘大目录定位（`v_scan_path` + `ncdu -r -x`，缺失降级 `du -x -h -d 1` Top 20）；
 - `7` 定时任务总览（`systemctl list-timers --all`、root 与当前管理员 `crontab`、`/etc/cron.d/`）；
 - `8` 进程资源 Top 与 OOM 排查（`ps` 内存/CPU Top 10，`journalctl -k -n 500` 检索 OOM 关键字限 20 条，降级 `dmesg`）；
-- `9` 备份浏览与受控恢复中心：按时间倒序列出 `${BK_ROOT}` 下合法 `YYYYmmdd-HHMMSS` 快照及文件，静态映射目标路径（`authorized_keys` 提示手工处理），支持 Unified Diff 着色对比、完整内容查看及人工恢复命令；其中 **`jail.local`、`99-limit.conf`、`99-swappiness.conf`、`gai.conf`** 四类白名单常规文件开放选项 `3` 受控恢复（前置校验 + 临时快照 + `BK_ROOT` 备份 + 原子写盘 + 复查失败自动回滚）。
+- `9` 备份浏览与受控恢复中心：按时间倒序列出 `${BK_ROOT}` 下合法 `YYYYmmdd-HHMMSS` 快照及实际备份文件（自动排除隐藏 `.*.path` 元文件）；目标路径优先读取同目录 `.<saved_name>.path` 元数据，缺失时回退静态映射（`authorized_keys` 有元数据时展示精确目标路径与 `chmod 600` 恢复命令，无元数据时提示手工确认所属账号）。支持 Unified Diff 着色对比、完整内容查看及人工恢复命令；其中 **`jail.local`、`99-limit.conf`、`99-swappiness.conf`、`gai.conf`** 四类白名单常规文件开放选项 `3` 受控恢复（前置校验 + 临时快照 + `BK_ROOT` 备份 + 原子写盘 + 复查失败自动回滚，并写入系统审计日志）。
 
 **终检三档分层**：
 - **安全基线（红灯 `[X]`，有则 `rc=1`）**：`passwordauthentication` / `permitrootlogin` / 自适应键盘交互认证（`kbdinteractiveauthentication` 或 `challengeresponseauthentication`）不为 `no`；sshd 端口不可读；ufw 未安装/未启用/未放行当前 SSH 端口；fail2ban 未安装/未运行/jail 端口未写或与 sshd 不一致；`20auto-upgrades` 未启用；needrestart 未安装。
