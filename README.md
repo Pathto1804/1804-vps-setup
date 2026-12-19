@@ -42,12 +42,12 @@ bash <(curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/Pathto18
 | 编号 | 功能 |
 |---|---|
 | `0` | 标准初始化（动态显示安全基线待办项数或已就绪） |
-| `1` | 系统换源（LinuxMirrors 第三方脚本） |
-| `2` | 系统更新与基础工具 |
-| `3` | 主机名、时区与时间同步 |
+| `1` | 系统换源（LinuxMirrors 第三方脚本；换源前展示生效源与连通性并自动备份源配置） |
+| `2` | 系统更新与基础工具（含自动更新旧内核清理独立片段、统一 APT 锁超时） |
+| `3` | 主机名、时区与时间同步（含 `cloud-init` 主机名覆盖预警与 NTP 三态校验） |
 | `4` | 用户、密码、sudo 和密钥（含 root/锁定改密、sudo 组与 `visudo -cf` 原子免密、公钥指纹查看/去重/末把防锁死、GitHub 拉取、`sk-` 硬件密钥、用户总览与含定时任务/服务提示的安全删户） |
-| `5` | UFW 与 SSH（UFW 支持 `allow`/`limit`/`deny` 与备注、删 SSH 规则高危闸门、SSH 禁空密/禁 X11/保活与全量 drop-in 扫描、闸门二一键就地回滚、纯本地 IP 预填与 `~/.ssh/config` 片段生成） |
-| `6` | fail2ban（标准初始化一键默认参数；含 `ignoreip` 白名单管理与 IPv4/IPv6 封禁/解封） |
+| `5` | UFW 与 SSH（UFW 支持 `allow`/`limit`/`deny` 与备注、删 SSH 规则高危闸门、SSH 禁空密/禁 X11/保活与全量 drop-in 扫描、闸门二一键就地回滚、改端口联动同步 fail2ban、纯本地 IP 预填与 `~/.ssh/config` 片段生成） |
+| `6` | fail2ban（写入独立 `jail.d/99-1804-sshd.local` 兼容老机器 `jail.local`；标准初始化一键默认参数；含封禁后端展示、可选累进封禁、`ignoreip` 白名单管理与选号/手输解封 IPv4/IPv6） |
 | `7` | Swap（两阶段无损替换、低内存防 OOM 预警、原子写 swappiness 与 zram 探测提示） |
 | `8` | 网络与 BBR（BBR 只读检查、`/etc/gai.conf` IPv4/IPv6 优先级切换） |
 | `9` | 终检与报告 / 排障（三档分层终检与安全审计、本机概览、服务与登录审计、日志、磁盘、定时任务、进程与 OOM、备份浏览与白名单受控恢复中心） |
@@ -57,7 +57,7 @@ bash <(curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/Pathto18
 
 ### 菜单 `2` 包清单
 
-必要项：`sudo ca-certificates curl gnupg ufw fail2ban unattended-upgrades needrestart iproute2 procps iputils-ping cron tzdata nano`；可选工具默认 `git wget vim tmux htop ncdu rsync lsof unzip zip xz-utils less jq`（支持 `+包名`/`-包名` 基于默认增减，不可与普通包名混用）。缺包时先列出清单并确认后再安装；菜单 `2` 项 `5` 提供系统安全清理（`autoremove` 预览确认、`apt-get clean` 及可选 `journalctl` 日志裁剪），项 `6` 可配置 `systemd-journald` 持久化容量上限（`/etc/systemd/journald.conf.d/99-limit.conf`；标准初始化第 2 步可选一键设为 `100M`），项 `7` 支持确认免责声明后受控拉起 [LinuxMirrors Docker 脚本](https://linuxmirrors.cn/docker.sh)（默认附加 `--close-firewall false` 保护 UFW，支持安装/升级与 `--only-registry` 仅换镜像加速；注意容器 `-p` 默认绕过 UFW 暴露公网，仅本机访问请绑 `127.0.0.1`）。
+必要项：`sudo ca-certificates curl gnupg ufw fail2ban unattended-upgrades needrestart iproute2 procps iputils-ping cron tzdata nano`；可选工具默认 `git wget vim tmux htop ncdu rsync lsof unzip zip xz-utils less jq`（支持 `+包名`/`-包名` 基于默认增减，不可与普通包名混用）。缺包时先列出清单并确认后再安装；菜单 `2` 项 `4` 开启自动安全更新并引导写入独立片段 `/etc/apt/apt.conf.d/51unattended-upgrades-1804`（旧内核与无用依赖自动清理），项 `5` 提供系统安全清理（`autoremove` 预览确认、`apt-get clean` 及可选 `journalctl` 日志裁剪），项 `6` 可配置 `systemd-journald` 持久化容量上限（`/etc/systemd/journald.conf.d/99-limit.conf`；标准初始化第 2 步可选一键设为 `100M`），项 `7` 支持确认免责声明后受控拉起 [LinuxMirrors Docker 脚本](https://linuxmirrors.cn/docker.sh)（默认附加 `--close-firewall false` 保护 UFW，支持安装/升级与 `--only-registry` 仅换镜像加速；注意容器 `-p` 默认绕过 UFW 暴露公网，仅本机访问请绑 `127.0.0.1`）。
 
 ### 三条铁律
 

@@ -64,7 +64,7 @@ timedatectl list-timezones && timedatectl set-timezone Asia/Shanghai
 timedatectl set-ntp true                     # 无 chrony 可先装 systemd-timesyncd
 ```
 
-脚本菜单 `3` 提供 6 个常用固定时区选项 + 第 `7` 项自定义 IANA 时区名称（如 `America/Los_Angeles`，以 `timedatectl list-timezones` 校验）、RFC 1123 主机名修改及手动 NTP 修复确认；标准初始化第 3 步先询问是否保持当前时区（默认保持），选否时走同一时区选择流程并复查；NTP 未激活时可确认直接调用内置修复流程（仍以 `active` 为放行门槛），并询问是否保持当前主机名（选否时复用内置修改流程，仅在缺失 `/etc/hosts` 回环映射时提示补写 `127.0.1.1`）。
+脚本菜单 `3` 提供 6 个常用固定时区选项 + 第 `7` 项自定义 IANA 时区名称（如 `America/Los_Angeles`，以 `timedatectl list-timezones` 校验）、RFC 1123 主机名修改（若检测到 `cloud-init` 未设置 `preserve_hostname: true` 会预警并给出 `99-preserve-hostname.cfg` 命令）及手动 NTP 修复确认（状态栏展示当前时间并区分已同步 / 运行未同步 / 未激活三态）；标准初始化第 3 步先询问是否保持当前时区（默认保持），选否时走同一时区选择流程并复查；NTP 未激活时可确认直接调用内置修复流程（仍以 `active` 为放行门槛），并询问是否保持当前主机名（选否时复用内置修改流程，仅在缺失 `/etc/hosts` 回环映射时提示补写 `127.0.1.1`）。
 
 ## 4. 创建管理员用户 + 公钥
 
@@ -120,13 +120,13 @@ systemctl reload ssh && ss -tlnp | grep sshd
 
 ## 7. fail2ban
 
-> 脚本版在 `00-tui.sh` 菜单 `6`：安装与写配置由 `1` 触发（标准初始化第 6 步会先展示默认 `86400/600/3` 参数并支持一键确认），`2` 看详情，`3` 改参数（自动保留已有 `ignoreip`），`4` 封禁/解封（支持 IPv4 与 IPv6），`5` 管理 `ignoreip` 白名单。这一节保留手动等价做法，便于理解每步在干什么。
+> 脚本版在 `00-tui.sh` 菜单 `6`：写入独立 drop-in `/etc/fail2ban/jail.d/99-1804-sshd.local`（`.local` 优先级高于老机器 `jail.local`，绝不覆盖后者其他规则），安装与写配置由 `1` 触发（标准初始化第 6 步会先展示默认 `86400/600/3` 参数并支持一键确认），`2` 看详情与封禁后端，`3` 改参数（含可选累进封禁，自动保留已有 `ignoreip`），`4` 封禁/解封（解封先列当前封禁列表供选号或手输，支持 IPv4 与 IPv6），`5` 管理 `ignoreip` 白名单。菜单 `5` 修改 SSH 端口通过闸门二后会联动检测并提示同步更新 fail2ban 端口。这一节保留手动等价做法，便于理解每步在干什么。
 
 ```bash
-nano /etc/fail2ban/jail.local
+nano /etc/fail2ban/jail.d/99-1804-sshd.local
 ```
 
-写入下面内容。`port` 必须写**新端口**——不写的话它只盯着 22，等于白装。`backend = systemd` 照抄就行（新版系统必须这么写才工作）；如需将个人固定 IP 或跳板机加入免封禁白名单，可附带 `ignoreip` 行（建议保留 `127.0.0.1/8 ::1` 回环）：
+写入下面内容。`port` 必须写**新端口**——不写的话它只盯着 22，等于白装。`backend = systemd` 照抄就行（新版系统必须这么写才工作）；如需将个人固定 IP 或跳板机加入免封禁白名单，可附带 `ignoreip` 行（建议保留 `127.0.0.1/8 ::1` 回环）；可选开启 `bantime.increment = true` 做累进封禁：
 
 ```
 [sshd]
@@ -194,7 +194,7 @@ printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgr
 systemctl enable --now apt-daily.timer apt-daily-upgrade.timer
 ```
 
-**装包不等于启用**：`unattended-upgrades` 装完时 `20auto-upgrades` 两行默认是 `"0"`（关闭），Ubuntu 无人值守镜像可能预置为 `"1"`、Debian 需自己开。之后安全补丁系统自己装（升级哪些源由 `50unattended-upgrades` 决定，默认含 security），你不用管。脚本流程里 `00-tui.sh` 菜单 `0` 第 2 步已自动写入并启用，这一步只是复核。
+**装包不等于启用**：`unattended-upgrades` 装完时 `20auto-upgrades` 两行默认是 `"0"`（关闭），Ubuntu 无人值守镜像可能预置为 `"1"`、Debian 需自己开。之后安全补丁系统自己装（升级哪些源由 `50unattended-upgrades` 决定，默认含 security）。脚本版还会在 `/etc/apt/apt.conf.d/51unattended-upgrades-1804` 中引导开启 `Remove-Unused-Kernel-Packages` 与 `Remove-Unused-Dependencies`（自动清理旧内核与无用依赖），无需修改发行版默认 `50unattended-upgrades`。
 
 ## 11. Docker（可选：菜单 2 项 7 或手动拉起）
 
@@ -217,7 +217,7 @@ swapon --show && sysctl net.ipv4.tcp_congestion_control
 timedatectl | grep -E 'NTP|synchronized' && df -h /
 ```
 
-脚本菜单 `9` 终检按三档分层输出（**安全基线红灯阻塞项** / **运维告警与安全审计黄灯项** / **可选优化与人工复核参考 `[-]`**——Swap 与 BBR 归为优化参考，不拖累安全基线），附加纯本地生成的 `~/.ssh/config` 片段并写入 `/root/vps-init-report.md`；同时在终检与项 `4` 提供纯本地只读安全审计（公网非 SSH 监听端口与 Docker 穿透标记、UID 0/sudo/NOPASSWD 特权账号、自动安全更新近期状态）以及硬件/流量、OOM 排查（无外连）；项 `9` 为备份浏览与白名单受控恢复中心（`jail.local`、`99-limit.conf`、`99-swappiness.conf`、`gai.conf` 支持校验、备份与失败自动回滚）：
+脚本菜单 `9` 终检按三档分层输出（**安全基线红灯阻塞项** / **运维告警与安全审计黄灯项** / **可选优化与人工复核参考 `[-]`**——Swap 与 BBR 归为优化参考，不拖累安全基线；NTP 区分运行且已同步 vs 运行未同步），附加纯本地生成的 `~/.ssh/config` 片段并写入 `/root/vps-init-report.md`；同时在终检与项 `4` 提供纯本地只读安全审计（公网非 SSH 监听端口与 Docker 穿透标记、UID 0/sudo/NOPASSWD 特权账号、自动安全更新近期状态）以及硬件/流量、OOM 排查（无外连）；项 `9` 为备份浏览与白名单受控恢复中心（`jail.local`、`99-1804-sshd.local`、`99-limit.conf`、`99-swappiness.conf`、`gai.conf` 支持校验、备份与失败自动回滚）：
 
 ```bash
 ps -eo pid,user,%mem,%cpu,rss,comm --sort=-%mem | head -n 11

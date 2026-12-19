@@ -13,6 +13,8 @@ HOSTS_FILE="${TEST_TMP}/etc/hosts"
 HOSTNAME_FILE="${TEST_TMP}/etc/hostname"
 JOURNALD_LIMIT_CONF="${TEST_TMP}/etc/systemd/journald.conf.d/99-limit.conf"
 LOCALTIME_FILE="${TEST_TMP}/etc/localtime"
+# shellcheck disable=SC2034
+CLOUD_CFG_DIR="${TEST_TMP}/etc/cloud"
 mkdir -p "$(dirname "${HOSTS_FILE}")"
 printf 'TZif-test\n' > "${LOCALTIME_FILE}"
 export LOCALTIME_FILE
@@ -140,7 +142,7 @@ if [[ "${1:-}" == "set-timezone" && -n "${2:-}" ]]; then printf "%s\n" "$2" > "$
 if [[ "${1:-}" == "set-ntp" && "${2:-}" == "true" ]]; then
   [[ "${NTP_FAIL_CONTAINER:-0}" != "1" ]] && printf "yes\n" > "${NTP_STATE}"; exit 0
 fi
-[[ "$(cat "${NTP_STATE}")" == "yes" ]] && echo "NTP service: active" || echo "NTP service: inactive"'
+[[ "$(cat "${NTP_STATE}")" == "yes" ]] && printf "System clock synchronized: yes\nNTP service: active\n" || printf "System clock synchronized: no\nNTP service: inactive\n"'
 CHRONY_INSTALLED=1; export CHRONY_INSTALLED
 make_mock_bin systemctl '
 echo "$*" >> "${SYSCTL_LOG}"

@@ -531,7 +531,7 @@ fw_do_show_sshd() {
 }
 
 fw_do_change_port() {
-  local cur target
+  local cur target j_port dp
   cur="$(sshd_port)"
   [[ -n "${cur}" ]] || { warn "读不到 sshd 当前端口（sshd -T 失败），无法安全改端口"; return 0; }
   target="$(ask_input_def "新 SSH 端口 1024-65535，避开 22/2222" v_ssh_port "$(rand_port)")" \
@@ -545,6 +545,25 @@ fw_do_change_port() {
     fi
   fi
   ssh_harden "${target}" || return 0
+  # 联动检测并同步 fail2ban sshd jail 端口
+  dp="$(f2b_dropin_path)"
+  if f2b_installed && { systemctl is-active --quiet fail2ban 2>/dev/null || [[ -f "${dp}" || -f "${JAIL}" ]]; }; then
+    j_port="$(jail_val port)"
+    if [[ "${j_port}" != "${target}" ]]; then
+      warn "fail2ban 当前端口（${j_port:-未配置}）与新 SSH 端口 ${target} 不一致"
+      if ask_yesno "检测到 fail2ban 当前端口（${j_port:-未配置}）与新 SSH 端口 ${target} 不一致，是否立即同步更新 fail2ban 并重启服务？" y; then
+        if f2b_write_jail "${target}" "$(f2b_param bantime 86400)" "$(f2b_param findtime 600)" "$(f2b_param maxretry 3)"; then
+          audit_log "f2b_port_sync" "${dp}" "ok" "port=${target} prev=${j_port:-unset}"
+          log "已同步更新 fail2ban sshd jail 端口为 ${target}（${dp}）并重启验证通过"
+        else
+          audit_log "f2b_port_sync" "${dp}" "fail" "port=${target}"
+          warn "同步 fail2ban 失败，请稍后前往主菜单 6 检查并应用"
+        fi
+      else
+        warn "已跳过 fail2ban 同步，请尽快前往主菜单 6 手动更新端口为 ${target}"
+      fi
+    fi
+  fi
 }
 
 fw_do_restore() {

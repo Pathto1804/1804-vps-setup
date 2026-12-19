@@ -58,18 +58,21 @@ _run_verify_body() {
     chk_bad "fail2ban 未安装"
   elif systemctl is-active --quiet fail2ban && fail2ban-client status sshd >/dev/null 2>&1; then
     chk_ok "fail2ban sshd jail 运行中"
+    local jail_conf jail_label
+    jail_conf="$(f2b_active_conf_file)"
+    jail_label="$(basename -- "${jail_conf:-$(f2b_dropin_path)}")"
     jail_raw="$(jail_val port)"
     jail_raw="${jail_raw//[[:space:]]/}"
-    if [[ ! -f "${JAIL}" || -z "${actual}" ]]; then
-      chk_warn "无法确认 jail 端口与 sshd 一致（缺 jail.local 或读不到 sshd 端口），请人工核对 ${JAIL}"
+    if [[ -z "${jail_conf}" || -z "${actual}" ]]; then
+      chk_warn "无法确认 jail 端口与 sshd 一致（缺 ${jail_label} 或 jail.local，或读不到 sshd 端口），请人工核对 $(f2b_dropin_path) 或 ${JAIL}"
     elif [[ "${jail_raw:-22}" == "${actual}" ]]; then
-      chk_ok "jail.local 端口与 sshd 一致（${actual}）"
+      chk_ok "${jail_label} 端口与 sshd 一致（${actual}）"
     elif [[ -z "${jail_raw}" ]]; then
-      chk_bad "jail.local 未写 port：fail2ban 盯默认端口 22，而 sshd 在 ${actual}——该端口的爆破拦不住"
+      chk_bad "${jail_label} 未写 port：fail2ban 盯默认端口 22，而 sshd 在 ${actual}——该端口的爆破拦不住"
     elif [[ "${jail_raw}" =~ ^[0-9]+$ ]]; then
-      chk_bad "jail.local 端口 ${jail_raw} != sshd 实际端口 ${actual}：fail2ban 封的是 ${jail_raw} 的流量"
+      chk_bad "${jail_label} 端口 ${jail_raw} != sshd 实际端口 ${actual}：fail2ban 封的是 ${jail_raw} 的流量"
     else
-      chk_warn "jail.local 的 port 写法（${jail_raw}）非纯数字，无法判定是否覆盖 ${actual}"
+      chk_warn "${jail_label} 的 port 写法（${jail_raw}）非纯数字，无法判定是否覆盖 ${actual}"
     fi
   else
     chk_bad "fail2ban 未运行或 sshd jail 未启用"
@@ -87,7 +90,13 @@ _run_verify_body() {
   V_LINES+=("")
   V_LINES+=("### 运维告警与安全审计（黄灯告警项）")
 
-  if ntp_active; then chk_ok "NTP 时间同步正常"; else chk_warn "NTP 未激活"; fi
+  if ntp_active && ntp_synced; then
+    chk_ok "NTP 服务运行且时钟已同步"
+  elif ntp_active; then
+    chk_warn "NTP 服务运行但时钟未同步"
+  else
+    chk_warn "NTP 未激活"
+  fi
   disk_usage="$(df -P / 2>/dev/null | awk 'NR==2{gsub(/%/,""); print $5}' || true)"
   if [[ "${disk_usage}" =~ ^[0-9]+$ ]] && (( disk_usage < 90 )); then
     chk_ok "根分区使用率 ${disk_usage}%"
@@ -397,7 +406,7 @@ bk_restore_hint() {
     01-hardening.conf)
       printf '  后续校验：sshd -t && systemctl reload ssh（或使用主菜单 5 -> 9 恢复）\n'
       ;;
-    jail.local)
+    jail.local|99-1804-sshd.local)
       printf '  后续校验：fail2ban-client -t && systemctl restart fail2ban\n'
       ;;
     fstab|fstab.[0-9]*)
@@ -554,7 +563,7 @@ bk_restore_file() {   # bk_restore_file <bak_file>：白名单受控恢复（前
 
   # ---- 前置检查与静态校验（未写盘、未弹窗确认前拦截） ----
   case "${base}" in
-    jail.local)
+    jail.local|99-1804-sshd.local)
       f2b_installed || { die_action "未检测到 fail2ban-client，无法受控恢复 ${base}"; return 1; }
       ;;
     99-limit.conf)
@@ -603,7 +612,7 @@ bk_restore_file() {   # bk_restore_file <bak_file>：白名单受控恢复（前
 
   # ---- 应用与后置复查，失败自动回滚 ----
   case "${base}" in
-    jail.local)
+    jail.local|99-1804-sshd.local)
       if fail2ban-client -t >/dev/null 2>&1 && systemctl restart fail2ban >/dev/null 2>&1; then
         for i in $(seq 1 10); do
           if fail2ban-client status sshd >/dev/null 2>&1; then ok=1; break; fi
@@ -775,14 +784,42 @@ verify_menu() {
     page_wait "按回车返回终检菜单…"
   done
 }
+apt_backup_sources() {
+  local f count=0
+  while IFS= read -r f; do
+    [[ -n "${f}" && -f "${f}" ]] || continue
+    if backup_file "${f}" >/dev/null; then
+      audit_log "apt_source_backup" "${f}" "ok"
+      count=$((count + 1))
+    else
+      audit_log "apt_source_backup" "${f}" "fail"
+      warn "备份 APT 源失败：${f}"
+    fi
+  done < <(apt_source_files)
+  (( count > 0 )) && log "已自动备份 ${count} 个 APT 源配置文件至 ${BK_ROOT}/"
+  return 0
+}
+
 mirror_execute_linuxmirrors() {
+  apt_backup_sources
   exec_linuxmirrors_script "换源" "${LINUXMIRRORS_URL}"
 }
 
 mirror_info_menu() {
-  local line
+  local line src_list="" conn_st
+  src_list="$(apt_active_sources_summary)"
+  conn_st="$(apt_sources_connectivity_summary)"
   scr_clear
   ui_box_top "系统换源（LinuxMirrors 第三方脚本）"
+  ui_box_sec "当前软件源与连通性"
+  if [[ -n "${src_list}" ]]; then
+    while IFS= read -r line; do
+      [[ -n "${line}" ]] && ui_box_line "${line}"
+    done <<< "${src_list}"
+  else
+    ui_box_line "${C_D}未检测到生效的软件源条目${C_0}"
+  fi
+  ui_box_kv "连通状态" "${conn_st}"
   ui_box_sec "来源与免责声明"
   while IFS= read -r line; do
     ui_box_line "${line#  }"
@@ -866,6 +903,10 @@ hostname_do_set() {
     fi
     return 0
   fi
+  if cloud_init_overwrites_hostname; then
+    warn "检测到 cloud-init 未开启 preserve_hostname: true，重启后主机名可能被云平台重置"
+    warn "持久化建议：mkdir -p ${CLOUD_CFG_DIR}/cloud.cfg.d && printf 'preserve_hostname: true\n' > ${CLOUD_CFG_DIR}/cloud.cfg.d/99-preserve-hostname.cfg"
+  fi
   ask_yesno "确认将主机名从 ${cur} 改为 ${new_h}（并同步更新 ${HOSTS_FILE}）？" n || { log "已取消主机名修改"; return 0; }
 
   if command -v hostnamectl >/dev/null 2>&1 && systemd_present; then
@@ -881,11 +922,24 @@ hostname_do_set() {
   after="$(sys_hostname)"
   [[ "${after}" == "${new_h}" ]] && log "主机名已设置为 ${new_h}（复查通过）" \
     || warn "主机名配置已写入并同步 ${HOSTS_FILE}，但当前探测返回 ${after}（预期 ${new_h}；容器环境或当前会话可能需重连生效）"
+  if cloud_init_overwrites_hostname; then
+    warn "再次提醒：cloud-init 未开启 preserve_hostname: true，请执行上方命令避免重启后主机名被重置"
+  fi
 }
 
 ntp_do_repair() {
   local svc="" st_out="" tries=0 rc=0
-  ntp_active && { log "NTP 时间同步已是 active（已满足，未修改）"; return 0; }
+  if ntp_active; then
+    if ntp_synced; then
+      log "NTP 时间同步已是 active 且时钟已同步（已满足，未修改）"
+    else
+      warn "NTP 服务已运行但时钟尚未完成同步"
+      st_out="$(LC_ALL=C timedatectl status 2>/dev/null || true)"
+      [[ -n "${st_out}" ]] && _print_indented_block "${st_out//$'\r'/}"
+      warn "排查建议：核查 UDP 123 出站与上游 NTP 服务器，或容器环境（LXC/OpenVZ）宿主机时钟状态；可等待数秒后重查 timedatectl status"
+    fi
+    return 0
+  fi
   if ! command -v timedatectl >/dev/null 2>&1 || ! command -v systemctl >/dev/null 2>&1 || ! systemd_present; then
     warn "未检测到运行中的 systemd 或 timedatectl，无法通过 systemd 启用 NTP（容器环境通常共享宿主机时钟）"; return 0
   fi
@@ -907,7 +961,15 @@ ntp_do_repair() {
   fi
 
   while (( tries < 2 )); do
-    ntp_active && { log "NTP 时间同步已启用（active，服务：${svc}）"; return 0; }
+    if ntp_active; then
+      if ntp_synced; then
+        log "NTP 时间同步已启用（active，时钟已同步，服务：${svc}）"
+      else
+        log "NTP 服务已激活（active，服务：${svc}）；时钟同步中"
+        warn "若持续未同步，请核查 UDP 123 出站或容器时钟（timedatectl status）"
+      fi
+      return 0
+    fi
     (( tries == 0 )) && sleep 1
     tries=$((tries + 1))
   done
@@ -921,20 +983,27 @@ ntp_do_repair() {
 }
 
 timezone_menu() {
-  local current hostn st_host st_tz st_ntp
+  local current hostn now_str st_host st_tz st_ntp
   while :; do
-    hostn="$(sys_hostname)"; current="$(cur_tz)"
+    hostn="$(sys_hostname)"; current="$(cur_tz)"; now_str="$(sys_clock_now)"
     if [[ "${hostn}" == "不可用" || -z "${hostn}" ]]; then st_host="$(ui_badge warn "${hostn:-不可用}")"
     elif hosts_has_hostname "${hostn}"; then st_host="$(ui_badge ok "${hostn}")"
     else st_host="$(ui_badge warn "${hostn}（hosts 未映射）")"; fi
     [[ "${current}" == "未知" || -z "${current}" ]] && st_tz="$(ui_badge warn "${current:-未知}")" || st_tz="$(ui_badge ok "${current}")"
-    ntp_active && st_ntp="$(ui_badge ok "active")" || st_ntp="$(ui_badge warn "未 active")"
+    if ntp_active && ntp_synced; then
+      st_ntp="$(ui_badge ok "active（时钟已同步）")"
+    elif ntp_active; then
+      st_ntp="$(ui_badge warn "active（时钟尚未同步）")"
+    else
+      st_ntp="$(ui_badge warn "未 active")"
+    fi
 
     scr_clear
     ui_box_top "主机名、时区与时间同步"
     ui_box_sec "当前状态"
     ui_box_kv "主机名"   "${st_host}"
     ui_box_kv "当前时区" "${st_tz}"
+    ui_box_kv "当前时间" "${now_str}"
     ui_box_kv "NTP"      "${st_ntp}"
     ui_box_sec "操作"
     ui_box_item 1 "修改时区（常用预设或自定义 IANA 名称）"
@@ -1020,7 +1089,11 @@ do_standard_init() {
     timezone_valid "${tz}" || { flow_abort "当前时区无效或无法读取；请回主菜单 3 设置有效时区后重跑"; return 1; }
   fi
   if ntp_active; then
-    printf '  NTP： %s\n' "$(ui_badge ok "active")"; log "有效时区与 NTP 已满足"
+    if ntp_synced; then
+      printf '  NTP： %s\n' "$(ui_badge ok "active（时钟已同步）")"; log "有效时区与 NTP 已满足"
+    else
+      printf '  NTP： %s\n' "$(ui_badge warn "active（时钟尚未同步）")"; warn "NTP 服务已激活但时钟同步中（可稍后用 timedatectl status 复查）"
+    fi
   else
     printf '  NTP： %s\n' "$(ui_badge warn "未激活")"
     if ask_yesno "检测到 NTP 未激活，是否直接调用内置流程启用 / 修复 NTP？" y; then

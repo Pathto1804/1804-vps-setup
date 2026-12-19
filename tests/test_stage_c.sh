@@ -181,7 +181,7 @@ exit 0'
 make_mock_bin needrestart 'exit 0'
 make_mock_bin timedatectl '
 [[ "${1:-}" == "show" ]] && { echo "Asia/Shanghai"; exit 0; }
-echo "NTP service: active"'
+printf "System clock synchronized: yes\nNTP service: active\n"'
 make_mock_bin df 'printf "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 41943040 8388608 33554432 20%% /\n"'
 make_mock_bin swapon 'exit 0'
 make_mock_bin free 'printf "               total used free shared buff/cache available\nMem: 3920 512 2200 16 1208 3100\nSwap: 0 0 0\n"'

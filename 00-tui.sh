@@ -537,6 +537,7 @@ v_ip() {
   printf 'IP 格式不合法（须为有效 IPv4 如 1.2.3.4 或 IPv6 如 2001:db8::1）\n' >&2
   return 1
 }
+v_ip_opt() { [[ -z "$1" ]] && return 0; v_ip "$1"; }
 v_ip_or_cidr() {
   local entry="$1" addr mask
   [[ -n "${entry}" ]] || { printf '地址不能为空\n' >&2; return 1; }
@@ -1174,7 +1175,50 @@ _ini_val() {   # _ini_val <文件> <[节]> <键>：不用 exit 以防 SIGPIPE
   printf '%s' "${v}"
 }
 
-jail_val() { _ini_val "${JAIL}" "[sshd]" "$1"; }
+_ini_has_section() {   # _ini_has_section <文件> <[节]>
+  local f="$1" sec="$2"
+  [[ -f "${f}" ]] || return 1
+  awk -v s="${sec}" '
+    /^[[:space:]]*\[/ { t=$0; gsub(/^[[:space:]]+|[[:space:]]+$/,"",t); if (t==s) { found=1; exit 0 } }
+    END { exit (found ? 0 : 1) }
+  ' "${f}" 2>/dev/null
+}
+
+f2b_dropin_path() {
+  if [[ -n "${JAIL_DROPIN:-}" ]]; then
+    printf '%s' "${JAIL_DROPIN}"
+  else
+    printf '%s/jail.d/99-1804-sshd.local' "$(dirname -- "${JAIL}")"
+  fi
+}
+
+f2b_active_conf_file() {   # 优先返回 drop-in，其次回退老机器 jail.local
+  local dp
+  dp="$(f2b_dropin_path)"
+  if [[ -f "${dp}" ]]; then
+    printf '%s' "${dp}"
+  elif [[ -f "${JAIL}" ]]; then
+    printf '%s' "${JAIL}"
+  fi
+}
+
+f2b_has_legacy_sshd() {   # drop-in 尚不存在且老机器 jail.local 含 [sshd] 段时返回 0
+  local dp
+  dp="$(f2b_dropin_path)"
+  [[ ! -f "${dp}" ]] && _ini_has_section "${JAIL}" "[sshd]"
+}
+
+jail_val() {   # 优先读取 drop-in [sshd]，缺失时回退老机器 jail.local [sshd]
+  local dp v=""
+  dp="$(f2b_dropin_path)"
+  if [[ -f "${dp}" ]]; then
+    v="$(_ini_val "${dp}" "[sshd]" "$1")"
+  fi
+  if [[ -z "${v}" && -f "${JAIL}" ]]; then
+    v="$(_ini_val "${JAIL}" "[sshd]" "$1")"
+  fi
+  printf '%s' "${v}"
+}
 
 f2b_status_raw() {   # `fail2ban-client status sshd` 原始输出；未就绪输出空串
   local out
@@ -1182,13 +1226,46 @@ f2b_status_raw() {   # `fail2ban-client status sshd` 原始输出；未就绪输
   printf '%s' "${out}"
 }
 
-f2b_param() {   # f2b_param <键> <默认值>：jail.local 有值优先，否则用默认
+f2b_banned_ips() {   # 从 f2b_status_raw 提取 Banned IP list 全部 IP（每行一个）
+  local raw list tok
+  raw="$(f2b_status_raw)"
+  [[ -n "${raw}" ]] || return 0
+  list="$(awk -F'Banned IP list:' 'NF>=2{sub(/\r$/,"",$2); print $2}' <<<"${raw}" | tr '\r' ' ')" || true
+  for tok in ${list}; do
+    [[ -n "${tok}" ]] && printf '%s\n' "${tok}"
+  done
+}
+
+f2b_banaction() {   # 优先查询 fail2ban 运行态 actions/banaction，回退配置，最后兜底
+  local out="" val=""
+  if f2b_installed; then
+    out="$(fail2ban-client get sshd actions 2>/dev/null | tr -d '\r')" || true
+    if [[ -n "${out}" && "${out}" != *"Status for the jail:"* && "${out}" != *"ERROR"* && "${out}" != *"Sorry"* && "${out}" != *"Total banned:"* && "${out}" != *"Currently failed:"* ]]; then
+      val="$(awk '
+        /following actions:/ { sub(/.*following actions:[[:space:]]*/, ""); if ($0 != "") out = (out == "" ? $0 : out ", " $0); next }
+        /^[[:space:]]*$/ { next }
+        { gsub(/^[[:space:]]+|[[:space:]]+$/, ""); out = (out == "" ? $0 : out ", " $0) }
+        END { print out }
+      ' <<<"${out}")" || true
+      if [[ -n "${val}" ]]; then printf '%s' "${val}"; return 0; fi
+    fi
+    out="$(fail2ban-client get sshd banaction 2>/dev/null | tr -d '\r')" || true
+    if [[ -n "${out}" && "${out}" != *"Status for the jail:"* && "${out}" != *"ERROR"* && "${out}" != *"Sorry"* && "${out}" != *"Total banned:"* && "${out}" != *"Currently failed:"* ]]; then
+      val="$(awk 'NF{line=$0} END{gsub(/^[[:space:]]+|[[:space:]]+$/,"",line); print line}' <<<"${out}")" || true
+      if [[ -n "${val}" ]]; then printf '%s' "${val}"; return 0; fi
+    fi
+  fi
+  val="$(jail_val banaction)"
+  if [[ -n "${val}" ]]; then printf '%s' "${val}"; else printf '默认（未显式指定）'; fi
+}
+
+f2b_param() {   # f2b_param <键> <默认值>：优先 drop-in/jail.local，否则用默认
   local v
   v="$(jail_val "$1")"
   if [[ -n "${v}" ]]; then printf '%s' "${v}"; else printf '%s' "$2"; fi
 }
 
-f2b_ignoreip_tokens() {   # 从 jail.local [sshd] 提取 ignoreip 条目（每行一个）
+f2b_ignoreip_tokens() {   # 从 [sshd] 提取 ignoreip 条目（每行一个）
   local raw tok
   raw="$(jail_val ignoreip)"
   raw="${raw//,/ }"
@@ -1216,10 +1293,152 @@ ua_enabled() {
   return 0
 }
 ua_state() { if ua_enabled; then printf '已启用'; else printf '未启用'; fi; }
+ua_clean_file_path() {
+  if [[ -n "${UA_CLEAN_FILE:-}" ]]; then
+    printf '%s' "${UA_CLEAN_FILE}"
+  else
+    printf '%s/51unattended-upgrades-1804' "$(dirname -- "${UA_FILE}")"
+  fi
+}
+_ua_file_has_cleanup() {
+  local f="$1"
+  [[ -f "${f}" ]] || return 1
+  grep -qE '^[[:space:]]*Unattended-Upgrade::Remove-Unused-Kernel-Packages[[:space:]]+"true";' "${f}" || return 1
+  grep -qE '^[[:space:]]*Unattended-Upgrade::Remove-Unused-Dependencies[[:space:]]+"true";' "${f}" || return 1
+  return 0
+}
+ua_cleanup_enabled() {
+  local cf base50
+  cf="$(ua_clean_file_path)"
+  _ua_file_has_cleanup "${cf}" && return 0
+  base50="$(dirname -- "${UA_FILE}")/50unattended-upgrades"
+  _ua_file_has_cleanup "${base50}" && return 0
+  return 1
+}
+APT_SOURCES_DIR="${APT_SOURCES_DIR:-/etc/apt}"
+apt_source_files() {
+  local f
+  [[ -f "${APT_SOURCES_DIR}/sources.list" ]] && printf '%s\n' "${APT_SOURCES_DIR}/sources.list"
+  if [[ -d "${APT_SOURCES_DIR}/sources.list.d" ]]; then
+    for f in "${APT_SOURCES_DIR}/sources.list.d"/*.list "${APT_SOURCES_DIR}/sources.list.d"/*.sources; do
+      [[ -f "${f}" ]] && printf '%s\n' "${f}"
+    done
+  fi
+}
+apt_active_sources_summary() {
+  local f url seen=""
+  local -a urls=()
+  while IFS= read -r f; do
+    [[ -n "${f}" && -r "${f}" ]] || continue
+    if [[ "${f}" == *.sources ]]; then
+      while IFS= read -r url; do
+        [[ -n "${url}" ]] || continue
+        if [[ "${seen}" != *"|${url}|"* ]]; then seen+="|${url}|"; urls+=("${url}"); fi
+      done < <(awk '
+        BEGIN { RS = "" }
+        {
+          n = split($0, lines, /\n/)
+          enabled = 1
+          delete stanza_urls
+          uc = 0
+          for (li = 1; li <= n; li++) {
+            line = lines[li]
+            sub(/\r$/, "", line)
+            sub(/#.*$/, "", line)
+            if (tolower(line) ~ /^[[:space:]]*enabled[[:space:]]*:[[:space:]]*no[[:space:]]*$/) {
+              enabled = 0
+            } else if (tolower(line) ~ /^[[:space:]]*uris[[:space:]]*:/) {
+              sub(/^[[:space:]]*[^:]+:[[:space:]]*/, "", line)
+              m = split(line, parts, /[[:space:]]+/)
+              for (pi = 1; pi <= m; pi++) if (parts[pi] != "") stanza_urls[++uc] = parts[pi]
+            }
+          }
+          if (enabled) for (pi = 1; pi <= uc; pi++) print stanza_urls[pi]
+        }
+      ' "${f}" 2>/dev/null || true)
+    else
+      while IFS= read -r url; do
+        [[ -n "${url}" ]] || continue
+        if [[ "${seen}" != *"|${url}|"* ]]; then seen+="|${url}|"; urls+=("${url}"); fi
+      done < <(awk '
+        { sub(/\r$/, ""); sub(/#.*$/, "") }
+        $1 == "deb" || $1 == "deb-src" {
+          for (i = 2; i <= NF; i++) {
+            if ($i ~ /^\[/) {
+              while (i <= NF && $i !~ /\]$/) i++
+              continue
+            }
+            if ($i != "") { print $i; break }
+          }
+        }
+      ' "${f}" 2>/dev/null || true)
+    fi
+  done < <(apt_source_files)
+  (( ${#urls[@]} > 0 )) && printf '%s\n' "${urls[@]}"
+  return 0
+}
+apt_sources_connectivity_summary() {
+  local first_url="" u=""
+  while IFS= read -r u; do
+    if [[ "${u}" == http://* || "${u}" == https://* ]]; then
+      first_url="${u}"
+      break
+    fi
+  done < <(apt_active_sources_summary)
+  if [[ -z "${first_url}" ]]; then
+    printf '不可用（未检测到 http/https 源）'
+    return 0
+  fi
+  if ! command -v curl >/dev/null 2>&1; then
+    printf '不可用（缺少 curl）'
+    return 0
+  fi
+  if curl -fsSI --connect-timeout 2 --max-time 3 "${first_url}" >/dev/null 2>&1; then
+    printf '可访问（%s）' "${first_url}"
+  else
+    printf '超时或不可达（%s）' "${first_url}"
+  fi
+  return 0
+}
+CLOUD_CFG_DIR="${CLOUD_CFG_DIR:-/etc/cloud}"
+cloud_init_overwrites_hostname() {
+  local main_cfg="${CLOUD_CFG_DIR}/cloud.cfg" f val="" last_val=""
+  local -a cfg_files=() dropins=()
+  [[ -f "${main_cfg}" ]] || return 1
+  cfg_files+=("${main_cfg}")
+  if [[ -d "${CLOUD_CFG_DIR}/cloud.cfg.d" ]]; then
+    mapfile -t dropins < <(find "${CLOUD_CFG_DIR}/cloud.cfg.d" -maxdepth 1 -type f -name '*.cfg' 2>/dev/null | LC_ALL=C sort || true)
+    (( ${#dropins[@]} > 0 )) && cfg_files+=("${dropins[@]}")
+  fi
+  for f in "${cfg_files[@]}"; do
+    [[ -r "${f}" ]] || continue
+    val="$(awk '
+      { sub(/\r$/, ""); sub(/#.*$/, "") }
+      /^[[:space:]]*preserve_hostname[[:space:]]*:/ {
+        sub(/^[[:space:]]*preserve_hostname[[:space:]]*:[[:space:]]*/, "")
+        gsub(/^["'\'']|["'\'']$/, "")
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "")
+        v = tolower($0)
+      }
+      END { print v }
+    ' "${f}" 2>/dev/null)" || true
+    [[ -n "${val}" ]] && last_val="${val}"
+  done
+  [[ "${last_val}" == "true" ]] && return 1
+  return 0
+}
 ntp_active() {
   local out
   out="$(LC_ALL=C timedatectl 2>/dev/null)" || true
   grep -q 'NTP service: active' <<<"${out}"
+}
+ntp_synced() {
+  local out
+  out="$(LC_ALL=C timedatectl 2>/dev/null)" || true
+  grep -qE '(System clock|NTP) synchronized: yes' <<<"${out}"
+}
+sys_clock_now() {
+  date '+%Y-%m-%d %H:%M:%S %Z' 2>/dev/null || printf '不可用'
 }
 ntp_detect_service() {
   local svc
@@ -1754,7 +1973,9 @@ bk_target_path() {
     01-hardening.conf) printf '%s' "${HARD}" ;;
     sshd_config)       printf '%s' "${SSHD_CFG}" ;;
     jail.local)        printf '%s' "${JAIL}" ;;
+    99-1804-sshd.local) printf '%s' "$(f2b_dropin_path)" ;;
     20auto-upgrades)   printf '%s' "${UA_FILE}" ;;
+    51unattended-upgrades-1804) printf '%s' "$(ua_clean_file_path)" ;;
     fstab|fstab.[0-9]*) printf '%s' "${SWAP_FSTAB:-/etc/fstab}" ;;
     99-swappiness.conf) printf '%s' "${SWAP_SYSCTL_CONF:-/etc/sysctl.d/99-swappiness.conf}" ;;
     gai.conf)          printf '%s' "${GAI_CONF:-/etc/gai.conf}" ;;
@@ -1772,12 +1993,12 @@ bk_target_path() {
   esac
 }
 
-bk_is_restorable() {   # bk_is_restorable <bak_file>：仅白名单 4 类常规文件且目标路径可解析时返回 0
+bk_is_restorable() {   # bk_is_restorable <bak_file>：仅白名单常规文件且目标路径可解析时返回 0
   local bak_file="$1" base live_file
   [[ -f "${bak_file}" && ! -L "${bak_file}" ]] || return 1
   base="$(basename "${bak_file}")"
   case "${base}" in
-    jail.local|99-limit.conf|99-swappiness.conf|gai.conf) ;;
+    jail.local|99-1804-sshd.local|99-limit.conf|99-swappiness.conf|gai.conf) ;;
     *) return 1 ;;
   esac
   live_file="$(bk_target_path "${bak_file}")"
@@ -2132,13 +2353,13 @@ apt_install_pkgs() {   # apt_install_pkgs <pkg...>: 缺索引或安装失败时�
     log "检测到本地 apt 索引为空，先刷新索引"
     apt_update_index || return 1
   fi
-  if DEBIAN_FRONTEND=noninteractive apt-get install -y -- "$@"; then
+  if apt_run install -y -- "$@"; then
     return 0
   fi
   if (( ! APT_UPDATED )); then
     warn "安装失败，尝试先刷新 apt 索引后重试"
     apt_update_index || return 1
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -- "$@" && return 0
+    apt_run install -y -- "$@" && return 0
   fi
   return 1
 }
@@ -2154,6 +2375,27 @@ install_missing_base() {
   apt_install_pkgs ${miss} || { die_action "安装失败：${miss}（检查网络/源后重试）"; return 1; }
 }
 
+ua_configure_cleanup() {
+  local cf
+  cf="$(ua_clean_file_path)"
+  if ua_cleanup_enabled; then
+    log "自动更新旧内核与无用依赖清理：已满足，跳过写入"
+    return 0
+  fi
+  if ! ask_yesno "同时开启自动更新旧内核与无用依赖清理（写入独立片段 ${cf}）？" y; then
+    log "已跳过旧内核与无用依赖自动清理配置"
+    return 0
+  fi
+  printf 'Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";\nUnattended-Upgrade::Remove-Unused-Dependencies "true";\n' \
+    | atomic_write_file "${cf}" 644 || return 1
+  if ua_cleanup_enabled; then
+    log "已启用自动更新旧内核与无用依赖清理（${cf}）"
+  else
+    warn "写入 ${cf} 后复查未通过，请手动检查"
+    return 1
+  fi
+}
+
 ua_enable() {
   if ua_enabled; then
     log "自动安全更新：已满足，跳过写入"
@@ -2164,6 +2406,7 @@ ua_enable() {
   fi
   systemctl enable --now apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || \
     warn "apt-daily 定时器启用失败，请手动检查：systemctl status apt-daily.timer"
+  ua_configure_cleanup || warn "旧内核与无用依赖清理配置未完成（可稍后在主菜单 2 项 4 重试）"
 }
 
 maybe_reboot() {
@@ -2183,7 +2426,7 @@ apt_full_upgrade() {
   n="$(apt_pending_count)"
   [[ "${n}" -eq 0 ]] && { log "无待升级/移除项（已满足）"; return 0; }
   log "待处理事务 ${n} 项，执行 full-upgrade"
-  DEBIAN_FRONTEND=noninteractive apt-get full-upgrade -y || { die_action "full-upgrade 失败（检查磁盘空间与软件源）"; return 1; }
+  apt_run full-upgrade -y || { die_action "full-upgrade 失败（检查磁盘空间与软件源）"; return 1; }
 }
 
 base_do_update() {
@@ -2259,7 +2502,7 @@ base_do_clean() {
     else
       printf '待移除孤立包：%s\n' "${remv_pkgs}"
       if ask_yesno "确认移除以上孤立包（apt-get autoremove -y）？" n; then
-        DEBIAN_FRONTEND=noninteractive apt-get autoremove -y || { die_action "apt-get autoremove 失败"; return 1; }
+        apt_run autoremove -y || { die_action "apt-get autoremove 失败"; return 1; }
         log "已完成孤立包清理"
       else
         log "已跳过孤立包清理"
@@ -2270,7 +2513,7 @@ base_do_clean() {
   [[ -d "${APT_CACHE_DIR}" ]] && cache_size="$(du -sh "${APT_CACHE_DIR}" 2>/dev/null | awk '{print $1}')" || true
   printf '软件包缓存目录（%s）占用：%s\n' "${APT_CACHE_DIR}" "${cache_size:-未知}"
   if ask_yesno "确认清理 apt 软件包缓存（apt-get clean）？" y; then
-    DEBIAN_FRONTEND=noninteractive apt-get clean || { die_action "apt-get clean 失败"; return 1; }
+    apt_run clean || { die_action "apt-get clean 失败"; return 1; }
     log "已清理 apt 软件包缓存"
   else
     log "已跳过 apt 缓存清理"
@@ -2462,7 +2705,12 @@ base_menu() {
     done
     [[ "${n}" -eq 0 ]] && st_pend="$(ui_badge ok "无（已是最新）")" || st_pend="$(ui_badge warn "${n} 项待升级/移除")"
     [[ -z "${miss}" ]] && st_miss="$(ui_badge ok "齐全")" || st_miss="$(ui_badge warn "缺：${miss}")"
-    ua_enabled && st_ua="$(ui_badge ok "已启用")" || st_ua="$(ui_badge none "未启用")"
+    if ua_enabled; then
+      ua_cleanup_enabled && st_ua="$(ui_badge ok "已启用（含旧内核清理）")" \
+        || st_ua="$(ui_badge ok "已启用（未配旧内核清理）")"
+    else
+      st_ua="$(ui_badge none "未启用")"
+    fi
     [[ -f /var/run/reboot-required ]] && st_reb="$(ui_badge warn "需要重启")" || st_reb="$(ui_badge ok "无")"
     if ! command -v journalctl >/dev/null 2>&1 || ! systemd_present; then
       st_jrn="$(ui_badge none "非 systemd 环境")"
@@ -3854,7 +4102,7 @@ fw_do_show_sshd() {
 }
 
 fw_do_change_port() {
-  local cur target
+  local cur target j_port dp
   cur="$(sshd_port)"
   [[ -n "${cur}" ]] || { warn "读不到 sshd 当前端口（sshd -T 失败），无法安全改端口"; return 0; }
   target="$(ask_input_def "新 SSH 端口 1024-65535，避开 22/2222" v_ssh_port "$(rand_port)")" \
@@ -3868,6 +4116,25 @@ fw_do_change_port() {
     fi
   fi
   ssh_harden "${target}" || return 0
+  # 联动检测并同步 fail2ban sshd jail 端口
+  dp="$(f2b_dropin_path)"
+  if f2b_installed && { systemctl is-active --quiet fail2ban 2>/dev/null || [[ -f "${dp}" || -f "${JAIL}" ]]; }; then
+    j_port="$(jail_val port)"
+    if [[ "${j_port}" != "${target}" ]]; then
+      warn "fail2ban 当前端口（${j_port:-未配置}）与新 SSH 端口 ${target} 不一致"
+      if ask_yesno "检测到 fail2ban 当前端口（${j_port:-未配置}）与新 SSH 端口 ${target} 不一致，是否立即同步更新 fail2ban 并重启服务？" y; then
+        if f2b_write_jail "${target}" "$(f2b_param bantime 86400)" "$(f2b_param findtime 600)" "$(f2b_param maxretry 3)"; then
+          audit_log "f2b_port_sync" "${dp}" "ok" "port=${target} prev=${j_port:-unset}"
+          log "已同步更新 fail2ban sshd jail 端口为 ${target}（${dp}）并重启验证通过"
+        else
+          audit_log "f2b_port_sync" "${dp}" "fail" "port=${target}"
+          warn "同步 fail2ban 失败，请稍后前往主菜单 6 检查并应用"
+        fi
+      else
+        warn "已跳过 fail2ban 同步，请尽快前往主菜单 6 手动更新端口为 ${target}"
+      fi
+    fi
+  fi
 }
 
 fw_do_restore() {
@@ -4000,15 +4267,33 @@ fw_menu() {
 }
 
 # ============ 模块 6：fail2ban ============
-f2b_write_jail() {   # <端口> <bantime> <findtime> <maxretry> [ignoreip]；jail 就绪返回 0，否则返回 1
-  local port="$1" bantime="$2" findtime="$3" maxretry="$4" ignoreip="${5-}" jail_ok=0
+_f2b_legacy_notice_text() {
+  local dp
+  dp="$(f2b_dropin_path)"
+  printf '检测到老机器 %s 含 [sshd] 配置；本工具将写入独立片段 %s 覆盖 [sshd] 且保留 jail.local 内其他规则' \
+    "${JAIL}" "$(basename -- "${dp}")"
+}
+
+f2b_write_jail() {   # <端口> <bantime> <findtime> <maxretry> [ignoreip] [bt_inc] [bt_factor] [bt_maxtime]；写入独立 drop-in
+  local port="$1" bantime="$2" findtime="$3" maxretry="$4" ignoreip="${5-}"
+  local bt_inc="${6-}" bt_factor="${7-}" bt_maxtime="${8-}" jail_ok=0 dp
   (( $# < 5 )) && ignoreip="$(jail_val ignoreip)"
+  (( $# < 6 )) && bt_inc="$(jail_val bantime.increment)"
+  (( $# < 7 )) && bt_factor="$(jail_val bantime.factor)"
+  (( $# < 8 )) && bt_maxtime="$(jail_val bantime.maxtime)"
+  dp="$(f2b_dropin_path)"
   {
     printf '[sshd]\nenabled = true\nport = %s\nbackend = systemd\nbantime = %s\nfindtime = %s\nmaxretry = %s\n' \
       "${port}" "${bantime}" "${findtime}" "${maxretry}"
     [[ -n "${ignoreip}" ]] && printf 'ignoreip = %s\n' "${ignoreip}"
+    if [[ "${bt_inc}" == "true" ]]; then
+      printf 'bantime.increment = true\nbantime.factor = %s\nbantime.maxtime = %s\n' \
+        "${bt_factor:-1}" "${bt_maxtime:-604800}"
+    elif [[ "${bt_inc}" == "false" ]]; then
+      printf 'bantime.increment = false\n'
+    fi
     true
-  } | atomic_write_file "${JAIL}" 644 || return 1
+  } | atomic_write_file "${dp}" 644 || return 1
   systemctl enable fail2ban || warn "启用 fail2ban 开机自启失败，请检查 systemctl status fail2ban"
   systemctl restart fail2ban || { die_action "重启 fail2ban 失败：systemctl status fail2ban / journalctl -u fail2ban -n 50"; return 1; }
   for _ in $(seq 1 20); do
@@ -4018,62 +4303,103 @@ f2b_write_jail() {   # <端口> <bantime> <findtime> <maxretry> [ignoreip]；jai
   (( jail_ok )) || { warn "fail2ban sshd jail 10 秒内未就绪，请检查：systemctl status fail2ban; journalctl -u fail2ban -n 50"; return 1; }
 }
 
-_f2b_commit_jail() {   # _f2b_commit_jail <bantime> <findtime> <maxretry> [ignoreip...]
-  local port
+_f2b_commit_jail() {   # _f2b_commit_jail <bantime> <findtime> <maxretry> [ignoreip] [bt_inc] [bt_factor] [bt_maxtime]
+  local port dp
+  dp="$(f2b_dropin_path)"
   port="$(sshd_port)"
   if [[ -z "${port}" ]]; then
-    warn "读不到 sshd 实际端口（sshd -T 失败），拒绝写入 ${JAIL}"
+    warn "读不到 sshd 实际端口（sshd -T 失败），拒绝写入 ${dp}"
     warn "先确认 sshd -T 能跑（常见：/run/sshd 缺失，mkdir -p /run/sshd）"
     return 1
   fi
   f2b_write_jail "${port}" "$@" || return 1
 }
 
-_f2b_prompt_params() {   # 读取 F2B_B / F2B_F / F2B_M
-  local db="$1" df="$2" dm="$3"
+_f2b_prompt_params() {   # 读取 F2B_B / F2B_F / F2B_M / F2B_INC / F2B_FACTOR / F2B_MAXTIME
+  local db="$1" df="$2" dm="$3" dinc="${4:-}" dfactor="${5:-1}" dmax="${6:-604800}" inc_def="n"
+  [[ "${dinc}" == "true" ]] && inc_def="y"
   F2B_B="$(ask_input_def "封禁时长 单位秒" v_posint "${db}")" || return 1
   F2B_F="$(ask_input_def "统计窗口 单位秒" v_posint "${df}")" || return 1
   F2B_M="$(ask_input_def "最大重试次数" v_posint "${dm}")" || return 1
+  if ask_yesno "启用累进封禁（bantime.increment，重复爆破指数级延长封禁）？" "${inc_def}"; then
+    F2B_INC="true"
+    F2B_FACTOR="$(ask_input_def "累进封禁系数（bantime.factor）" v_posint "${dfactor}")" || return 1
+    F2B_MAXTIME="$(ask_input_def "累进封禁上限 单位秒（bantime.maxtime）" v_posint "${dmax}")" || return 1
+  else
+    if [[ "${dinc}" == "true" ]]; then
+      F2B_INC="false"
+    else
+      F2B_INC=""
+    fi
+    F2B_FACTOR=""
+    F2B_MAXTIME=""
+  fi
 }
 
 f2b_apply() {
-  local quick=0 port db df dm F2B_B F2B_F F2B_M
+  local quick=0 port dp db df dm dinc dfactor dmax cur_ignore
+  local F2B_B F2B_F F2B_M F2B_INC F2B_FACTOR F2B_MAXTIME
   [[ "${1:-}" == "--quick" ]] && quick=1
+  dp="$(f2b_dropin_path)"
   if ! f2b_installed; then
     log "安装 fail2ban……"
     apt_install_pkgs fail2ban || { die_action "安装 fail2ban 失败（检查网络与软件源）"; return 1; }
   fi
   port="$(sshd_port)"
   if [[ -z "${port}" ]]; then
-    warn "读不到 sshd 实际端口（sshd -T 失败），拒绝写入 ${JAIL}"
+    warn "读不到 sshd 实际端口（sshd -T 失败），拒绝写入 ${dp}"
     warn "先确认 sshd -T 能跑（常见：/run/sshd 缺失，mkdir -p /run/sshd）"
     return 1
+  fi
+  if f2b_has_legacy_sshd; then
+    warn "$(_f2b_legacy_notice_text)"
   fi
   db="$(f2b_param bantime 86400)"
   df="$(f2b_param findtime 600)"
   dm="$(f2b_param maxretry 3)"
+  dinc="$(jail_val bantime.increment)"
+  dfactor="$(f2b_param bantime.factor 1)"
+  dmax="$(f2b_param bantime.maxtime 604800)"
+  cur_ignore="$(jail_val ignoreip)"
   if (( quick )); then
     printf '  推荐 fail2ban 参数：bantime=%ss / findtime=%ss / maxretry=%s 次\n' "${db}" "${df}" "${dm}"
     if ask_yesno "使用以上默认参数（封禁 ${db}s / 窗口 ${df}s / 重试 ${dm} 次）？" y; then
       F2B_B="${db}"; F2B_F="${df}"; F2B_M="${dm}"
+      F2B_INC="${dinc}"; F2B_FACTOR="${dfactor}"; F2B_MAXTIME="${dmax}"
     else
-      _f2b_prompt_params "${db}" "${df}" "${dm}" \
-        || { warn "输入中断，未写入 ${JAIL}"; return 1; }
+      _f2b_prompt_params "${db}" "${df}" "${dm}" "${dinc}" "${dfactor}" "${dmax}" \
+        || { warn "输入中断，未写入 ${dp}"; return 1; }
     fi
   else
-    _f2b_prompt_params "${db}" "${df}" "${dm}" \
-      || { warn "输入中断，未写入 ${JAIL}"; return 1; }
+    _f2b_prompt_params "${db}" "${df}" "${dm}" "${dinc}" "${dfactor}" "${dmax}" \
+      || { warn "输入中断，未写入 ${dp}"; return 1; }
   fi
-  f2b_write_jail "${port}" "${F2B_B}" "${F2B_F}" "${F2B_M}" || return 1
-  log "fail2ban sshd jail 已启用（端口 ${port} / ${F2B_M} 次 / ${F2B_B}s）"
+  f2b_write_jail "${port}" "${F2B_B}" "${F2B_F}" "${F2B_M}" "${cur_ignore}" "${F2B_INC}" "${F2B_FACTOR}" "${F2B_MAXTIME}" || return 1
+  log "fail2ban sshd jail 已启用（${dp}，端口 ${port} / ${F2B_M} 次 / ${F2B_B}s）"
   fail2ban-client status sshd
 }
 
 f2b_do_status() {
-  local out
+  local out dp
+  dp="$(f2b_dropin_path)"
   ui_box_top "fail2ban 状态详情"
-  ui_box_sec "jail.local（${JAIL}）"
-  [[ -f "${JAIL}" ]] && cat "${JAIL}" || warn "未找到 ${JAIL}（尚未应用配置）"
+  if f2b_has_legacy_sshd; then
+    ui_box_line "${C_Y}$(_f2b_legacy_notice_text)${C_0}"
+  fi
+  ui_box_sec "独立片段（${dp}）"
+  if [[ -f "${dp}" ]]; then
+    cat "${dp}"
+  elif [[ -f "${JAIL}" ]]; then
+    warn "尚未生成独立片段 ${dp}（当前读取老机器 ${JAIL}）"
+  else
+    warn "未找到 ${dp} 或 ${JAIL}（尚未应用配置）"
+  fi
+  if [[ -f "${JAIL}" ]]; then
+    ui_box_sec "老机器配置（${JAIL}，只读兼容）"
+    cat "${JAIL}"
+  fi
+  ui_box_sec "封禁后端"
+  printf '%s\n' "$(f2b_banaction)"
   ui_box_sec "fail2ban-client status sshd"
   if ! f2b_installed; then
     warn "未安装 fail2ban-client"
@@ -4087,38 +4413,80 @@ f2b_do_status() {
 }
 
 f2b_do_params() {
-  local cur_b cur_f cur_m F2B_B F2B_F F2B_M
+  local dp active_cf cur_b cur_f cur_m cur_inc cur_factor cur_max cur_ignore
+  local F2B_B F2B_F F2B_M F2B_INC F2B_FACTOR F2B_MAXTIME
   f2b_installed || { warn "fail2ban 尚未安装：请先选 1 安装并初始化"; return 0; }
+  dp="$(f2b_dropin_path)"
+  active_cf="$(f2b_active_conf_file)"
   cur_b="$(f2b_param bantime 86400)"; cur_f="$(f2b_param findtime 600)"; cur_m="$(f2b_param maxretry 3)"
-  log "当前参数（来自 ${JAIL}，缺失取默认）：bantime=${cur_b} / findtime=${cur_f} / maxretry=${cur_m}"
-  _f2b_prompt_params "${cur_b}" "${cur_f}" "${cur_m}" || { warn "输入中断，未改动参数"; return 0; }
-  [[ "${F2B_B}" == "${cur_b}" && "${F2B_F}" == "${cur_f}" && "${F2B_M}" == "${cur_m}" ]] && { log "参数未变化，未改动 ${JAIL}"; return 0; }
-  if ask_yesno "立即写入 ${JAIL} 并重启 fail2ban？" y; then
-    _f2b_commit_jail "${F2B_B}" "${F2B_F}" "${F2B_M}" || return 0
-    log "参数已应用：bantime=${F2B_B} / findtime=${F2B_F} / maxretry=${F2B_M}"
+  cur_inc="$(jail_val bantime.increment)"
+  cur_factor="$(f2b_param bantime.factor 1)"
+  cur_max="$(f2b_param bantime.maxtime 604800)"
+  cur_ignore="$(jail_val ignoreip)"
+  if f2b_has_legacy_sshd; then
+    warn "$(_f2b_legacy_notice_text)"
+  fi
+  log "当前参数（来自 ${active_cf:-${dp}}，缺失取默认）：bantime=${cur_b} / findtime=${cur_f} / maxretry=${cur_m} / increment=${cur_inc:-未启用}"
+  _f2b_prompt_params "${cur_b}" "${cur_f}" "${cur_m}" "${cur_inc}" "${cur_factor}" "${cur_max}" \
+    || { warn "输入中断，未改动参数"; return 0; }
+  if [[ "${F2B_B}" == "${cur_b}" && "${F2B_F}" == "${cur_f}" && "${F2B_M}" == "${cur_m}" \
+     && "${F2B_INC}" == "${cur_inc}" \
+     && ( "${F2B_INC}" != "true" || ( "${F2B_FACTOR}" == "${cur_factor}" && "${F2B_MAXTIME}" == "${cur_max}" ) ) ]]; then
+    log "参数未变化，未改动 ${dp}"
+    return 0
+  fi
+  if ask_yesno "立即写入 ${dp} 并重启 fail2ban？" y; then
+    _f2b_commit_jail "${F2B_B}" "${F2B_F}" "${F2B_M}" "${cur_ignore}" "${F2B_INC}" "${F2B_FACTOR}" "${F2B_MAXTIME}" || return 0
+    log "参数已应用（${dp}）：bantime=${F2B_B} / findtime=${F2B_F} / maxretry=${F2B_M}${F2B_INC:+ / increment=${F2B_INC}}${F2B_FACTOR:+ factor=${F2B_FACTOR}}${F2B_MAXTIME:+ maxtime=${F2B_MAXTIME}}"
     fail2ban-client status sshd || true
   else
-    log "未应用：${JAIL} 仍是旧参数"
+    log "未应用：${dp} 仍是旧参数"
   fi
 }
 
 f2b_do_ban() {
-  local op ip act_cmd="unbanip" verb="解封" hint="不在"
+  local op ip act_cmd="unbanip" verb="解封" hint="不在" b_ip bi manual_idx
+  local -a banned_list=()
   if ! f2b_installed || ! fail2ban-client status sshd >/dev/null 2>&1; then
     warn "fail2ban 未运行或 sshd jail 未启用，先应用配置"; return 0
   fi
   ui_box_top "fail2ban 封禁 / 解封 IP"
   ui_box_item 1 "封禁 IP（IPv4 / IPv6）"
-  ui_box_item 2 "解封 IP（IPv4 / IPv6）"
+  ui_box_item 2 "解封 IP（选号或手输，IPv4 / IPv6）"
   ui_box_quit
   ui_box_end
   ask_menu "选择操作" 2
   op="${UI_REPLY}"
   [[ "${op}" == "0" ]] && return 0
-  ip="$(ask_input "IP 地址（IPv4 或 IPv6）" v_ip)" || { warn "输入中断，已取消"; return 0; }
   if [[ "${op}" == "1" ]]; then
+    ip="$(ask_input "IP 地址（IPv4 或 IPv6）" v_ip)" || { warn "输入中断，已取消"; return 0; }
     ask_yesno "确认封禁 ${ip}？" n || { log "已取消"; return 0; }
     act_cmd="banip"; verb="封禁"; hint="已在"
+  else
+    mapfile -t banned_list < <(f2b_banned_ips)
+    if (( ${#banned_list[@]} > 0 )); then
+      bi=1
+      manual_idx=$(( ${#banned_list[@]} + 1 ))
+      ui_box_top "选择要解封的 IP"
+      for b_ip in "${banned_list[@]}"; do
+        ui_box_item "${bi}" "${b_ip}"
+        bi=$((bi + 1))
+      done
+      ui_box_item "${manual_idx}" "手动输入 IP（IPv4 / IPv6）"
+      ui_box_quit "取消"
+      ui_box_end
+      ask_menu "选择编号" "${manual_idx}" "取消"
+      [[ "${UI_REPLY}" == "0" ]] && return 0
+      if (( UI_REPLY <= ${#banned_list[@]} )); then
+        ip="${banned_list[$((UI_REPLY - 1))]}"
+      else
+        ip="$(ask_input "IP 地址（IPv4 或 IPv6）" v_ip)" || { warn "输入中断，已取消"; return 0; }
+      fi
+    else
+      log "当前无被封禁 IP"
+      ip="$(ask_input_opt "手动输入要解封的 IP（IPv4 或 IPv6）" v_ip_opt "返回")" || { warn "输入中断，已取消"; return 0; }
+      [[ -n "${ip}" ]] || return 0
+    fi
   fi
   if fail2ban-client set sshd "${act_cmd}" "${ip}"; then
     audit_log "f2b_${act_cmd}" "${ip}" "ok"
@@ -4132,13 +4500,15 @@ f2b_do_ban() {
 }
 
 f2b_do_ignoreip() {
-  local op entry new_ignore tok pick target i=1 msg=""
+  local op entry new_ignore tok pick target i=1 msg="" dp active_cf
   local -a tokens=() next_tokens=()
   f2b_installed || { warn "fail2ban 尚未安装：请先选 1 安装并初始化"; return 0; }
+  dp="$(f2b_dropin_path)"
+  active_cf="$(f2b_active_conf_file)"
 
   mapfile -t tokens < <(f2b_ignoreip_tokens)
   ui_box_top "fail2ban 白名单（ignoreip）"
-  ui_box_sec "当前白名单（${JAIL}）"
+  ui_box_sec "当前白名单（${active_cf:-${dp}}）"
   if (( ${#tokens[@]} > 0 )); then ui_box_line "${tokens[*]}"
   else ui_box_line "${C_D}未显式配置（fail2ban 默认放行回环 127.0.0.1/8 ::1）${C_0}"; fi
   ui_box_sec "操作"
@@ -4158,10 +4528,10 @@ f2b_do_ignoreip() {
     for tok in "${tokens[@]}"; do [[ "${tok}" == "${entry}" ]] && { log "条目 ${entry} 已在白名单中，未修改"; return 0; }; done
     tokens+=("${entry}")
     new_ignore="${tokens[*]}"
-    ask_yesno "确认将 ${entry} 加入白名单并写入 ${JAIL} 重启 fail2ban？" y || { log "已取消"; return 0; }
-    msg="已更新白名单：${new_ignore}"
+    ask_yesno "确认将 ${entry} 加入白名单并写入 ${dp} 重启 fail2ban？" y || { log "已取消"; return 0; }
+    msg="已更新白名单（${dp}）：${new_ignore}"
   else
-    (( ${#tokens[@]} > 0 )) || { log "当前 ${JAIL} 未配置自定义 ignoreip 条目，无需移除"; return 0; }
+    (( ${#tokens[@]} > 0 )) || { log "当前配置未含自定义 ignoreip 条目，无需移除"; return 0; }
     ui_box_top "移除白名单条目"
     for tok in "${tokens[@]}"; do ui_box_item "${i}" "${tok}"; i=$((i + 1)); done
     ui_box_quit "取消"
@@ -4174,11 +4544,11 @@ f2b_do_ignoreip() {
       warn "警告：${target} 为本地回环地址，移除后本机服务可能被 fail2ban 误封"
       ask_yesno "仍确认移除回环地址 ${target}？" n || { log "已取消移除 ${target}"; return 0; }
     else
-      ask_yesno "确认从白名单移除 ${target} 并更新 ${JAIL}？" n || { log "已取消"; return 0; }
+      ask_yesno "确认从白名单移除 ${target} 并写入 ${dp}？" n || { log "已取消"; return 0; }
     fi
     for i in "${!tokens[@]}"; do (( i != pick - 1 )) && next_tokens+=("${tokens[$i]}"); done
     new_ignore="${next_tokens[*]}"
-    msg="已移除 ${target}；当前白名单：${new_ignore:-默认（未显式配置）}"
+    msg="已移除 ${target}；当前白名单（${dp}）：${new_ignore:-默认（未显式配置）}"
   fi
 
   _f2b_commit_jail "$(f2b_param bantime 86400)" "$(f2b_param findtime 600)" "$(f2b_param maxretry 3)" "${new_ignore}" || return 1
@@ -4187,7 +4557,7 @@ f2b_do_ignoreip() {
 }
 
 f2b_menu() {
-  local f2b_desc jail_desc p_desc port_desc ig_desc a_port j_port j_ignore st raw jb jf jm banned
+  local f2b_desc jail_desc p_desc port_desc ig_desc ba_desc a_port j_port j_ignore j_inc j_fac j_max st raw jb jf jm banned
   while :; do
     if ! f2b_installed; then
       f2b_desc="$(ui_badge none "未安装")"
@@ -4204,9 +4574,15 @@ f2b_menu() {
       fi
     fi
     jb="$(jail_val bantime)"; jf="$(jail_val findtime)"; jm="$(jail_val maxretry)"
+    j_inc="$(jail_val bantime.increment)"; j_fac="$(jail_val bantime.factor)"; j_max="$(jail_val bantime.maxtime)"
     j_port="$(jail_val port)"; j_ignore="$(jail_val ignoreip)"
-    if [[ -z "${jb}" && -z "${jf}" && -z "${jm}" ]]; then p_desc="$(ui_badge none "未写入 jail.local")"
-    else p_desc="bantime ${jb:-?} / findtime ${jf:-?} / maxretry ${jm:-?}"; fi
+    ba_desc="$(f2b_banaction)"
+    if [[ -z "${jb}" && -z "${jf}" && -z "${jm}" ]]; then
+      p_desc="$(ui_badge none "未写入配置")"
+    else
+      p_desc="bantime ${jb:-?} / findtime ${jf:-?} / maxretry ${jm:-?}"
+      [[ "${j_inc}" == "true" ]] && p_desc+="（累进封禁 factor=${j_fac:-1} max=${j_max:-604800}）"
+    fi
     [[ -n "${j_ignore}" ]] && ig_desc="$(ui_badge ok "${j_ignore}")" || ig_desc="$(ui_badge none "默认（127.0.0.1/8 ::1）")"
     a_port="$(sshd_port)"
     if [[ -z "${a_port}" ]]; then port_desc="$(ui_badge err "sshd 实际端口未知（jail ${j_port:-未写入}）")"
@@ -4216,16 +4592,20 @@ f2b_menu() {
     scr_clear
     ui_box_top "fail2ban · sshd jail"
     ui_box_sec "运行状态"
+    if f2b_has_legacy_sshd; then
+      ui_box_line "${C_Y}$(_f2b_legacy_notice_text)${C_0}"
+    fi
     ui_box_kv "服务"      "${f2b_desc}"
     ui_box_kv "jail 状态" "${jail_desc}"
+    ui_box_kv "封禁后端"  "${ba_desc}"
     ui_box_kv "参数"      "${p_desc}"
     ui_box_kv "白名单"    "${ig_desc}"
     ui_box_kv "端口"      "${port_desc}"
     ui_box_sec "操作"
-    ui_box_item 1 "应用 / 重新应用配置（安装 + 写 jail.local + 重启 + 验证）"
-    ui_box_item 2 "查看状态详情（jail.local / 封禁列表 / 服务日志）"
-    ui_box_item 3 "修改参数（封禁时长 / 统计窗口 / 重试次数）"
-    ui_box_item 4 "封禁 / 解封 IP（支持 IPv4 / IPv6）"
+    ui_box_item 1 "应用 / 重新应用配置（安装 + 写 99-1804-sshd.local + 重启 + 验证）"
+    ui_box_item 2 "查看状态详情（配置片段 / 封禁后端 / 封禁列表 / 日志）"
+    ui_box_item 3 "修改参数（封禁时长 / 统计窗口 / 重试次数 / 累进封禁）"
+    ui_box_item 4 "封禁 / 解封 IP（解封支持选号或手输，IPv4 / IPv6）"
     ui_box_item 5 "管理白名单（ignoreip：IPv4 / IPv6 / CIDR）"
     ui_box_quit
     ui_box_end
@@ -4937,18 +5317,21 @@ _run_verify_body() {
     chk_bad "fail2ban 未安装"
   elif systemctl is-active --quiet fail2ban && fail2ban-client status sshd >/dev/null 2>&1; then
     chk_ok "fail2ban sshd jail 运行中"
+    local jail_conf jail_label
+    jail_conf="$(f2b_active_conf_file)"
+    jail_label="$(basename -- "${jail_conf:-$(f2b_dropin_path)}")"
     jail_raw="$(jail_val port)"
     jail_raw="${jail_raw//[[:space:]]/}"
-    if [[ ! -f "${JAIL}" || -z "${actual}" ]]; then
-      chk_warn "无法确认 jail 端口与 sshd 一致（缺 jail.local 或读不到 sshd 端口），请人工核对 ${JAIL}"
+    if [[ -z "${jail_conf}" || -z "${actual}" ]]; then
+      chk_warn "无法确认 jail 端口与 sshd 一致（缺 ${jail_label} 或 jail.local，或读不到 sshd 端口），请人工核对 $(f2b_dropin_path) 或 ${JAIL}"
     elif [[ "${jail_raw:-22}" == "${actual}" ]]; then
-      chk_ok "jail.local 端口与 sshd 一致（${actual}）"
+      chk_ok "${jail_label} 端口与 sshd 一致（${actual}）"
     elif [[ -z "${jail_raw}" ]]; then
-      chk_bad "jail.local 未写 port：fail2ban 盯默认端口 22，而 sshd 在 ${actual}——该端口的爆破拦不住"
+      chk_bad "${jail_label} 未写 port：fail2ban 盯默认端口 22，而 sshd 在 ${actual}——该端口的爆破拦不住"
     elif [[ "${jail_raw}" =~ ^[0-9]+$ ]]; then
-      chk_bad "jail.local 端口 ${jail_raw} != sshd 实际端口 ${actual}：fail2ban 封的是 ${jail_raw} 的流量"
+      chk_bad "${jail_label} 端口 ${jail_raw} != sshd 实际端口 ${actual}：fail2ban 封的是 ${jail_raw} 的流量"
     else
-      chk_warn "jail.local 的 port 写法（${jail_raw}）非纯数字，无法判定是否覆盖 ${actual}"
+      chk_warn "${jail_label} 的 port 写法（${jail_raw}）非纯数字，无法判定是否覆盖 ${actual}"
     fi
   else
     chk_bad "fail2ban 未运行或 sshd jail 未启用"
@@ -4966,7 +5349,13 @@ _run_verify_body() {
   V_LINES+=("")
   V_LINES+=("### 运维告警与安全审计（黄灯告警项）")
 
-  if ntp_active; then chk_ok "NTP 时间同步正常"; else chk_warn "NTP 未激活"; fi
+  if ntp_active && ntp_synced; then
+    chk_ok "NTP 服务运行且时钟已同步"
+  elif ntp_active; then
+    chk_warn "NTP 服务运行但时钟未同步"
+  else
+    chk_warn "NTP 未激活"
+  fi
   disk_usage="$(df -P / 2>/dev/null | awk 'NR==2{gsub(/%/,""); print $5}' || true)"
   if [[ "${disk_usage}" =~ ^[0-9]+$ ]] && (( disk_usage < 90 )); then
     chk_ok "根分区使用率 ${disk_usage}%"
@@ -5276,7 +5665,7 @@ bk_restore_hint() {
     01-hardening.conf)
       printf '  后续校验：sshd -t && systemctl reload ssh（或使用主菜单 5 -> 9 恢复）\n'
       ;;
-    jail.local)
+    jail.local|99-1804-sshd.local)
       printf '  后续校验：fail2ban-client -t && systemctl restart fail2ban\n'
       ;;
     fstab|fstab.[0-9]*)
@@ -5433,7 +5822,7 @@ bk_restore_file() {   # bk_restore_file <bak_file>：白名单受控恢复（前
 
   # ---- 前置检查与静态校验（未写盘、未弹窗确认前拦截） ----
   case "${base}" in
-    jail.local)
+    jail.local|99-1804-sshd.local)
       f2b_installed || { die_action "未检测到 fail2ban-client，无法受控恢复 ${base}"; return 1; }
       ;;
     99-limit.conf)
@@ -5482,7 +5871,7 @@ bk_restore_file() {   # bk_restore_file <bak_file>：白名单受控恢复（前
 
   # ---- 应用与后置复查，失败自动回滚 ----
   case "${base}" in
-    jail.local)
+    jail.local|99-1804-sshd.local)
       if fail2ban-client -t >/dev/null 2>&1 && systemctl restart fail2ban >/dev/null 2>&1; then
         for i in $(seq 1 10); do
           if fail2ban-client status sshd >/dev/null 2>&1; then ok=1; break; fi
@@ -5654,14 +6043,42 @@ verify_menu() {
     page_wait "按回车返回终检菜单…"
   done
 }
+apt_backup_sources() {
+  local f count=0
+  while IFS= read -r f; do
+    [[ -n "${f}" && -f "${f}" ]] || continue
+    if backup_file "${f}" >/dev/null; then
+      audit_log "apt_source_backup" "${f}" "ok"
+      count=$((count + 1))
+    else
+      audit_log "apt_source_backup" "${f}" "fail"
+      warn "备份 APT 源失败：${f}"
+    fi
+  done < <(apt_source_files)
+  (( count > 0 )) && log "已自动备份 ${count} 个 APT 源配置文件至 ${BK_ROOT}/"
+  return 0
+}
+
 mirror_execute_linuxmirrors() {
+  apt_backup_sources
   exec_linuxmirrors_script "换源" "${LINUXMIRRORS_URL}"
 }
 
 mirror_info_menu() {
-  local line
+  local line src_list="" conn_st
+  src_list="$(apt_active_sources_summary)"
+  conn_st="$(apt_sources_connectivity_summary)"
   scr_clear
   ui_box_top "系统换源（LinuxMirrors 第三方脚本）"
+  ui_box_sec "当前软件源与连通性"
+  if [[ -n "${src_list}" ]]; then
+    while IFS= read -r line; do
+      [[ -n "${line}" ]] && ui_box_line "${line}"
+    done <<< "${src_list}"
+  else
+    ui_box_line "${C_D}未检测到生效的软件源条目${C_0}"
+  fi
+  ui_box_kv "连通状态" "${conn_st}"
   ui_box_sec "来源与免责声明"
   while IFS= read -r line; do
     ui_box_line "${line#  }"
@@ -5745,6 +6162,10 @@ hostname_do_set() {
     fi
     return 0
   fi
+  if cloud_init_overwrites_hostname; then
+    warn "检测到 cloud-init 未开启 preserve_hostname: true，重启后主机名可能被云平台重置"
+    warn "持久化建议：mkdir -p ${CLOUD_CFG_DIR}/cloud.cfg.d && printf 'preserve_hostname: true\n' > ${CLOUD_CFG_DIR}/cloud.cfg.d/99-preserve-hostname.cfg"
+  fi
   ask_yesno "确认将主机名从 ${cur} 改为 ${new_h}（并同步更新 ${HOSTS_FILE}）？" n || { log "已取消主机名修改"; return 0; }
 
   if command -v hostnamectl >/dev/null 2>&1 && systemd_present; then
@@ -5760,11 +6181,24 @@ hostname_do_set() {
   after="$(sys_hostname)"
   [[ "${after}" == "${new_h}" ]] && log "主机名已设置为 ${new_h}（复查通过）" \
     || warn "主机名配置已写入并同步 ${HOSTS_FILE}，但当前探测返回 ${after}（预期 ${new_h}；容器环境或当前会话可能需重连生效）"
+  if cloud_init_overwrites_hostname; then
+    warn "再次提醒：cloud-init 未开启 preserve_hostname: true，请执行上方命令避免重启后主机名被重置"
+  fi
 }
 
 ntp_do_repair() {
   local svc="" st_out="" tries=0 rc=0
-  ntp_active && { log "NTP 时间同步已是 active（已满足，未修改）"; return 0; }
+  if ntp_active; then
+    if ntp_synced; then
+      log "NTP 时间同步已是 active 且时钟已同步（已满足，未修改）"
+    else
+      warn "NTP 服务已运行但时钟尚未完成同步"
+      st_out="$(LC_ALL=C timedatectl status 2>/dev/null || true)"
+      [[ -n "${st_out}" ]] && _print_indented_block "${st_out//$'\r'/}"
+      warn "排查建议：核查 UDP 123 出站与上游 NTP 服务器，或容器环境（LXC/OpenVZ）宿主机时钟状态；可等待数秒后重查 timedatectl status"
+    fi
+    return 0
+  fi
   if ! command -v timedatectl >/dev/null 2>&1 || ! command -v systemctl >/dev/null 2>&1 || ! systemd_present; then
     warn "未检测到运行中的 systemd 或 timedatectl，无法通过 systemd 启用 NTP（容器环境通常共享宿主机时钟）"; return 0
   fi
@@ -5786,7 +6220,15 @@ ntp_do_repair() {
   fi
 
   while (( tries < 2 )); do
-    ntp_active && { log "NTP 时间同步已启用（active，服务：${svc}）"; return 0; }
+    if ntp_active; then
+      if ntp_synced; then
+        log "NTP 时间同步已启用（active，时钟已同步，服务：${svc}）"
+      else
+        log "NTP 服务已激活（active，服务：${svc}）；时钟同步中"
+        warn "若持续未同步，请核查 UDP 123 出站或容器时钟（timedatectl status）"
+      fi
+      return 0
+    fi
     (( tries == 0 )) && sleep 1
     tries=$((tries + 1))
   done
@@ -5800,20 +6242,27 @@ ntp_do_repair() {
 }
 
 timezone_menu() {
-  local current hostn st_host st_tz st_ntp
+  local current hostn now_str st_host st_tz st_ntp
   while :; do
-    hostn="$(sys_hostname)"; current="$(cur_tz)"
+    hostn="$(sys_hostname)"; current="$(cur_tz)"; now_str="$(sys_clock_now)"
     if [[ "${hostn}" == "不可用" || -z "${hostn}" ]]; then st_host="$(ui_badge warn "${hostn:-不可用}")"
     elif hosts_has_hostname "${hostn}"; then st_host="$(ui_badge ok "${hostn}")"
     else st_host="$(ui_badge warn "${hostn}（hosts 未映射）")"; fi
     [[ "${current}" == "未知" || -z "${current}" ]] && st_tz="$(ui_badge warn "${current:-未知}")" || st_tz="$(ui_badge ok "${current}")"
-    ntp_active && st_ntp="$(ui_badge ok "active")" || st_ntp="$(ui_badge warn "未 active")"
+    if ntp_active && ntp_synced; then
+      st_ntp="$(ui_badge ok "active（时钟已同步）")"
+    elif ntp_active; then
+      st_ntp="$(ui_badge warn "active（时钟尚未同步）")"
+    else
+      st_ntp="$(ui_badge warn "未 active")"
+    fi
 
     scr_clear
     ui_box_top "主机名、时区与时间同步"
     ui_box_sec "当前状态"
     ui_box_kv "主机名"   "${st_host}"
     ui_box_kv "当前时区" "${st_tz}"
+    ui_box_kv "当前时间" "${now_str}"
     ui_box_kv "NTP"      "${st_ntp}"
     ui_box_sec "操作"
     ui_box_item 1 "修改时区（常用预设或自定义 IANA 名称）"
@@ -5899,7 +6348,11 @@ do_standard_init() {
     timezone_valid "${tz}" || { flow_abort "当前时区无效或无法读取；请回主菜单 3 设置有效时区后重跑"; return 1; }
   fi
   if ntp_active; then
-    printf '  NTP： %s\n' "$(ui_badge ok "active")"; log "有效时区与 NTP 已满足"
+    if ntp_synced; then
+      printf '  NTP： %s\n' "$(ui_badge ok "active（时钟已同步）")"; log "有效时区与 NTP 已满足"
+    else
+      printf '  NTP： %s\n' "$(ui_badge warn "active（时钟尚未同步）")"; warn "NTP 服务已激活但时钟同步中（可稍后用 timedatectl status 复查）"
+    fi
   else
     printf '  NTP： %s\n' "$(ui_badge warn "未激活")"
     if ask_yesno "检测到 NTP 未激活，是否直接调用内置流程启用 / 修复 NTP？" y; then

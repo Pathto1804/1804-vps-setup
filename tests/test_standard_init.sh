@@ -252,8 +252,8 @@ make_mock_bin journalctl '[[ "${1:-}" == "--disk-usage" ]] && echo "Archived and
 rm -f -- "${JOURNALD_LIMIT_CONF}"
 # shellcheck disable=SC2034
 ADMIN_USER=""
-# 输入序列：换源=n | Snapshot=y | 可选工具=none | journald=y | 保持时区=y | 保持主机名=y | 选用户=1(alice)
-run_cap act do_standard_init <<< $'n\ny\nnone\ny\ny\ny\n1\ny\n'
+# 输入序列：换源=n | Snapshot=y | 可选工具=none | 旧内核清理=y | journald=y | 保持时区=y | 保持主机名=y | 选用户=1(alice)
+run_cap act do_standard_init <<< $'n\ny\nnone\ny\ny\ny\ny\n1\ny\n'
 assert_eq "${CAP_RC}" "1" "第 4 步现有 AllowUsers 未包含管理员时中止"
 assert_contains "${CAP_OUT}" "未包含 alice" "应提示 AllowUsers 未包含 alice"
 : > "${SSHD_EXTRA_AU_FILE}"
@@ -270,14 +270,14 @@ rm -f -- "${REPORT}" "${JOURNALD_LIMIT_CONF}"
 # shellcheck disable=SC2034
 ADMIN_USER=""
 # 输入序列：
-# 换源=n | Snapshot=y | 可选工具=none | journald=y(100M) | 保持时区=y | 保持主机名=y
+# 换源=n | Snapshot=y | 可选工具=none | 旧内核清理=y | journald=y(100M) | 保持时区=y | 保持主机名=y
 # 第4步选用户=1(alice) | 第4步闸门=y
 # 第5步目标端口=23456 | 80/443=n | 额外端口="" | 闸门二=y | BBR=n | Docker=n
 SAVED_PATH_INIT="${PATH}"
 NARROW_INIT_BIN="${TEST_TMP}/narrow_init_bin"
 make_narrow_bin "${NARROW_INIT_BIN}" bash awk sed grep tr cat mkdir mv rm chmod cp cmp find sort tail head wc basename dirname mktemp date nproc free df seq sleep cut id getent
 export PATH="${MOCK_BIN}:${NARROW_INIT_BIN}"
-run_cap act do_standard_init <<< $'n\ny\nnone\ny\ny\ny\n1\ny\n23456\nn\n\ny\nn\nn\n'
+run_cap act do_standard_init <<< $'n\ny\nnone\ny\ny\ny\ny\n1\ny\n23456\nn\n\ny\nn\nn\n'
 export PATH="${SAVED_PATH_INIT}"
 assert_eq "${CAP_RC}" "0" "do_standard_init 全流程打桩走通返回 0"
 assert_contains "${CAP_OUT}" "跳过重复闸门" "单用户标准初始化第 5 步应跳过重复密钥闸门"

@@ -34,7 +34,7 @@
 
 ## `1` 系统换源
 
-显示 [LinuxMirrors](https://linuxmirrors.cn/main.sh) 来源、完整免责声明、Snapshot 提醒和命令 `bash <(curl -fsSL https://linuxmirrors.cn/main.sh)`，随后询问是否立即执行（默认否）：确认风险后检查/安装 `curl` 并拉取执行，取消则由用户自行决定是否手动运行。脚本不是本项目提供或维护的工具；本项目未完成其当前在线版本的全量安全审计。标准初始化开始时同样询问是否换源，Snapshot 确认后走相同确认/执行或手动兜底流程；若继续标准流程，应在第三方脚本里跳过软件包升级。
+展示当前生效 APT 源地址（解析 `sources.list`、`sources.list.d/*.list` 与 DEB822 `*.sources`）及首条 `http(s)` 源轻量连通性探测结果（超时/缺 `curl` 不报错中断），随后显示 [LinuxMirrors](https://linuxmirrors.cn/main.sh) 来源、完整免责声明、Snapshot 提醒和命令 `bash <(curl -fsSL https://linuxmirrors.cn/main.sh)`，询问是否立即执行（默认否）：确认风险后先自动通过 `backup_file` 备份上述 APT 源配置，再检查/安装 `curl` 并拉取执行；取消则由用户自行决定是否手动运行。脚本不是本项目提供或维护的工具；本项目未完成其当前在线版本的全量安全审计。标准初始化开始时同样询问是否换源，Snapshot 确认后走相同确认/执行或手动兜底流程；若继续标准流程，应在第三方脚本里跳过软件包升级。
 
 ## `2` 系统更新与基础工具
 
@@ -43,25 +43,25 @@
 | `1` 刷新索引并升级系统 | `apt_update_index`（失败即中止动作）→ `apt_pending_count` 为 0 则只提示"已是最新"→ 否则 `full-upgrade -y` → `maybe_reboot`（需重启且选是时打印重连续跑命令） |
 | `2` 补齐必要包 | `missing_pkgs ${BASE}`，为空则"已满足"；有缺失时先显示缺失列表并确认，回答否不安装；确认后只装缺的 |
 | `3` 选择并安装可选工具 | 回车取 `TOOLS_EXTRA_DEFAULT`（权威清单见 `00-tui.sh` 与根 `README.md`），支持 `+包名`/`-包名` 基于默认增减（不可与普通包名混用），`none` 不装；只装缺的 |
-| `4` 启用自动安全更新 | `20auto-upgrades` 两行已为 `"1"` 则跳过写入；否则先备份再写；`systemctl enable --now apt-daily.timer apt-daily-upgrade.timer` |
-| `5` 系统安全清理 | `apt-get -s autoremove` 预览孤立包（有则二次确认默认 `n` 后 `autoremove -y`）→ 确认清理 `/var/cache/apt/archives`（默认 `y`）→ running systemd 且有 `journalctl` 时可选 `--vacuum-time=7d --vacuum-size=100M`（默认 `n`） |
+| `4` 启用自动安全更新 | `20auto-upgrades` 两行已为 `"1"` 则跳过写入，否则先备份再写；`systemctl enable --now apt-daily.timer apt-daily-upgrade.timer`；随后检查并引导写入独立片段 `/etc/apt/apt.conf.d/51unattended-upgrades-1804` 开启旧内核与无用依赖自动清理（已满足或 `50unattended-upgrades` 已开启时跳过，菜单状态栏同步展示） |
+| `5` 系统安全清理 | `apt-get -s autoremove` 预览孤立包（有则二次确认默认 `n` 后经 `apt_run autoremove -y` 执行）→ 确认经 `apt_run clean` 清理 `/var/cache/apt/archives`（默认 `y`）→ running systemd 且有 `journalctl` 时可选 `--vacuum-time=7d --vacuum-size=100M`（默认 `n`） |
 | `6` journald 日志上限 | 非 systemd 或缺 `journalctl` 降级跳过返回 0；否则提供预设（`100M`/`200M`/`500M`）、自定义（`>=16M` 的 `M`/`G`）或移除 drop-in；先 `backup_file` 并原子替换 `/etc/systemd/journald.conf.d/99-limit.conf`（`644`），重启 `systemd-journald` 并复查（标准初始化第 2 步复用 `base_do_journald_init` 可选一键设 `100M`） |
 | `7` 安装 / 配置 Docker | 只读展示 `docker_state` 与 `UFW` 状态、LinuxMirrors 来源（`https://linuxmirrors.cn/docker.sh`）、免责声明、`docker` 组等价 root 及容器 `-p` 默认绕过 UFW 暴露公网（仅本机访问请绑 `127.0.0.1`）警示；可选 `1` 安装/升级（`--close-firewall false`）或 `2` 仅换加速（`--only-registry`），二次确认（默认 `n`）后复用 `exec_linuxmirrors_script`；执行前后比对 `fw_state_quick` 与 `sshd_port`，异常则高亮告警并返回 1 |
 
-**写**：`/etc/apt/apt.conf.d/20auto-upgrades`、`/etc/systemd/journald.conf.d/99-limit.conf`、apt 包集合与缓存、可选 systemd journal；项 `7` 确认执行第三方脚本后由上游写入 Docker 套件及 `/etc/docker/daemon.json`。
+**写**：`/etc/apt/apt.conf.d/20auto-upgrades`、`/etc/apt/apt.conf.d/51unattended-upgrades-1804`、`/etc/systemd/journald.conf.d/99-limit.conf`、apt 包集合与缓存（所有实际 APT 写操作统一经带 `DPkg::Lock::Timeout=60` 的 `apt_run`）、可选 systemd journal；项 `7` 确认执行第三方脚本后由上游写入 Docker 套件及 `/etc/docker/daemon.json`。
 **不写**：不装 tcpdump/strace/sysstat，不直接修改 `/etc/systemd/journald.conf`，不自维护 Docker apt 源或自动将用户加入 `docker` 组。
 
 ---
 
 ## `3` 主机名、时区与时间同步
 
-顶部状态栏实时展示主机名（`hostname` / `/proc/sys/kernel/hostname`，若 `/etc/hosts` 未映射回环地址则标黄提示 `hosts 未映射`）、当前时区（`timedatectl`）与 NTP 同步状态。标准初始化第 3 步不静默修改主机名或 NTP，仅在用户显式确认后可选复用本菜单内置的 `ntp_do_repair` 与 `hostname_do_set`（以及缺失 `/etc/hosts` 回环映射时确认同步 `127.0.1.1`）：
+顶部状态栏实时展示主机名（`hostname` / `/proc/sys/kernel/hostname`，若 `/etc/hosts` 未映射回环地址则标黄提示 `hosts 未映射`）、当前时区（`timedatectl`）、当前系统时间与 NTP 三态（`active（时钟已同步）` / `active（时钟尚未同步）` / `未 active`）。标准初始化第 3 步不静默修改主机名或 NTP，仅在用户显式确认后可选复用本菜单内置的 `ntp_do_repair` 与 `hostname_do_set`（以及缺失 `/etc/hosts` 回环映射时确认同步 `127.0.1.1`）：
 
 | 项 | 行为 | 写什么 |
 |---|---|---|
 | `1` 修改时区 | 提供 `Asia/Shanghai（推荐）`、`UTC`、`Asia/Tokyo`、`Asia/Singapore`、`Europe/London`、`America/New_York` 六个预设及第 `7` 项自定义 IANA 时区名称（`v_timezone_opt` 校验，非法原地重问，空回车取消）；先 `backup_file ${LOCALTIME_FILE:-/etc/localtime}`，再 `timedatectl set-timezone` 并复查，失败时不自动回滚 | `/etc/localtime` |
-| `2` 修改主机名 | 校验 RFC 1123 主机名（1–64 字符，点分标签 1–63 字符，禁止首尾连字符/下划线/空格）；输入相同主机名但 `/etc/hosts` 缺少映射时可确认补齐 `127.0.1.1`；确认修改时调用 `hostnamectl set-hostname`（非 systemd 降级原子写 `/etc/hostname` + `hostname`），先 `backup_file` 再原子更新 `/etc/hosts` 的 `127.0.1.1` 行（保留其余条目与注释）并复查 | 主机名、`/etc/hosts` |
-| `3` 启用 / 修复 NTP | 已为 `active` 则跳过；非 systemd 或缺 `timedatectl` 降级返回 0；优先探测已安装的 `chrony`/`chronyd`/`ntpsec`/`ntp`/`systemd-timesyncd` 并确认启用（无现成服务时需用户显式确认才安装 `systemd-timesyncd`），开启后复检 `ntp_active`；仍未激活时输出 `timedatectl status` 与容器/UDP 123 排查建议并返回 1 | 时间同步服务状态 |
+| `2` 修改主机名 | 校验 RFC 1123 主机名（1–64 字符，点分标签 1–63 字符，禁止首尾连字符/下划线/空格）；输入相同主机名但 `/etc/hosts` 缺少映射时可确认补齐 `127.0.1.1`；若检测到 `/etc/cloud/cloud.cfg` 存在且最终 `preserve_hostname` 非 `true`，在改名前后警告重启可能被 `cloud-init` 重置并给出 `99-preserve-hostname.cfg` 命令；确认修改时调用 `hostnamectl set-hostname`（非 systemd 降级原子写 `/etc/hostname` + `hostname`），先 `backup_file` 再原子更新 `/etc/hosts` 的 `127.0.1.1` 行（保留其余条目与注释）并复查 | 主机名、`/etc/hosts` |
+| `3` 启用 / 修复 NTP | 已为 `active` 且时钟已同步则跳过；已为 `active` 但未同步则展示 `timedatectl status` 与 UDP 123 / 容器排查建议（返回 0）；非 systemd 或缺 `timedatectl` 降级返回 0；优先探测已安装的 `chrony`/`chronyd`/`ntpsec`/`ntp`/`systemd-timesyncd` 并确认启用（无现成服务时需用户显式确认才安装 `systemd-timesyncd`），开启后复检 `ntp_active` 与 `ntp_synced`（仍未激活时输出 `timedatectl status` 与排查建议并返回 1） | 时间同步服务状态 |
 
 ## `4` 用户、密码、sudo 和密钥
 
@@ -98,7 +98,7 @@
 | `4` 启用 / 禁用 | 禁用走高危闸门视觉框并二次确认；启用前若 SSH 端口未放行先补上 |
 | `5` 修改默认策略 | 入站/出站 × allow/deny；入站 allow 需二次确认 |
 | `6` 应用 SSH 加固 | 沿用当前生效端口；已达标则提示"已满足"，不重写、不重启 |
-| `7` 修改 SSH 端口并加固 | 新端口先确认 ufw 已放行（未放行可先放行），再走同一加固流程 |
+| `7` 修改 SSH 端口并加固 | 新端口先确认 ufw 已放行（未放行可先放行），再走同一加固流程；成功通过闸门二后若检测到 fail2ban 已安装且端口不一致，联动询问是否立即同步更新 `99-1804-sshd.local`（保留 `ignoreip` 与累进封禁配置）并重启验证 |
 | `8` 查看生效值与加固文件 | `sshd -T` 关键项（含禁空密、禁 X11 与保活）+ 加固文件 + 全量核心指令 drop-in 覆盖检查（忽略注释行） |
 | `9` 从备份恢复 | 按时间倒序列备份；恢复前再备份；`sshd -t` 失败自动回滚；端口变化时先确认放行再问是否重启 |
 
@@ -116,15 +116,17 @@
 
 ## `6` fail2ban
 
+写入独立 drop-in `/etc/fail2ban/jail.d/99-1804-sshd.local`（`.local` 优先级高于 `jail.local`），绝不覆盖老机器 `/etc/fail2ban/jail.local` 中其他 jail 或全局配置；读取参数时优先读 `99-1804-sshd.local` `[sshd]` 段并回退老机器 `jail.local` `[sshd]` 段，若存在老机器 `[sshd]` 段且尚无独立片段则自动提示并继承参数。
+
 | 项 | 行为 |
 |---|---|
-| `1` 应用 / 重新应用 | 未装则 `apt-get install -y fail2ban` → **端口闸门**（`sshd -T` 读不到端口即拒绝写 jail）→ 询问参数（标准初始化传入 `--quick` 先展示默认值并支持一键确认；单菜单保持逐项输入，默认取 `jail.local` 现值，缺失用 86400/600/3）→ 备份并原子写 jail（自动透传保留既有 `ignoreip`）→ enable + restart → 轮询 `fail2ban-client status sshd`（最多 10 秒） |
-| `2` 查看状态详情 | `jail.local` + 封禁列表 + 服务日志末 20 行 |
-| `3` 修改参数 | 当前值来自 `jail.local`；未变化则不改；确认后备份并原子写 jail（自动透传保留既有 `ignoreip`）并重启，端口同样先校验 |
-| `4` 封禁 / 解封 IP | `fail2ban-client set sshd banip\|unbanip`，经 `v_ip` 校验支持 IPv4 与 IPv6（非法输入拒绝且不调用 `fail2ban-client`） |
-| `5` 管理白名单（ignoreip） | 查看与增删 `jail.local` `[sshd]` 的 `ignoreip`（支持 IPv4/IPv6/CIDR，首次追加默认保留 `127.0.0.1/8 ::1`，移除回环前强制警告确认）；写入前同样过 `sshd` 端口 fail-closed 闸门、`backup_file` 并保留 `bantime`/`findtime`/`maxretry`，原子写后重启并验证 jail 就绪 |
+| `1` 应用 / 重新应用 | 未装则经 `apt_install_pkgs fail2ban` 安装 → **端口闸门**（`sshd -T` 读不到端口即拒绝写配置）→ 询问参数（标准初始化传入 `--quick` 先展示默认值并支持一键确认；单菜单与自定义路径含可选累进封禁 `bantime.increment`/`factor`/`maxtime`，默认取现值，缺失用 86400/600/3）→ 备份并原子写 `99-1804-sshd.local`（自动透传保留既有 `ignoreip` 与累进封禁）→ enable + restart → 轮询 `fail2ban-client status sshd`（最多 10 秒） |
+| `2` 查看状态详情 | 独立片段 `99-1804-sshd.local`、老机器 `jail.local`（若存在，只读）、封禁后端（`fail2ban-client get sshd actions`/`banaction` 回退配置）、封禁列表 + 服务日志末 20 行 |
+| `3` 修改参数 | 当前值优先来自 `99-1804-sshd.local` 回退 `jail.local`；支持调整封禁时长/窗口/重试及可选累进封禁开关/系数/上限；未变化则不改；确认后备份并原子写 `99-1804-sshd.local`（自动透传保留既有 `ignoreip`）并重启，端口同样先校验 |
+| `4` 封禁 / 解封 IP | 解封时先从 `fail2ban-client status sshd` 提取当前封禁列表供选号或手输（无封禁 IP 时提示并允许手输返回）；`fail2ban-client set sshd banip\|unbanip`，经 `v_ip` 校验支持 IPv4 与 IPv6（非法输入拒绝且不调用 `fail2ban-client`） |
+| `5` 管理白名单（ignoreip） | 查看与增删 `[sshd]` 的 `ignoreip`（支持 IPv4/IPv6/CIDR，首次追加默认保留 `127.0.0.1/8 ::1`，移除回环前强制警告确认）；写入前同样过 `sshd` 端口 fail-closed 闸门、`backup_file` 并保留 `bantime`/`findtime`/`maxretry` 与累进封禁配置，原子写 `99-1804-sshd.local` 后重启并验证 jail 就绪 |
 
-**表头五行**：服务状态、jail 状态与封禁数、`jail.local` 生效参数、白名单（`ignoreip`）、jail 端口 vs sshd 实际端口（读不到显示"未知"）。
+**表头六行**：服务状态、jail 状态与封禁数、封禁后端、生效参数（含累进封禁状态）、白名单（`ignoreip`）、jail 端口 vs sshd 实际端口（读不到显示"未知"）。
 
 **为什么 fail closed**：让 fail2ban 盯一个 sshd 没在监听的端口是静默失效，比拒绝写入更危险。
 
@@ -164,11 +166,11 @@
 - `6` 磁盘大目录定位（`v_scan_path` + `ncdu -r -x`，缺失降级 `du -x -h -d 1` Top 20）；
 - `7` 定时任务总览（`systemctl list-timers --all`、root 与当前管理员 `crontab`、`/etc/cron.d/`）；
 - `8` 进程资源 Top 与 OOM 排查（`ps` 内存/CPU Top 10，`journalctl -k -n 500` 检索 OOM 关键字限 20 条，降级 `dmesg`）；
-- `9` 备份浏览与受控恢复中心：按时间倒序列出 `${BK_ROOT}` 下合法 `YYYYmmdd-HHMMSS` 快照及实际备份文件（自动排除隐藏 `.*.path` 元文件）；目标路径优先读取同目录 `.<saved_name>.path` 元数据，缺失时回退静态映射（`authorized_keys` 有元数据时展示精确目标路径与 `chmod 600` 恢复命令，无元数据时提示手工确认所属账号）。支持 Unified Diff 着色对比、完整内容查看及人工恢复命令；其中 **`jail.local`、`99-limit.conf`、`99-swappiness.conf`、`gai.conf`** 四类白名单常规文件开放选项 `3` 受控恢复（前置校验 + 临时快照 + `BK_ROOT` 备份 + 原子写盘 + 复查失败自动回滚，并写入系统审计日志）。
+- `9` 备份浏览与受控恢复中心：按时间倒序列出 `${BK_ROOT}` 下合法 `YYYYmmdd-HHMMSS` 快照及实际备份文件（自动排除隐藏 `.*.path` 元文件）；目标路径优先读取同目录 `.<saved_name>.path` 元数据，缺失时回退静态映射（`authorized_keys` 有元数据时展示精确目标路径与 `chmod 600` 恢复命令，无元数据时提示手工确认所属账号）。支持 Unified Diff 着色对比、完整内容查看及人工恢复命令；其中 **`jail.local`、`99-1804-sshd.local`、`99-limit.conf`、`99-swappiness.conf`、`gai.conf`** 白名单常规文件开放选项 `3` 受控恢复（前置校验 + 临时快照 + `BK_ROOT` 备份 + 原子写盘 + 复查失败自动回滚，并写入系统审计日志）。
 
 **终检三档分层**：
-- **安全基线（红灯 `[X]`，有则 `rc=1`）**：`passwordauthentication` / `permitrootlogin` / 自适应键盘交互认证（`kbdinteractiveauthentication` 或 `challengeresponseauthentication`）不为 `no`；sshd 端口不可读；ufw 未安装/未启用/未放行当前 SSH 端口；fail2ban 未安装/未运行/jail 端口未写或与 sshd 不一致；`20auto-upgrades` 未启用；needrestart 未安装。
-- **运维告警与安全审计（黄灯 `[!]`）**：NTP 未激活、根分区 ≥90%、存在 `reboot-required`、除 root 外其他 UID 0 账号、发现 Docker 映射公网监听端口（绕过 UFW 风险）。另以 `[-]` 记录非 Docker 公网监听端口与自动更新近期状态。
+- **安全基线（红灯 `[X]`，有则 `rc=1`）**：`passwordauthentication` / `permitrootlogin` / 自适应键盘交互认证（`kbdinteractiveauthentication` 或 `challengeresponseauthentication`）不为 `no`；sshd 端口不可读；ufw 未安装/未启用/未放行当前 SSH 端口；fail2ban 未安装/未运行/活跃配置（`99-1804-sshd.local` 优先回退 `jail.local`）端口未写或与 sshd 不一致；`20auto-upgrades` 未启用；needrestart 未安装。
+- **运维告警与安全审计（黄灯 `[!]`）**：NTP 未激活或已激活但时钟未同步、根分区 ≥90%、存在 `reboot-required`、除 root 外其他 UID 0 账号、发现 Docker 映射公网监听端口（绕过 UFW 风险）。另以 `[-]` 记录非 Docker 公网监听端口与自动更新近期状态。
 - **可选优化与人工复核参考（`[-]`）**：Swap 未启用、BBR 未启用、历史端口需人工核对。
 
 **输出**：三档分层屏幕输出 + 纯本地 `~/.ssh/config` 片段 + `/root/vps-init-report.md`（版本、主机、时间、发行版、系统状态、特权账号与公网端口审计明细、完整 UFW 规则、检查结果、`~/.ssh/config` 片段）。写入失败明确提示。

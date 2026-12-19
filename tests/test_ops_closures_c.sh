@@ -101,18 +101,21 @@ findtime = 300
 maxretry = 5
 EOF
 
-# 2a. 添加 IPv4 白名单：默认保留回环 127.0.0.1/8 ::1，保留原参数并备份旧文件
+# 2a. 添加 IPv4 白名单：默认保留回环 127.0.0.1/8 ::1，写入独立 drop-in 且绝不覆盖老机器 jail.local
 rm -rf -- "${BK_ROOT}"
 assert_rc 0 act f2b_do_ignoreip <<< $'1\n203.0.113.10\ny\n'
 assert_eq "$(jail_val ignoreip)" "127.0.0.1/8 ::1 203.0.113.10" "首次添加白名单自动保留回环并追加 IPv4"
 assert_eq "$(jail_val bantime)" "43200" "更新 ignoreip 时保留原 bantime"
 assert_eq "$(jail_val findtime)" "300" "更新 ignoreip 时保留原 findtime"
 assert_eq "$(jail_val maxretry)" "5" "更新 ignoreip 时保留原 maxretry"
-assert_backup_has "${BK_ROOT}" jail.local "bantime = 43200" "更新 ignoreip 前应先备份原 jail.local"
+assert_true "写入 drop-in 后不应篡改老机器 jail.local" grep -qxF "bantime = 43200" "${JAIL}"
+assert_rc 1 grep -qF "ignoreip" "${JAIL}"
+assert_true "应生成独立 drop-in 99-1804-sshd.local" test -f "$(f2b_dropin_path)"
 
-# 2b. 添加 IPv6 CIDR 白名单
+# 2b. 添加 IPv6 CIDR 白名单（更新前应先备份已有 99-1804-sshd.local）
 assert_rc 0 act f2b_do_ignoreip <<< $'1\n2001:db8::/32\ny\n'
 assert_eq "$(jail_val ignoreip)" "127.0.0.1/8 ::1 203.0.113.10 2001:db8::/32" "追加 IPv6 CIDR 后顺序与内容正确"
+assert_backup_has "${BK_ROOT}" 99-1804-sshd.local "ignoreip = 127.0.0.1/8 ::1 203.0.113.10" "更新 drop-in 前应先备份原 99-1804-sshd.local"
 
 # 2c. 重复条目幂等跳过
 : > "${SYSCTL_LOG}"
@@ -122,11 +125,11 @@ assert_contains "${dup_out}" "已在白名单中" "重复条目提示已存在"
 assert_rc 1 grep -qF "restart fail2ban" "${SYSCTL_LOG}"
 
 # 2d. 修改 bantime/findtime/maxretry 时已有 ignoreip 不被覆盖丢失（f2b_do_params + f2b_apply）
-assert_rc 0 act f2b_do_params <<< $'86400\n600\n4\ny\n'
+assert_rc 0 act f2b_do_params <<< $'86400\n600\n4\nn\ny\n'
 assert_eq "$(jail_val maxretry)" "4" "f2b_do_params 更新 maxretry 成功"
 assert_eq "$(jail_val ignoreip)" "127.0.0.1/8 ::1 203.0.113.10 2001:db8::/32" "f2b_do_params 修改参数时不覆盖丢失 ignoreip"
 
-assert_rc 0 act f2b_apply <<< $'7200\n600\n3\n'
+assert_rc 0 act f2b_apply <<< $'7200\n600\n3\nn\n'
 assert_eq "$(jail_val bantime)" "7200" "f2b_apply 更新 bantime 成功"
 assert_eq "$(jail_val ignoreip)" "127.0.0.1/8 ::1 203.0.113.10 2001:db8::/32" "f2b_apply 重新应用时不覆盖丢失 ignoreip"
 

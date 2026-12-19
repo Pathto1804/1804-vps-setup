@@ -12,13 +12,13 @@ apt_install_pkgs() {   # apt_install_pkgs <pkg...>: 缺索引或安装失败时�
     log "检测到本地 apt 索引为空，先刷新索引"
     apt_update_index || return 1
   fi
-  if DEBIAN_FRONTEND=noninteractive apt-get install -y -- "$@"; then
+  if apt_run install -y -- "$@"; then
     return 0
   fi
   if (( ! APT_UPDATED )); then
     warn "安装失败，尝试先刷新 apt 索引后重试"
     apt_update_index || return 1
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -- "$@" && return 0
+    apt_run install -y -- "$@" && return 0
   fi
   return 1
 }
@@ -34,6 +34,27 @@ install_missing_base() {
   apt_install_pkgs ${miss} || { die_action "安装失败：${miss}（检查网络/源后重试）"; return 1; }
 }
 
+ua_configure_cleanup() {
+  local cf
+  cf="$(ua_clean_file_path)"
+  if ua_cleanup_enabled; then
+    log "自动更新旧内核与无用依赖清理：已满足，跳过写入"
+    return 0
+  fi
+  if ! ask_yesno "同时开启自动更新旧内核与无用依赖清理（写入独立片段 ${cf}）？" y; then
+    log "已跳过旧内核与无用依赖自动清理配置"
+    return 0
+  fi
+  printf 'Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";\nUnattended-Upgrade::Remove-Unused-Dependencies "true";\n' \
+    | atomic_write_file "${cf}" 644 || return 1
+  if ua_cleanup_enabled; then
+    log "已启用自动更新旧内核与无用依赖清理（${cf}）"
+  else
+    warn "写入 ${cf} 后复查未通过，请手动检查"
+    return 1
+  fi
+}
+
 ua_enable() {
   if ua_enabled; then
     log "自动安全更新：已满足，跳过写入"
@@ -44,6 +65,7 @@ ua_enable() {
   fi
   systemctl enable --now apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || \
     warn "apt-daily 定时器启用失败，请手动检查：systemctl status apt-daily.timer"
+  ua_configure_cleanup || warn "旧内核与无用依赖清理配置未完成（可稍后在主菜单 2 项 4 重试）"
 }
 
 maybe_reboot() {
@@ -63,7 +85,7 @@ apt_full_upgrade() {
   n="$(apt_pending_count)"
   [[ "${n}" -eq 0 ]] && { log "无待升级/移除项（已满足）"; return 0; }
   log "待处理事务 ${n} 项，执行 full-upgrade"
-  DEBIAN_FRONTEND=noninteractive apt-get full-upgrade -y || { die_action "full-upgrade 失败（检查磁盘空间与软件源）"; return 1; }
+  apt_run full-upgrade -y || { die_action "full-upgrade 失败（检查磁盘空间与软件源）"; return 1; }
 }
 
 base_do_update() {
@@ -139,7 +161,7 @@ base_do_clean() {
     else
       printf '待移除孤立包：%s\n' "${remv_pkgs}"
       if ask_yesno "确认移除以上孤立包（apt-get autoremove -y）？" n; then
-        DEBIAN_FRONTEND=noninteractive apt-get autoremove -y || { die_action "apt-get autoremove 失败"; return 1; }
+        apt_run autoremove -y || { die_action "apt-get autoremove 失败"; return 1; }
         log "已完成孤立包清理"
       else
         log "已跳过孤立包清理"
@@ -150,7 +172,7 @@ base_do_clean() {
   [[ -d "${APT_CACHE_DIR}" ]] && cache_size="$(du -sh "${APT_CACHE_DIR}" 2>/dev/null | awk '{print $1}')" || true
   printf '软件包缓存目录（%s）占用：%s\n' "${APT_CACHE_DIR}" "${cache_size:-未知}"
   if ask_yesno "确认清理 apt 软件包缓存（apt-get clean）？" y; then
-    DEBIAN_FRONTEND=noninteractive apt-get clean || { die_action "apt-get clean 失败"; return 1; }
+    apt_run clean || { die_action "apt-get clean 失败"; return 1; }
     log "已清理 apt 软件包缓存"
   else
     log "已跳过 apt 缓存清理"
@@ -342,7 +364,12 @@ base_menu() {
     done
     [[ "${n}" -eq 0 ]] && st_pend="$(ui_badge ok "无（已是最新）")" || st_pend="$(ui_badge warn "${n} 项待升级/移除")"
     [[ -z "${miss}" ]] && st_miss="$(ui_badge ok "齐全")" || st_miss="$(ui_badge warn "缺：${miss}")"
-    ua_enabled && st_ua="$(ui_badge ok "已启用")" || st_ua="$(ui_badge none "未启用")"
+    if ua_enabled; then
+      ua_cleanup_enabled && st_ua="$(ui_badge ok "已启用（含旧内核清理）")" \
+        || st_ua="$(ui_badge ok "已启用（未配旧内核清理）")"
+    else
+      st_ua="$(ui_badge none "未启用")"
+    fi
     [[ -f /var/run/reboot-required ]] && st_reb="$(ui_badge warn "需要重启")" || st_reb="$(ui_badge ok "无")"
     if ! command -v journalctl >/dev/null 2>&1 || ! systemd_present; then
       st_jrn="$(ui_badge none "非 systemd 环境")"
