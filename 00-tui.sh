@@ -27,11 +27,15 @@ APT_CACHE_DIR="/var/cache/apt/archives"
 
 BASE="sudo ca-certificates curl gnupg ufw fail2ban unattended-upgrades needrestart iproute2 procps iputils-ping cron tzdata nano"
 TOOLS_EXTRA_DEFAULT="git wget vim tmux htop ncdu rsync lsof unzip zip xz-utils less jq"
+SCRIPT_RAW_URL="https://raw.githubusercontent.com/Pathto1804/1804-vps-setup/main/00-tui.sh"
 LINUXMIRRORS_URL="https://linuxmirrors.cn/main.sh"
 LINUXMIRRORS_DOCKER_URL="https://linuxmirrors.cn/docker.sh"
 
 # 本次进程内的管理员用户（不落盘；来源见 resolve_admin_user）
 ADMIN_USER=""
+# 纯本地探测到的 SSH 连接展示地址与提示（不调用外网 API）
+CONNECT_HOST_DISPLAY="<host>"
+CONNECT_HOST_NOTE=""
 # authorized_keys 原子替换的临时文件；异常退出时清掉半成品
 AK_TMP=""
 declare -a AK_LINES=()
@@ -618,6 +622,105 @@ sshd_port() {   # sshd_port [ssh_eff输出]：sshd 实际生效端口；读不�
   p="$(awk '/^port /{p=$2} END{print p}' <<<"${eff}" | tr -d '\r')" || true
   [[ "${p}" =~ ^[0-9]+$ ]] || { printf ''; return 0; }
   printf '%s' "${p}"
+}
+
+sshd_kbd_key() {   # sshd_kbd_key [ssh_eff输出]：按 OpenSSH 版本返回键盘交互认证键名（小写）
+  local eff="${1-}"
+  if printf '%s\n' "${eff}" | tr -d '\r' | grep -qiE '^kbdinteractiveauthentication[[:space:]]'; then
+    printf 'kbdinteractiveauthentication'
+  elif printf '%s\n' "${eff}" | tr -d '\r' | grep -qiE '^challengeresponseauthentication[[:space:]]'; then
+    printf 'challengeresponseauthentication'
+  else
+    printf 'kbdinteractiveauthentication'
+  fi
+}
+
+sshd_kbd_directive() {   # sshd_kbd_directive [ssh_eff输出]：返回 sshd 配置指令名（CamelCase）
+  if [[ "$(sshd_kbd_key "${1-}")" == "challengeresponseauthentication" ]]; then
+    printf 'ChallengeResponseAuthentication'
+  else
+    printf 'KbdInteractiveAuthentication'
+  fi
+}
+
+ip_is_private() {   # ip_is_private <ip>：判断是否为私网/回环/链路本地/CGNAT/ULA 地址（非公网返回 0）
+  local ip="${1:-}" low first a b
+  [[ -n "${ip}" ]] || return 1
+  if v_ipv4 "${ip}" >/dev/null 2>&1; then
+    IFS=. read -r a b _ _ <<< "${ip}"
+    a=$((10#${a})); b=$((10#${b}))
+    (( a == 0 || a == 10 || a == 127 )) && return 0
+    (( a == 169 && b == 254 )) && return 0
+    (( a == 172 && b >= 16 && b <= 31 )) && return 0
+    (( a == 192 && b == 168 )) && return 0
+    (( a == 100 && b >= 64 && b <= 127 )) && return 0
+    return 1
+  fi
+  if v_ipv6 "${ip}" >/dev/null 2>&1; then
+    low="${ip,,}"
+    [[ "${low}" == "::1" || "${low}" == "::" ]] && return 0
+    first="${low%%:*}"
+    [[ "${first}" =~ ^fe[89ab][0-9a-f]$ ]] && return 0
+    [[ "${first}" =~ ^f[cd][0-9a-f]{2}$ ]] && return 0
+    return 1
+  fi
+  return 1
+}
+
+detect_connect_host() {   # 纯本地探测 SSH 连接地址（严禁调用外网 API），写入 CONNECT_HOST_DISPLAY / CONNECT_HOST_NOTE
+  local ip="" cand="" out=""
+  CONNECT_HOST_DISPLAY="<host>"
+  CONNECT_HOST_NOTE=""
+
+  if [[ -n "${SSH_CONNECTION:-}" ]]; then
+    read -r _ _ cand _ <<< "${SSH_CONNECTION}"
+    if v_ip "${cand}" >/dev/null 2>&1; then
+      ip="${cand}"
+    fi
+  fi
+
+  if [[ -z "${ip}" ]] && command -v ip >/dev/null 2>&1; then
+    out="$(LC_ALL=C ip -4 route get 1.1.1.1 2>/dev/null | tr -d '\r')" || true
+    cand="$(awk '{for(i=1;i<NF;i++) if($i=="src" && !s) s=$(i+1)} END{print s}' <<<"${out}")" || true
+    if [[ -n "${cand}" ]] && v_ip "${cand}" >/dev/null 2>&1; then
+      ip="${cand}"
+    fi
+  fi
+
+  if [[ -z "${ip}" ]] && command -v ip >/dev/null 2>&1; then
+    out="$(LC_ALL=C ip -o -4 addr show scope global 2>/dev/null | tr -d '\r')" || true
+    cand="$(awk '{for(i=1;i<NF;i++) if($i=="inet"){a=$(i+1); sub(/\/.*/,"",a); if(!s) s=a}} END{print s}' <<<"${out}")" || true
+    if [[ -n "${cand}" ]] && v_ip "${cand}" >/dev/null 2>&1; then
+      ip="${cand}"
+    fi
+  fi
+
+  if [[ -z "${ip}" ]] && command -v ip >/dev/null 2>&1; then
+    out="$(LC_ALL=C ip -6 route get 2606:4700:4700::1111 2>/dev/null | tr -d '\r')" || true
+    cand="$(awk '{for(i=1;i<NF;i++) if($i=="src" && !s) s=$(i+1)} END{print s}' <<<"${out}")" || true
+    if [[ -n "${cand}" ]] && v_ip "${cand}" >/dev/null 2>&1; then
+      ip="${cand}"
+    fi
+  fi
+
+  if [[ -z "${ip}" ]] && command -v ip >/dev/null 2>&1; then
+    out="$(LC_ALL=C ip -o -6 addr show scope global 2>/dev/null | tr -d '\r')" || true
+    cand="$(awk '{for(i=1;i<NF;i++) if($i=="inet6"){a=$(i+1); sub(/\/.*/,"",a); if(!s) s=a}} END{print s}' <<<"${out}")" || true
+    if [[ -n "${cand}" ]] && v_ip "${cand}" >/dev/null 2>&1; then
+      ip="${cand}"
+    fi
+  fi
+
+  if [[ -z "${ip}" ]]; then
+    return 0
+  fi
+  if ip_is_private "${ip}"; then
+    CONNECT_HOST_DISPLAY="<host>"
+    CONNECT_HOST_NOTE="检测到本机内网地址 ${ip}，NAT/VPC 机型请将 <host> 替换为云平台公网 IP"
+  else
+    CONNECT_HOST_DISPLAY="${ip}"
+    CONNECT_HOST_NOTE=""
+  fi
 }
 
 rand_port() { shuf -i 10000-65535 -n 1 2>/dev/null || printf '%s' 54321; }
@@ -1701,7 +1804,8 @@ maybe_reboot() {
   [[ -f /var/run/reboot-required ]] || { log "无需重启"; return 0; }
   warn "检测到需要重启（通常为内核更新）"
   if ask_yesno "现在重启吗？重启后重新登录并继续" y; then
-    log "即将重启，重启后重新进入 TUI 继续"
+    log "即将重启。重连后请以 root 执行以下命令续跑（进入主菜单 [0] 会按原生状态自动跳过已完成步骤）："
+    printf '  sudo -i\n  bash <(curl -fsSL %s)\n' "${SCRIPT_RAW_URL}"
     systemctl reboot || { die_action "重启命令失败，请手动执行 reboot"; return 0; }
     exit 0
   fi
@@ -1723,19 +1827,51 @@ base_do_update() {
 }
 
 base_do_extra() {
-  local sel miss p
-  local -a sel_pkgs=() valid_pkgs=() miss_arr=()
-  read -rp "额外工具（空格分隔；none=不装）（回车=默认 ${TOOLS_EXTRA_DEFAULT}）: " sel || die "输入中断"
+  local sel miss tok op pkg existing dup has_mod=0 has_plain=0
+  local -a sel_pkgs=() valid_pkgs=() next_pkgs=() miss_arr=()
+  read -rp "额外工具（空格分隔；支持 +包名/-包名 基于默认增减；none=不装）（回车=默认 ${TOOLS_EXTRA_DEFAULT}）: " sel || die "输入中断"
   sel="${sel:-${TOOLS_EXTRA_DEFAULT}}"
   [[ "${sel}" == "none" ]] && sel=""
   [[ -n "${sel}" ]] || { log "未选择额外工具"; return 0; }
   read -ra sel_pkgs <<< "${sel}"
-  for p in "${sel_pkgs[@]}"; do
-    [[ -n "${p}" ]] || continue
-    [[ "${p}" =~ ^[a-z0-9][a-z0-9+.:-]+$ ]] || { die_action "非法包名：${p}"; return 1; }
-    valid_pkgs+=("${p}")
+  for tok in "${sel_pkgs[@]}"; do
+    [[ -n "${tok}" ]] || continue
+    if [[ "${tok}" == +* || "${tok}" == -* ]]; then has_mod=1; else has_plain=1; fi
   done
-  (( ${#valid_pkgs[@]} > 0 )) || { log "未选择额外工具"; return 0; }
+  if (( has_mod && has_plain )); then
+    die_action "增减模式（+包名/-包名）不能与普通包名混用，请统一使用前缀或提供完整列表"
+    return 1
+  fi
+  if (( has_mod )); then
+    read -ra valid_pkgs <<< "${TOOLS_EXTRA_DEFAULT}"
+    for tok in "${sel_pkgs[@]}"; do
+      [[ -n "${tok}" ]] || continue
+      op="${tok:0:1}"
+      pkg="${tok:1}"
+      [[ "${pkg}" =~ ^[a-z0-9][a-z0-9+.:-]+$ ]] || { die_action "非法包名：${pkg}"; return 1; }
+      if [[ "${op}" == "+" ]]; then
+        dup=0
+        for existing in "${valid_pkgs[@]}"; do
+          if [[ "${existing}" == "${pkg}" ]]; then dup=1; break; fi
+        done
+        (( dup )) || valid_pkgs+=("${pkg}")
+      else
+        next_pkgs=()
+        for existing in "${valid_pkgs[@]}"; do
+          [[ "${existing}" == "${pkg}" ]] || next_pkgs+=("${existing}")
+        done
+        valid_pkgs=()
+        if (( ${#next_pkgs[@]} > 0 )); then valid_pkgs=("${next_pkgs[@]}"); fi
+      fi
+    done
+  else
+    for tok in "${sel_pkgs[@]}"; do
+      [[ -n "${tok}" ]] || continue
+      [[ "${tok}" =~ ^[a-z0-9][a-z0-9+.:-]+$ ]] || { die_action "非法包名：${tok}"; return 1; }
+      valid_pkgs+=("${tok}")
+    done
+  fi
+  (( ${#valid_pkgs[@]} > 0 )) || { log "未选择额外工具，已跳过"; return 0; }
   miss="$(missing_pkgs "${valid_pkgs[@]}")"
   [[ -n "${miss}" ]] || { log "所选工具已全部安装（已满足）"; return 0; }
   read -ra miss_arr <<< "${miss}"
@@ -1848,6 +1984,27 @@ base_do_journald_limit() {
   fi
 }
 
+base_do_journald_init() {
+  local cur_lim post_lim
+  if ! command -v journalctl >/dev/null 2>&1 || ! command -v systemctl >/dev/null 2>&1 || ! systemd_present; then
+    warn "未检测到运行中的 systemd 或 journalctl，跳过 journald 日志上限配置"; return 0
+  fi
+  cur_lim="$(journald_limit_val)"
+  if [[ -n "${cur_lim}" ]]; then
+    log "journald 日志上限：SystemMaxUse=${cur_lim}（已满足，跳过）"
+    return 0
+  fi
+  if ! ask_yesno "配置 systemd-journald 日志上限为 100M（小盘 VPS 推荐）？" y; then
+    log "已跳过 journald 日志上限配置（可随时在主菜单 2 项 6 配置）"
+    return 0
+  fi
+  printf '[Journal]\nSystemMaxUse=100M\n' | atomic_write_file "${JOURNALD_LIMIT_CONF}" 644 || return 1
+  systemctl restart systemd-journald || { warn "重启 systemd-journald 失败；请手动排查：systemctl status systemd-journald"; return 1; }
+  post_lim="$(journald_limit_val)"
+  [[ "${post_lim}" == "100M" ]] || { warn "复查 ${JOURNALD_LIMIT_CONF} 失败（当前值：${post_lim:-空}）"; return 1; }
+  log "已将 journald SystemMaxUse 设为 100M（${JOURNALD_LIMIT_CONF}，当前占用：$(journald_disk_usage)）"
+}
+
 docker_instructions() {
   cat <<EOF
   第三方来源：SuperManito 的 LinuxMirrors（${LINUXMIRRORS_DOCKER_URL}）
@@ -1857,6 +2014,7 @@ docker_instructions() {
     1) 运行前建议先在云平台创建 Snapshot。
     2) 若脚本询问是否关闭防火墙，必须选否（安装模式已默认附加 --close-firewall false）。
     3) 将普通用户加入 docker 组等价于授予 root 权限，知情后按需决定。
+    4) Docker 默认直接操作 iptables/nftables 规则，容器 -p 8080:80 映射会绕过 UFW 直接暴露公网；仅限本机访问的服务务必绑定回环（如 -p 127.0.0.1:8080:80）。
   手动参考命令：
     安装/升级：bash <(curl -fsSL ${LINUXMIRRORS_DOCKER_URL}) --close-firewall false
     仅换加速： bash <(curl -fsSL ${LINUXMIRRORS_DOCKER_URL}) --only-registry
@@ -1920,6 +2078,7 @@ base_do_docker() {
   fi
   docker_ufw_postcheck "${before_fw}" "${before_ssh}" || return 1
   log "Docker 当前状态：$(docker_state)"
+  warn "安全提醒：Docker 默认直接操作 iptables/nftables 规则，容器 -p 8080:80 会绕过 UFW 直接暴露公网；仅限本机访问的服务务必绑定回环（如 -p 127.0.0.1:8080:80）。"
 }
 
 base_menu() {
@@ -2534,15 +2693,16 @@ user_menu() {
 
 # ============ 模块 5：UFW 与 SSH ============
 do_scan_dropins() {
-  local f
+  local f hits
   [[ -d "${SSHD_D}" ]] || return 0
   for f in "${SSHD_D}"/*.conf; do
     [[ -f "${f}" && "${f}" != "${HARD}" ]] || continue
-    if grep -q '^PasswordAuthentication' "${f}" 2>/dev/null; then
+    hits="$(grep -oiE '^(PasswordAuthentication|KbdInteractiveAuthentication|ChallengeResponseAuthentication)[[:space:]]' "${f}" 2>/dev/null | awk '{print $1}' | sort -u | tr '\n' ' ' | sed 's/ *$//')" || true
+    if [[ -n "${hits}" ]]; then
       if [[ "${f}" < "${HARD}" ]]; then
-        warn "警告：${f} 排序在 01- 之前且含 PasswordAuthentication，会压过本程序的配置。"
+        warn "警告：${f} 排序在 01- 之前且含 ${hits}，会压过本程序的配置。"
       else
-        warn "提示：${f} 含 PasswordAuthentication，但排序在 01- 之后，被 01- 压住、不会生效。"
+        warn "提示：${f} 含 ${hits}，但排序在 01- 之后，被 01- 压住、不会生效。"
       fi
     fi
   done
@@ -2625,7 +2785,7 @@ _ssh_harden_abort() {
 ssh_harden() {   # ssh_harden <目标端口> [--key-verified]：写 drop-in + 闸门；成功 0，拒绝 1
   local target="$1" key_verified=0 cur actual listening ports migration=0 HARDEN_ALLOWUSERS="" eff_now login_hint_user gate1_prompt
   [[ "${2:-}" == "--key-verified" ]] && key_verified=1
-  local hard_existed=0 prev_bak="" port_listening=1 desired eff_after pwd_after root_after
+  local hard_existed=0 prev_bak="" port_listening=1 desired eff_after pwd_after kbd_after root_after kbd_key kbd_dir
   [[ -f "${SSHD_CFG}" ]] || { die_action "未找到 ${SSHD_CFG}"; return 1; }
   grep -qiE '^[[:space:]]*Include[[:space:]]' "${SSHD_CFG}" \
     || { die_action "需先在 sshd_config 启用 Include drop-in（本流程依赖 drop-in 覆盖）"; return 1; }
@@ -2639,15 +2799,18 @@ ssh_harden() {   # ssh_harden <目标端口> [--key-verified]：写 drop-in + �
 
   ufw_precheck "${cur}" "${target}" || return 1
 
-  printf -v desired 'Port %s\nPermitRootLogin no\nPasswordAuthentication no\nPubkeyAuthentication yes\nAllowUsers %s\nMaxAuthTries 3' \
-    "${target}" "${HARDEN_ALLOWUSERS}"
   eff_now="$(ssh_eff)"
+  kbd_key="$(sshd_kbd_key "${eff_now}")"
+  kbd_dir="$(sshd_kbd_directive "${eff_now}")"
+  printf -v desired 'Port %s\nPermitRootLogin no\nPasswordAuthentication no\n%s no\nPubkeyAuthentication yes\nAllowUsers %s\nMaxAuthTries 3' \
+    "${target}" "${kbd_dir}" "${HARDEN_ALLOWUSERS}"
   if command -v ss >/dev/null 2>&1; then
     ports="$(ss_listen_ports)"
     grep -qE "[:.]${target}$" <<<"${ports}" || port_listening=0
   fi
   if (( port_listening )) && [[ -f "${HARD}" ]] && [[ "$(cat "${HARD}")" == "${desired}" ]] \
      && grep -qx 'passwordauthentication no' <<<"${eff_now}" \
+     && grep -qx "${kbd_key} no" <<<"${eff_now}" \
      && grep -qx 'permitrootlogin no' <<<"${eff_now}" \
      && grep -qx "port ${target}" <<<"${eff_now}" \
      && [[ "$(sshd_allowusers_raw "${eff_now}")" == "${HARDEN_ALLOWUSERS,,}" ]] \
@@ -2670,14 +2833,15 @@ ssh_harden() {   # ssh_harden <目标端口> [--key-verified]：写 drop-in + �
     return 1
   }
   pwd_after="$(eff_val "${eff_after}" passwordauthentication)"
+  kbd_after="$(eff_val "${eff_after}" "${kbd_key}")"
   root_after="$(eff_val "${eff_after}" permitrootlogin)"
-  [[ "${pwd_after}" == "no" && "${root_after}" == "no" ]] || {
+  [[ "${pwd_after}" == "no" && "${kbd_after}" == "no" && "${root_after}" == "no" ]] || {
     _ssh_harden_abort "${hard_existed}" "${prev_bak}" \
-      "sshd -T 生效策略未达标（PasswordAuthentication=${pwd_after}，PermitRootLogin=${root_after}，已还原 ${HARD}）" \
+      "sshd -T 生效策略未达标（PasswordAuthentication=${pwd_after}，${kbd_dir}=${kbd_after}，PermitRootLogin=${root_after}，已还原 ${HARD}）" \
       "多半是 ${SSHD_D}/ 中排序在 01- 之前的配置或 ${SSHD_CFG} 在 Include 之前已设置同名指令（先出现者优先）；请检查后重试"
     return 1
   }
-  log "sshd -T 确认：端口 ${actual}、禁密码/禁 root 生效、debug 通过"
+  log "sshd -T 确认：端口 ${actual}、禁密码/禁键盘交互/禁 root 生效、debug 通过"
 
   # 闸门一：密钥登录验证（铁律 2；标准初始化第 4 步已验证单用户时跳过重复确认）
   if (( key_verified )) && [[ "${HARDEN_ALLOWUSERS}" != *" "* ]]; then
@@ -2722,10 +2886,12 @@ ssh_harden() {   # ssh_harden <目标端口> [--key-verified]：写 drop-in + �
 
   login_hint_user="${ADMIN_USER:-${HARDEN_ALLOWUSERS%% *}}"
   login_hint_user="${login_hint_user%%@*}"
+  detect_connect_host
   ui_gate_top "切端口后新终端验证"
   ui_gate_line "风险后果：未确认前关闭旧会话或错配安全组会导致无法连接 VPS。"
   ui_gate_line "必做动作：保持本会话不断开！立即新开终端执行："
-  ui_gate_line "  ssh -p ${target} ${login_hint_user}@<host>"
+  ui_gate_line "  ssh -p ${target} ${login_hint_user}@${CONNECT_HOST_DISPLAY}"
+  [[ -n "${CONNECT_HOST_NOTE}" ]] && ui_gate_line "${CONNECT_HOST_NOTE}"
   ui_gate_line "  确认密钥登录成功且 root 被拒。"
   if (( migration )); then
     ui_gate_line "安全组：同步云平台安全组，放行 ${target}、暂留 ${cur} 直至确认。"
@@ -3028,12 +3194,14 @@ fw_do_restore() {
 }
 
 fw_menu() {
-  local eff e_root e_pwd e_users e_tries hard_users sshp fw_s st_port st_root st_pwd st_hard
+  local eff e_root e_pwd e_kbd kbd_key e_users e_tries hard_users sshp fw_s st_port st_root st_pwd st_kbd st_hard
   auto_detect_admin
   while :; do
     fw_refresh; fw_s="$(fw_state)"; eff="$(ssh_eff)"; sshp="$(sshd_port "${eff}")"
     e_root="$(eff_val "${eff}" permitrootlogin)"
     e_pwd="$(eff_val "${eff}" passwordauthentication)"
+    kbd_key="$(sshd_kbd_key "${eff}")"
+    e_kbd="$(eff_val "${eff}" "${kbd_key}")"
     e_users="$(sshd_allowusers_raw "${eff}")"; [[ -n "${e_users}" ]] || e_users="未限制"
     e_tries="$(eff_val "${eff}" maxauthtries)"
     hard_users=""; [[ -f "${HARD}" ]] && hard_users="$(sed -n 's/^AllowUsers[[:space:]]\+//p' "${HARD}" | tr -d '\r')"
@@ -3048,6 +3216,7 @@ fw_menu() {
 
     [[ "${e_root}" == "未知" ]] && st_root="$(ui_badge none "未知")" || st_root="$(ui_badge_eq "${e_root}" "no" "no" warn "${e_root}")"
     [[ "${e_pwd}" == "未知" ]]  && st_pwd="$(ui_badge none "未知")"  || st_pwd="$(ui_badge_eq "${e_pwd}" "no" "no" warn "${e_pwd}")"
+    [[ "${e_kbd}" == "未知" ]]  && st_kbd="$(ui_badge none "未知")"  || st_kbd="$(ui_badge_eq "${e_kbd}" "no" "no" warn "${e_kbd}")"
     [[ -f "${HARD}" ]] && st_hard="$(ui_badge ok "已写入")" || st_hard="$(ui_badge none "未写入")"
 
     scr_clear
@@ -3060,6 +3229,7 @@ fw_menu() {
     ui_box_sec "SSH 加固策略"
     ui_box_kv "root 登录"    "${st_root}"
     ui_box_kv "密码登录"     "${st_pwd}"
+    ui_box_kv "键盘交互"     "${st_kbd}"
     ui_box_kv "AllowUsers"   "${e_users}"
     ui_box_kv "MaxAuthTries" "${e_tries}"
     ui_box_kv "加固文件"     "${st_hard}"
@@ -3133,7 +3303,8 @@ _f2b_prompt_params() {   # 读取 F2B_B / F2B_F / F2B_M
 }
 
 f2b_apply() {
-  local port F2B_B F2B_F F2B_M
+  local quick=0 port db df dm F2B_B F2B_F F2B_M
+  [[ "${1:-}" == "--quick" ]] && quick=1
   if ! f2b_installed; then
     log "安装 fail2ban……"
     apt_install_pkgs fail2ban || { die_action "安装 fail2ban 失败（检查网络与软件源）"; return 1; }
@@ -3144,8 +3315,21 @@ f2b_apply() {
     warn "先确认 sshd -T 能跑（常见：/run/sshd 缺失，mkdir -p /run/sshd）"
     return 1
   fi
-  _f2b_prompt_params "$(f2b_param bantime 86400)" "$(f2b_param findtime 600)" "$(f2b_param maxretry 3)" \
-    || { warn "输入中断，未写入 ${JAIL}"; return 1; }
+  db="$(f2b_param bantime 86400)"
+  df="$(f2b_param findtime 600)"
+  dm="$(f2b_param maxretry 3)"
+  if (( quick )); then
+    printf '  推荐 fail2ban 参数：bantime=%ss / findtime=%ss / maxretry=%s 次\n' "${db}" "${df}" "${dm}"
+    if ask_yesno "使用以上默认参数（封禁 ${db}s / 窗口 ${df}s / 重试 ${dm} 次）？" y; then
+      F2B_B="${db}"; F2B_F="${df}"; F2B_M="${dm}"
+    else
+      _f2b_prompt_params "${db}" "${df}" "${dm}" \
+        || { warn "输入中断，未写入 ${JAIL}"; return 1; }
+    fi
+  else
+    _f2b_prompt_params "${db}" "${df}" "${dm}" \
+      || { warn "输入中断，未写入 ${JAIL}"; return 1; }
+  fi
   f2b_write_jail "${port}" "${F2B_B}" "${F2B_F}" "${F2B_M}" || return 1
   log "fail2ban sshd jail 已启用（端口 ${port} / ${F2B_M} 次 / ${F2B_B}s）"
   fail2ban-client status sshd
@@ -3832,7 +4016,7 @@ chk_warn()  { V_YEL=$((V_YEL+1)); V_LINES+=("[!] $*");  printf '  %s[!]%s %s\n' 
 
 _run_verify_body() {
   # 只读：全部结论来自当前系统状态，不从任何缓存推断历史端口/历史选择
-  local eff actual pwd_auth root_login allow_users jail_raw j_port cc disk_usage
+  local eff actual pwd_auth kbd_key kbd_auth root_login allow_users jail_raw j_port cc disk_usage
   V_RED=0; V_YEL=0; V_OK=0; V_LINES=()
 
   log "1804 VPS Setup 终检"
@@ -3847,9 +4031,12 @@ _run_verify_body() {
     chk_bad "sshd 实际端口无法读取（sshd -T 失败）"
   else
     pwd_auth="$(eff_val "${eff}" passwordauthentication)"
+    kbd_key="$(sshd_kbd_key "${eff}")"
+    kbd_auth="$(eff_val "${eff}" "${kbd_key}")"
     root_login="$(eff_val "${eff}" permitrootlogin)"
     chk_ok "sshd 实际端口 = ${actual}"
     if [[ "${pwd_auth}" == "no" ]]; then chk_ok "passwordauthentication = no"; else chk_bad "passwordauthentication = ${pwd_auth:-未知}（须为 no）"; fi
+    if [[ "${kbd_auth}" == "no" ]]; then chk_ok "${kbd_key} = no"; else chk_bad "${kbd_key} = ${kbd_auth:-未知}（须为 no）"; fi
     if [[ "${root_login}" == "no" ]]; then chk_ok "permitrootlogin = no"; else chk_bad "permitrootlogin = ${root_login:-未知}（须为 no）"; fi
   fi
 
@@ -4527,6 +4714,7 @@ do_standard_init() {
   install_missing_base || { flow_abort "必要包安装失败，未继续后续步骤"; return 1; }
   base_do_extra        || { flow_abort "可选工具安装失败，未继续后续步骤"; return 1; }
   ua_enable            || { flow_abort "自动安全更新启用失败，未继续后续步骤"; return 1; }
+  base_do_journald_init || warn "journald 日志上限配置未完成（可稍后回主菜单 2 项 6 重试），继续后续步骤"
   maybe_reboot
   ui_step_done 2 9 "系统更新与基础工具"
 
@@ -4545,12 +4733,30 @@ do_standard_init() {
     printf '  NTP： %s\n' "$(ui_badge ok "active")"; log "有效时区与 NTP 已满足"
   else
     printf '  NTP： %s\n' "$(ui_badge warn "未激活")"
-    warn "本程序不修改 NTP。可回主菜单 3（项 3）启用修复，或在另一个终端处理并检查 timedatectl。"
-    scr_pause "完成后按回车重新检测（Ctrl-C 中止）…"
-    ntp_active || { flow_abort "NTP 仍未 active，未继续后续步骤"; return 1; }
-    log "有效时区与 NTP 已达标"
+    if ask_yesno "检测到 NTP 未激活，是否直接调用内置流程启用 / 修复 NTP？" y; then
+      ntp_do_repair || true
+      if ntp_active; then
+        log "有效时区与 NTP 已达标"
+      else
+        warn "NTP 仍未激活；请在另一终端排查（systemctl status chrony / systemd-timesyncd && timedatectl）后重试。"
+        scr_pause "完成后按回车重新检测（Ctrl-C 中止）…"
+        ntp_active || { flow_abort "NTP 仍未 active，未继续后续步骤"; return 1; }
+        log "有效时区与 NTP 已达标"
+      fi
+    else
+      warn "已跳过自动修复。可在另一个终端处理并检查 timedatectl，或稍后回主菜单 3（项 3）启用修复。"
+      scr_pause "完成后按回车重新检测（Ctrl-C 中止）…"
+      ntp_active || { flow_abort "NTP 仍未 active，未继续后续步骤"; return 1; }
+      log "有效时区与 NTP 已达标"
+    fi
   fi
   cur_host="$(sys_hostname)"
+  if [[ -n "${cur_host}" && "${cur_host}" != "不可用" ]]; then
+    if ! ask_yesno "保持当前主机名 ${cur_host}？" y; then
+      hostname_do_set || true
+      cur_host="$(sys_hostname)"
+    fi
+  fi
   if [[ -z "${cur_host}" || "${cur_host}" == "不可用" ]]; then
     warn "无法读取当前主机名，跳过 ${HOSTS_FILE} 映射检查"
   elif hosts_has_hostname "${cur_host}"; then
@@ -4623,10 +4829,12 @@ do_standard_init() {
   fi
   cur="$(sshd_port)"
   [[ -n "${cur}" ]] || { flow_abort "无法读取当前 SSH 端口，未继续管理员登录验证"; return 1; }
+  detect_connect_host
   ui_gate_top "验证管理员密钥登录与 sudo"
   ui_gate_line "风险后果：未验证即进入第 5 步禁密码/限 AllowUsers 可能导致锁死。"
   ui_gate_line "必做动作：保持当前 root 会话开启，在新终端执行："
-  ui_gate_line "  ssh -o PreferredAuthentications=publickey -o PasswordAuthentication=no -p ${cur} ${ADMIN_USER}@<host>"
+  ui_gate_line "  ssh -o PreferredAuthentications=publickey -o PasswordAuthentication=no -p ${cur} ${ADMIN_USER}@${CONNECT_HOST_DISPLAY}"
+  [[ -n "${CONNECT_HOST_NOTE}" ]] && ui_gate_line "${CONNECT_HOST_NOTE}"
   ui_gate_line "  登录成功后执行 sudo -v，退出码为 0 才通过（sudo 密码非 SSH 密码）。"
   ui_gate_end
   ask_yesno "已用上述命令通过密钥登录，并以 sudo -v 验证 sudo？" n || { flow_abort "未确认密钥登录与 sudo 均可用，未继续 UFW/SSH 加固"; return 1; }
@@ -4652,7 +4860,7 @@ do_standard_init() {
   if f2b_installed && fail2ban-client status sshd >/dev/null 2>&1 && [[ "$(jail_val port)" == "$(sshd_port)" ]]; then
     log "fail2ban sshd jail 已就绪且端口一致（已满足）"
   else
-    f2b_apply || { flow_abort "fail2ban 未就绪或 jail 端口不一致，未继续后续步骤"; return 1; }
+    f2b_apply --quick || { flow_abort "fail2ban 未就绪或 jail 端口不一致，未继续后续步骤"; return 1; }
   fi
   ui_step_done 6 9 "fail2ban"
 
@@ -4693,7 +4901,7 @@ do_standard_init() {
   if command -v docker >/dev/null 2>&1; then
     log "Docker：已安装（$(docker_state)），跳过安装询问"
   else
-    printf '  %sDocker（可选）：%s将使用 LinuxMirrors 脚本安装（默认附加 --close-firewall false 保护 UFW）；docker 组权限等价 root。\n' "${C_D}" "${C_0}"
+    printf '  %sDocker（可选）：%s将使用 LinuxMirrors 脚本安装（默认附加 --close-firewall false 保护 UFW）；docker 组权限等价 root；容器 -p 端口映射默认绕过 UFW 暴露公网，仅本机访问务必绑 127.0.0.1（如 -p 127.0.0.1:8080:80）。\n' "${C_D}" "${C_0}"
     if ask_yesno "是否现在安装 / 配置 Docker（默认跳过，也可稍后在主菜单 2 → 项 7 操作）？" n; then
       base_do_docker || warn "Docker 安装/配置未完成或 UFW 复查异常（见上方提示），继续终检"
     else
@@ -4712,7 +4920,7 @@ do_standard_init() {
 # ============ 主菜单 ============
 draw_main_menu() {
   local eff sshp keys admin_ok=0 f2b_ready=0 ua_ok=0
-  local todo_cnt=0 ssh_todo=0 ufw_todo=0 e_pwd e_root
+  local todo_cnt=0 ssh_todo=0 ufw_todo=0 e_pwd e_root e_kbd kbd_key
   local st_ssh st_ufw st_adm st_key st_f2b st_swap st_bbr st_ua
   local fw_s swap_s cc init_label hint_2="" hint_4="" hint_5="" hint_6=""
   eff="$(ssh_eff)"
@@ -4757,11 +4965,13 @@ draw_main_menu() {
 
   e_pwd="$(eff_val "${eff}" passwordauthentication)"
   e_root="$(eff_val "${eff}" permitrootlogin)"
+  kbd_key="$(sshd_kbd_key "${eff}")"
+  e_kbd="$(eff_val "${eff}" "${kbd_key}")"
   if (( ! ua_ok )); then todo_cnt=$((todo_cnt + 1)); hint_2="  ${C_D}[自动更新未启]${C_0}"; fi
   if ! { (( admin_ok )) && [[ "${keys}" -gt 0 ]]; }; then
     todo_cnt=$((todo_cnt + 1)); hint_4="  ${C_D}[待配置]${C_0}"
   fi
-  if [[ -z "${sshp}" || "${e_pwd}" != "no" || "${e_root}" != "no" ]]; then
+  if [[ -z "${sshp}" || "${e_pwd}" != "no" || "${e_root}" != "no" || ( -n "${eff}" && "${e_kbd}" != "no" ) ]]; then
     todo_cnt=$((todo_cnt + 1)); ssh_todo=1
   fi
   if [[ "${fw_s}" != "active" ]]; then

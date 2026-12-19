@@ -21,7 +21,7 @@ BBR_CONF="${TEST_TMP}/99-bbr.conf"
 GAI_CONF="${TEST_TMP}/gai.conf"
 UA_FILE="${TEST_TMP}/20auto-upgrades"
 
-make_mock_bin sshd '[[ "${1:-}" == "-T" ]] && printf "port 22222\npermitrootlogin no\npasswordauthentication no\npubkeyauthentication yes\nallowusers alice\nmaxauthtries 3\n"'
+make_mock_bin sshd '[[ "${1:-}" == "-T" ]] && printf "port 22222\npermitrootlogin no\npasswordauthentication no\nkbdinteractiveauthentication no\npubkeyauthentication yes\nallowusers alice\nmaxauthtries 3\n"'
 make_mock_bin ufw '[[ "${1:-}" == "status" ]] && printf "Status: active\nDefault: deny (incoming), allow (outgoing), disabled (routed)\n[ 1] 22222/tcp                  ALLOW IN    Anywhere\n"'
 make_mock_bin id '
 case "${1:-}" in
@@ -369,7 +369,7 @@ assert_contains_all "${out_todo_plain}" "未达标态主菜单" "标准初始化
 # 恢复达标 mock
 ADMIN_USER="${SAVED_ADMIN}"
 mv "${UA_FILE}.bak" "${UA_FILE}"
-make_mock_bin sshd '[[ "${1:-}" == "-T" ]] && printf "port 22222\npermitrootlogin no\npasswordauthentication no\npubkeyauthentication yes\nallowusers alice\nmaxauthtries 3\n"'
+make_mock_bin sshd '[[ "${1:-}" == "-T" ]] && printf "port 22222\npermitrootlogin no\npasswordauthentication no\nkbdinteractiveauthentication no\npubkeyauthentication yes\nallowusers alice\nmaxauthtries 3\n"'
 make_mock_bin ufw '[[ "${1:-}" == "status" ]] && printf "Status: active\nDefault: deny (incoming), allow (outgoing), disabled (routed)\n[ 1] 22222/tcp                  ALLOW IN    Anywhere\n"'
 make_mock_bin fail2ban-client 'printf "Status for the jail: sshd\nCurrently banned: 0\n"'
 

@@ -1,7 +1,7 @@
 # ============ 主菜单 ============
 draw_main_menu() {
   local eff sshp keys admin_ok=0 f2b_ready=0 ua_ok=0
-  local todo_cnt=0 ssh_todo=0 ufw_todo=0 e_pwd e_root
+  local todo_cnt=0 ssh_todo=0 ufw_todo=0 e_pwd e_root e_kbd kbd_key
   local st_ssh st_ufw st_adm st_key st_f2b st_swap st_bbr st_ua
   local fw_s swap_s cc init_label hint_2="" hint_4="" hint_5="" hint_6=""
   eff="$(ssh_eff)"
@@ -46,11 +46,13 @@ draw_main_menu() {
 
   e_pwd="$(eff_val "${eff}" passwordauthentication)"
   e_root="$(eff_val "${eff}" permitrootlogin)"
+  kbd_key="$(sshd_kbd_key "${eff}")"
+  e_kbd="$(eff_val "${eff}" "${kbd_key}")"
   if (( ! ua_ok )); then todo_cnt=$((todo_cnt + 1)); hint_2="  ${C_D}[自动更新未启]${C_0}"; fi
   if ! { (( admin_ok )) && [[ "${keys}" -gt 0 ]]; }; then
     todo_cnt=$((todo_cnt + 1)); hint_4="  ${C_D}[待配置]${C_0}"
   fi
-  if [[ -z "${sshp}" || "${e_pwd}" != "no" || "${e_root}" != "no" ]]; then
+  if [[ -z "${sshp}" || "${e_pwd}" != "no" || "${e_root}" != "no" || ( -n "${eff}" && "${e_kbd}" != "no" ) ]]; then
     todo_cnt=$((todo_cnt + 1)); ssh_todo=1
   fi
   if [[ "${fw_s}" != "active" ]]; then

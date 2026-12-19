@@ -188,11 +188,13 @@ assert_eq "${CAP_RC}" "1" "启用后仍未 active 时 ntp_do_repair 返回 1"
 assert_contains_all "${CAP_OUT}" "ntp_do_repair 失败" "仍显示 NTP 未 active" "容器环境"
 unset NTP_FAIL_CONTAINER
 
-# 2e. 标准初始化第 3 步保持不自动修改 NTP/主机名语义，且包含 hosts 映射缺口检查与确认同步
+# 2e. 标准初始化第 3 步显式询问后可选复用 ntp_do_repair 与 hostname_do_set，且包含 hosts 映射缺口检查与确认同步
 init_body="$(sed -n '/^do_standard_init()/,/^}/p' "${REPO_ROOT}/00-tui.sh")"
-assert_contains_all "${init_body}" "do_standard_init" "本程序不修改 NTP" "hosts_has_hostname" "hostname_sync_hosts"
-assert_not_contains "${init_body}" "ntp_do_repair" "标准初始化第 3 步绝不自动调用 ntp_do_repair"
-assert_not_contains "${init_body}" "hostname_do_set" "标准初始化第 3 步绝不自动调用 hostname_do_set"
+assert_contains_all "${init_body}" "do_standard_init" "hosts_has_hostname" "hostname_sync_hosts"
+assert_contains "${init_body}" "是否直接调用内置流程启用 / 修复 NTP？" "标准初始化第 3 步显式询问是否启用/修复 NTP"
+assert_contains "${init_body}" "ntp_do_repair" "标准初始化第 3 步确认后可复用 ntp_do_repair"
+assert_contains "${init_body}" "保持当前主机名" "标准初始化第 3 步显式询问是否保持当前主机名"
+assert_contains "${init_body}" "hostname_do_set" "标准初始化第 3 步选 n 后可复用 hostname_do_set"
 assert_contains "${init_body}" "保持当前时区" "标准初始化第 3 步提供保持/修改当前时区询问"
 assert_contains "${init_body}" "timezone_do_set" "标准初始化第 3 步可复用 timezone_do_set 修改时区"
 

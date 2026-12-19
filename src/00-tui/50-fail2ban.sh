@@ -36,7 +36,8 @@ _f2b_prompt_params() {   # 读取 F2B_B / F2B_F / F2B_M
 }
 
 f2b_apply() {
-  local port F2B_B F2B_F F2B_M
+  local quick=0 port db df dm F2B_B F2B_F F2B_M
+  [[ "${1:-}" == "--quick" ]] && quick=1
   if ! f2b_installed; then
     log "安装 fail2ban……"
     apt_install_pkgs fail2ban || { die_action "安装 fail2ban 失败（检查网络与软件源）"; return 1; }
@@ -47,8 +48,21 @@ f2b_apply() {
     warn "先确认 sshd -T 能跑（常见：/run/sshd 缺失，mkdir -p /run/sshd）"
     return 1
   fi
-  _f2b_prompt_params "$(f2b_param bantime 86400)" "$(f2b_param findtime 600)" "$(f2b_param maxretry 3)" \
-    || { warn "输入中断，未写入 ${JAIL}"; return 1; }
+  db="$(f2b_param bantime 86400)"
+  df="$(f2b_param findtime 600)"
+  dm="$(f2b_param maxretry 3)"
+  if (( quick )); then
+    printf '  推荐 fail2ban 参数：bantime=%ss / findtime=%ss / maxretry=%s 次\n' "${db}" "${df}" "${dm}"
+    if ask_yesno "使用以上默认参数（封禁 ${db}s / 窗口 ${df}s / 重试 ${dm} 次）？" y; then
+      F2B_B="${db}"; F2B_F="${df}"; F2B_M="${dm}"
+    else
+      _f2b_prompt_params "${db}" "${df}" "${dm}" \
+        || { warn "输入中断，未写入 ${JAIL}"; return 1; }
+    fi
+  else
+    _f2b_prompt_params "${db}" "${df}" "${dm}" \
+      || { warn "输入中断，未写入 ${JAIL}"; return 1; }
+  fi
   f2b_write_jail "${port}" "${F2B_B}" "${F2B_F}" "${F2B_M}" || return 1
   log "fail2ban sshd jail 已启用（端口 ${port} / ${F2B_M} 次 / ${F2B_B}s）"
   fail2ban-client status sshd

@@ -9,7 +9,7 @@ chk_warn()  { V_YEL=$((V_YEL+1)); V_LINES+=("[!] $*");  printf '  %s[!]%s %s\n' 
 
 _run_verify_body() {
   # 只读：全部结论来自当前系统状态，不从任何缓存推断历史端口/历史选择
-  local eff actual pwd_auth root_login allow_users jail_raw j_port cc disk_usage
+  local eff actual pwd_auth kbd_key kbd_auth root_login allow_users jail_raw j_port cc disk_usage
   V_RED=0; V_YEL=0; V_OK=0; V_LINES=()
 
   log "1804 VPS Setup 终检"
@@ -24,9 +24,12 @@ _run_verify_body() {
     chk_bad "sshd 实际端口无法读取（sshd -T 失败）"
   else
     pwd_auth="$(eff_val "${eff}" passwordauthentication)"
+    kbd_key="$(sshd_kbd_key "${eff}")"
+    kbd_auth="$(eff_val "${eff}" "${kbd_key}")"
     root_login="$(eff_val "${eff}" permitrootlogin)"
     chk_ok "sshd 实际端口 = ${actual}"
     if [[ "${pwd_auth}" == "no" ]]; then chk_ok "passwordauthentication = no"; else chk_bad "passwordauthentication = ${pwd_auth:-未知}（须为 no）"; fi
+    if [[ "${kbd_auth}" == "no" ]]; then chk_ok "${kbd_key} = no"; else chk_bad "${kbd_key} = ${kbd_auth:-未知}（须为 no）"; fi
     if [[ "${root_login}" == "no" ]]; then chk_ok "permitrootlogin = no"; else chk_bad "permitrootlogin = ${root_login:-未知}（须为 no）"; fi
   fi
 
@@ -704,6 +707,7 @@ do_standard_init() {
   install_missing_base || { flow_abort "必要包安装失败，未继续后续步骤"; return 1; }
   base_do_extra        || { flow_abort "可选工具安装失败，未继续后续步骤"; return 1; }
   ua_enable            || { flow_abort "自动安全更新启用失败，未继续后续步骤"; return 1; }
+  base_do_journald_init || warn "journald 日志上限配置未完成（可稍后回主菜单 2 项 6 重试），继续后续步骤"
   maybe_reboot
   ui_step_done 2 9 "系统更新与基础工具"
 
@@ -722,12 +726,30 @@ do_standard_init() {
     printf '  NTP： %s\n' "$(ui_badge ok "active")"; log "有效时区与 NTP 已满足"
   else
     printf '  NTP： %s\n' "$(ui_badge warn "未激活")"
-    warn "本程序不修改 NTP。可回主菜单 3（项 3）启用修复，或在另一个终端处理并检查 timedatectl。"
-    scr_pause "完成后按回车重新检测（Ctrl-C 中止）…"
-    ntp_active || { flow_abort "NTP 仍未 active，未继续后续步骤"; return 1; }
-    log "有效时区与 NTP 已达标"
+    if ask_yesno "检测到 NTP 未激活，是否直接调用内置流程启用 / 修复 NTP？" y; then
+      ntp_do_repair || true
+      if ntp_active; then
+        log "有效时区与 NTP 已达标"
+      else
+        warn "NTP 仍未激活；请在另一终端排查（systemctl status chrony / systemd-timesyncd && timedatectl）后重试。"
+        scr_pause "完成后按回车重新检测（Ctrl-C 中止）…"
+        ntp_active || { flow_abort "NTP 仍未 active，未继续后续步骤"; return 1; }
+        log "有效时区与 NTP 已达标"
+      fi
+    else
+      warn "已跳过自动修复。可在另一个终端处理并检查 timedatectl，或稍后回主菜单 3（项 3）启用修复。"
+      scr_pause "完成后按回车重新检测（Ctrl-C 中止）…"
+      ntp_active || { flow_abort "NTP 仍未 active，未继续后续步骤"; return 1; }
+      log "有效时区与 NTP 已达标"
+    fi
   fi
   cur_host="$(sys_hostname)"
+  if [[ -n "${cur_host}" && "${cur_host}" != "不可用" ]]; then
+    if ! ask_yesno "保持当前主机名 ${cur_host}？" y; then
+      hostname_do_set || true
+      cur_host="$(sys_hostname)"
+    fi
+  fi
   if [[ -z "${cur_host}" || "${cur_host}" == "不可用" ]]; then
     warn "无法读取当前主机名，跳过 ${HOSTS_FILE} 映射检查"
   elif hosts_has_hostname "${cur_host}"; then
@@ -800,10 +822,12 @@ do_standard_init() {
   fi
   cur="$(sshd_port)"
   [[ -n "${cur}" ]] || { flow_abort "无法读取当前 SSH 端口，未继续管理员登录验证"; return 1; }
+  detect_connect_host
   ui_gate_top "验证管理员密钥登录与 sudo"
   ui_gate_line "风险后果：未验证即进入第 5 步禁密码/限 AllowUsers 可能导致锁死。"
   ui_gate_line "必做动作：保持当前 root 会话开启，在新终端执行："
-  ui_gate_line "  ssh -o PreferredAuthentications=publickey -o PasswordAuthentication=no -p ${cur} ${ADMIN_USER}@<host>"
+  ui_gate_line "  ssh -o PreferredAuthentications=publickey -o PasswordAuthentication=no -p ${cur} ${ADMIN_USER}@${CONNECT_HOST_DISPLAY}"
+  [[ -n "${CONNECT_HOST_NOTE}" ]] && ui_gate_line "${CONNECT_HOST_NOTE}"
   ui_gate_line "  登录成功后执行 sudo -v，退出码为 0 才通过（sudo 密码非 SSH 密码）。"
   ui_gate_end
   ask_yesno "已用上述命令通过密钥登录，并以 sudo -v 验证 sudo？" n || { flow_abort "未确认密钥登录与 sudo 均可用，未继续 UFW/SSH 加固"; return 1; }
@@ -829,7 +853,7 @@ do_standard_init() {
   if f2b_installed && fail2ban-client status sshd >/dev/null 2>&1 && [[ "$(jail_val port)" == "$(sshd_port)" ]]; then
     log "fail2ban sshd jail 已就绪且端口一致（已满足）"
   else
-    f2b_apply || { flow_abort "fail2ban 未就绪或 jail 端口不一致，未继续后续步骤"; return 1; }
+    f2b_apply --quick || { flow_abort "fail2ban 未就绪或 jail 端口不一致，未继续后续步骤"; return 1; }
   fi
   ui_step_done 6 9 "fail2ban"
 
@@ -870,7 +894,7 @@ do_standard_init() {
   if command -v docker >/dev/null 2>&1; then
     log "Docker：已安装（$(docker_state)），跳过安装询问"
   else
-    printf '  %sDocker（可选）：%s将使用 LinuxMirrors 脚本安装（默认附加 --close-firewall false 保护 UFW）；docker 组权限等价 root。\n' "${C_D}" "${C_0}"
+    printf '  %sDocker（可选）：%s将使用 LinuxMirrors 脚本安装（默认附加 --close-firewall false 保护 UFW）；docker 组权限等价 root；容器 -p 端口映射默认绕过 UFW 暴露公网，仅本机访问务必绑 127.0.0.1（如 -p 127.0.0.1:8080:80）。\n' "${C_D}" "${C_0}"
     if ask_yesno "是否现在安装 / 配置 Docker（默认跳过，也可稍后在主菜单 2 → 项 7 操作）？" n; then
       base_do_docker || warn "Docker 安装/配置未完成或 UFW 复查异常（见上方提示），继续终检"
     else

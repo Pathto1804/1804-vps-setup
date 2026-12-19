@@ -15,6 +15,7 @@ HARD="${SSHD_D}/01-hardening.conf"
 UA_FILE="${TEST_TMP}/etc/apt/apt.conf.d/20auto-upgrades"
 JAIL="${TEST_TMP}/etc/fail2ban/jail.local"
 HOSTS_FILE="${TEST_TMP}/etc/hosts"
+JOURNALD_LIMIT_CONF="${TEST_TMP}/etc/systemd/journald.conf.d/99-limit.conf"
 REPORT="${TEST_TMP}/root/vps-init-report.md"
 HOME_ALICE="${TEST_TMP}/home/alice"
 HOME_DEPLOY="${TEST_TMP}/home/deploy"
@@ -52,23 +53,33 @@ export TEST_TMP SSHD_CFG SSHD_D HARD UFW_STATE_DIR SS_LISTEN_FILE SSHD_OVERRIDE_
 make_mock_bin sshd '
 [[ "${1:-}" == "-t" ]] && exit 0
 if [[ "${1:-}" == "-T" ]]; then
-  port=22 root_l=yes pwd_a=yes pub_a=yes max_t=6 au=""
+  port=22 root_l=yes pwd_a=yes kbd_a=yes pub_a=yes max_t=6 au=""
+  kbd_key="kbdinteractiveauthentication"
+  if [[ -n "${MOCK_OLD_OPENSSH:-}" ]]; then kbd_key="challengeresponseauthentication"; fi
   if [[ -f "${HARD}" ]]; then
     while IFS= read -r line; do
       case "${line}" in
         Port\ *) port="${line#Port }" ;; PermitRootLogin\ *) root_l="${line#PermitRootLogin }" ;;
-        PasswordAuthentication\ *) pwd_a="${line#PasswordAuthentication }" ;; PubkeyAuthentication\ *) pub_a="${line#PubkeyAuthentication }" ;;
+        PasswordAuthentication\ *) pwd_a="${line#PasswordAuthentication }" ;;
+        KbdInteractiveAuthentication\ *) kbd_a="${line#KbdInteractiveAuthentication }" ;;
+        ChallengeResponseAuthentication\ *) kbd_a="${line#ChallengeResponseAuthentication }" ;;
+        PubkeyAuthentication\ *) pub_a="${line#PubkeyAuthentication }" ;;
         AllowUsers\ *) au="${line#AllowUsers }" ;; MaxAuthTries\ *) max_t="${line#MaxAuthTries }" ;;
       esac
     done < "${HARD}"
   fi
   if [[ -s "${SSHD_OVERRIDE_FILE}" ]]; then
     while IFS= read -r ov; do
-      case "${ov}" in passwordauthentication=*) pwd_a="${ov#passwordauthentication=}" ;; permitrootlogin=*) root_l="${ov#permitrootlogin=}" ;; esac
+      case "${ov}" in
+        passwordauthentication=*) pwd_a="${ov#passwordauthentication=}" ;;
+        kbdinteractiveauthentication=*) kbd_a="${ov#kbdinteractiveauthentication=}" ;;
+        challengeresponseauthentication=*) kbd_a="${ov#challengeresponseauthentication=}" ;;
+        permitrootlogin=*) root_l="${ov#permitrootlogin=}" ;;
+      esac
     done < "${SSHD_OVERRIDE_FILE}"
   fi
   [[ -z "${au}" && -s "${SSHD_EXTRA_AU_FILE}" ]] && au="$(cat "${SSHD_EXTRA_AU_FILE}")"
-  printf "port %s\npermitrootlogin %s\npasswordauthentication %s\npubkeyauthentication %s\nmaxauthtries %s\n" "${port}" "${root_l}" "${pwd_a}" "${pub_a}" "${max_t}"
+  printf "port %s\npermitrootlogin %s\npasswordauthentication %s\n%s %s\npubkeyauthentication %s\nmaxauthtries %s\n" "${port}" "${root_l}" "${pwd_a}" "${kbd_key}" "${kbd_a}" "${pub_a}" "${max_t}"
   [[ -n "${au}" ]] && printf "allowusers %s\n" "${au}" || true
 fi'
 make_mock_bin ss 'printf "State Recv-Q Send-Q Local Address:Port Peer Address:Port\nLISTEN 0 128 0.0.0.0:%s 0.0.0.0:*\n" "$(cat "${SS_LISTEN_FILE}")"'
@@ -215,9 +226,13 @@ exit 0
 '
 printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' > "${UA_FILE}"
 
+systemd_present() { return 0; }
+make_mock_bin journalctl '[[ "${1:-}" == "--disk-usage" ]] && echo "Archived and active journals take up 24.0M in the file system."; exit 0'
+rm -f -- "${JOURNALD_LIMIT_CONF}"
 # shellcheck disable=SC2034
 ADMIN_USER=""
-run_cap act do_standard_init <<< $'n\ny\nnone\ny\n1\ny\n'
+# 输入序列：换源=n | Snapshot=y | 可选工具=none | journald=y | 保持时区=y | 保持主机名=y | 选用户=1(alice)
+run_cap act do_standard_init <<< $'n\ny\nnone\ny\ny\ny\n1\ny\n'
 assert_eq "${CAP_RC}" "1" "第 4 步现有 AllowUsers 未包含管理员时中止"
 assert_contains "${CAP_OUT}" "未包含 alice" "应提示 AllowUsers 未包含 alice"
 : > "${SSHD_EXTRA_AU_FILE}"
@@ -230,22 +245,25 @@ bantime = 86400
 findtime = 600
 maxretry = 3
 EOF
-rm -f -- "${REPORT}"
+rm -f -- "${REPORT}" "${JOURNALD_LIMIT_CONF}"
 # shellcheck disable=SC2034
 ADMIN_USER=""
 # 输入序列：
-# 换源=n | Snapshot=y | 可选工具=none | 第4步选用户=1(alice) | 第4步闸门=y
+# 换源=n | Snapshot=y | 可选工具=none | journald=y(100M) | 保持时区=y | 保持主机名=y
+# 第4步选用户=1(alice) | 第4步闸门=y
 # 第5步目标端口=23456 | 80/443=n | 额外端口="" | 闸门二=y | BBR=n | Docker=n
 SAVED_PATH_INIT="${PATH}"
 NARROW_INIT_BIN="${TEST_TMP}/narrow_init_bin"
 make_narrow_bin "${NARROW_INIT_BIN}" bash awk sed grep tr cat mkdir mv rm chmod cp cmp find sort tail head wc basename dirname mktemp date nproc free df seq sleep cut id getent
 export PATH="${MOCK_BIN}:${NARROW_INIT_BIN}"
-run_cap act do_standard_init <<< $'n\ny\nnone\ny\n1\ny\n23456\nn\n\ny\nn\nn\n'
+run_cap act do_standard_init <<< $'n\ny\nnone\ny\ny\ny\n1\ny\n23456\nn\n\ny\nn\nn\n'
 export PATH="${SAVED_PATH_INIT}"
 assert_eq "${CAP_RC}" "0" "do_standard_init 全流程打桩走通返回 0"
 assert_contains "${CAP_OUT}" "跳过重复闸门" "单用户标准初始化第 5 步应跳过重复密钥闸门"
 assert_contains "${CAP_OUT}" "跳过 Docker 安装" "第 9 步未安装 Docker 时应询问并支持跳过"
+assert_rc 0 grep -qxF "SystemMaxUse=100M" "${JOURNALD_LIMIT_CONF}"
 assert_rc 0 grep -qxF "Port 23456" "${HARD}"
+assert_rc 0 grep -qxF "KbdInteractiveAuthentication no" "${HARD}"
 assert_rc 0 grep -qxF "AllowUsers alice" "${HARD}"
 assert_rc 1 grep -qxF "22/tcp" "${UFW_STATE_DIR}/rules"
 assert_rc 0 grep -qxF "23456/tcp" "${UFW_STATE_DIR}/rules"

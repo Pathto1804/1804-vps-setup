@@ -175,6 +175,105 @@ sshd_port() {   # sshd_port [ssh_eff输出]：sshd 实际生效端口；读不�
   printf '%s' "${p}"
 }
 
+sshd_kbd_key() {   # sshd_kbd_key [ssh_eff输出]：按 OpenSSH 版本返回键盘交互认证键名（小写）
+  local eff="${1-}"
+  if printf '%s\n' "${eff}" | tr -d '\r' | grep -qiE '^kbdinteractiveauthentication[[:space:]]'; then
+    printf 'kbdinteractiveauthentication'
+  elif printf '%s\n' "${eff}" | tr -d '\r' | grep -qiE '^challengeresponseauthentication[[:space:]]'; then
+    printf 'challengeresponseauthentication'
+  else
+    printf 'kbdinteractiveauthentication'
+  fi
+}
+
+sshd_kbd_directive() {   # sshd_kbd_directive [ssh_eff输出]：返回 sshd 配置指令名（CamelCase）
+  if [[ "$(sshd_kbd_key "${1-}")" == "challengeresponseauthentication" ]]; then
+    printf 'ChallengeResponseAuthentication'
+  else
+    printf 'KbdInteractiveAuthentication'
+  fi
+}
+
+ip_is_private() {   # ip_is_private <ip>：判断是否为私网/回环/链路本地/CGNAT/ULA 地址（非公网返回 0）
+  local ip="${1:-}" low first a b
+  [[ -n "${ip}" ]] || return 1
+  if v_ipv4 "${ip}" >/dev/null 2>&1; then
+    IFS=. read -r a b _ _ <<< "${ip}"
+    a=$((10#${a})); b=$((10#${b}))
+    (( a == 0 || a == 10 || a == 127 )) && return 0
+    (( a == 169 && b == 254 )) && return 0
+    (( a == 172 && b >= 16 && b <= 31 )) && return 0
+    (( a == 192 && b == 168 )) && return 0
+    (( a == 100 && b >= 64 && b <= 127 )) && return 0
+    return 1
+  fi
+  if v_ipv6 "${ip}" >/dev/null 2>&1; then
+    low="${ip,,}"
+    [[ "${low}" == "::1" || "${low}" == "::" ]] && return 0
+    first="${low%%:*}"
+    [[ "${first}" =~ ^fe[89ab][0-9a-f]$ ]] && return 0
+    [[ "${first}" =~ ^f[cd][0-9a-f]{2}$ ]] && return 0
+    return 1
+  fi
+  return 1
+}
+
+detect_connect_host() {   # 纯本地探测 SSH 连接地址（严禁调用外网 API），写入 CONNECT_HOST_DISPLAY / CONNECT_HOST_NOTE
+  local ip="" cand="" out=""
+  CONNECT_HOST_DISPLAY="<host>"
+  CONNECT_HOST_NOTE=""
+
+  if [[ -n "${SSH_CONNECTION:-}" ]]; then
+    read -r _ _ cand _ <<< "${SSH_CONNECTION}"
+    if v_ip "${cand}" >/dev/null 2>&1; then
+      ip="${cand}"
+    fi
+  fi
+
+  if [[ -z "${ip}" ]] && command -v ip >/dev/null 2>&1; then
+    out="$(LC_ALL=C ip -4 route get 1.1.1.1 2>/dev/null | tr -d '\r')" || true
+    cand="$(awk '{for(i=1;i<NF;i++) if($i=="src" && !s) s=$(i+1)} END{print s}' <<<"${out}")" || true
+    if [[ -n "${cand}" ]] && v_ip "${cand}" >/dev/null 2>&1; then
+      ip="${cand}"
+    fi
+  fi
+
+  if [[ -z "${ip}" ]] && command -v ip >/dev/null 2>&1; then
+    out="$(LC_ALL=C ip -o -4 addr show scope global 2>/dev/null | tr -d '\r')" || true
+    cand="$(awk '{for(i=1;i<NF;i++) if($i=="inet"){a=$(i+1); sub(/\/.*/,"",a); if(!s) s=a}} END{print s}' <<<"${out}")" || true
+    if [[ -n "${cand}" ]] && v_ip "${cand}" >/dev/null 2>&1; then
+      ip="${cand}"
+    fi
+  fi
+
+  if [[ -z "${ip}" ]] && command -v ip >/dev/null 2>&1; then
+    out="$(LC_ALL=C ip -6 route get 2606:4700:4700::1111 2>/dev/null | tr -d '\r')" || true
+    cand="$(awk '{for(i=1;i<NF;i++) if($i=="src" && !s) s=$(i+1)} END{print s}' <<<"${out}")" || true
+    if [[ -n "${cand}" ]] && v_ip "${cand}" >/dev/null 2>&1; then
+      ip="${cand}"
+    fi
+  fi
+
+  if [[ -z "${ip}" ]] && command -v ip >/dev/null 2>&1; then
+    out="$(LC_ALL=C ip -o -6 addr show scope global 2>/dev/null | tr -d '\r')" || true
+    cand="$(awk '{for(i=1;i<NF;i++) if($i=="inet6"){a=$(i+1); sub(/\/.*/,"",a); if(!s) s=a}} END{print s}' <<<"${out}")" || true
+    if [[ -n "${cand}" ]] && v_ip "${cand}" >/dev/null 2>&1; then
+      ip="${cand}"
+    fi
+  fi
+
+  if [[ -z "${ip}" ]]; then
+    return 0
+  fi
+  if ip_is_private "${ip}"; then
+    CONNECT_HOST_DISPLAY="<host>"
+    CONNECT_HOST_NOTE="检测到本机内网地址 ${ip}，NAT/VPC 机型请将 <host> 替换为云平台公网 IP"
+  else
+    CONNECT_HOST_DISPLAY="${ip}"
+    CONNECT_HOST_NOTE=""
+  fi
+}
+
 rand_port() { shuf -i 10000-65535 -n 1 2>/dev/null || printf '%s' 54321; }
 
 ss_listen_ports() {   # 监听端口的本地地址列（如 0.0.0.0:2222）
