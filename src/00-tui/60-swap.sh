@@ -1,6 +1,8 @@
 # ============ 模块 7：Swap（子 shell 内运行，选项与 trap 不外泄） ============
 SWAP_FSTAB="/etc/fstab"
 SWAP_SYSCTL_CONF="/etc/sysctl.d/99-swappiness.conf"
+SWAP_PROC_SWAPS="${SWAP_PROC_SWAPS:-/proc/swaps}"
+MEMINFO_FILE="${MEMINFO_FILE:-/proc/meminfo}"
 SWAP_SWAPPINESS_RE='^([0-9]|[1-9][0-9]|100)$'
 SWAP_MIN_MB=64
 SWAP_WARN_FREE_MB=2048
@@ -44,11 +46,78 @@ swap_get_mem_mb()     { LC_ALL=C free -m | awk '/^Mem:/{print $2}'; }
 swap_get_mem_h()      { LC_ALL=C free -h | awk '/^Mem:/{print $2}'; }
 swap_get_swappiness() { sysctl -n vm.swappiness 2>/dev/null || echo '?'; }
 swap_get_swappiness_default() { local v; v=$(swap_get_swappiness); [[ "${v}" =~ ^[0-9]+$ ]] && echo "${v}" || echo 10; }
-swap_active_files()   { awk 'NR>1 && $2=="file"{print $1}' /proc/swaps; }
-swap_is_active()      { awk -v p="$1" 'NR>1 && $2=="file" && $1==p{f=1} END{exit (f?0:1)}' /proc/swaps; }
+swap_active_files()   { [[ -r "${SWAP_PROC_SWAPS}" ]] && awk 'NR>1 && $2=="file"{print $1}' "${SWAP_PROC_SWAPS}"; return 0; }
+swap_is_active()      { [[ -r "${SWAP_PROC_SWAPS}" ]] && awk -v p="$1" 'NR>1 && $2=="file" && $1==p{f=1} END{exit (f?0:1)}' "${SWAP_PROC_SWAPS}"; }
+swap_zram_devices()   { [[ -r "${SWAP_PROC_SWAPS}" ]] && awk 'NR>1 && $1 ~ /^\/dev\/zram/{print $1}' "${SWAP_PROC_SWAPS}" 2>/dev/null || true; }
 swap_show_free_h()    { free -h | sed -n '1,3p' | sed 's/^/  /'; }
 swap_get_fstype_of()  { findmnt -n -o FSTYPE "$1" 2>/dev/null; }
 swap_get_avail_mb()   { df -BM --output=avail "$1" | awk 'NR==2{gsub(/M$/,"");print}'; }
+_swap_fs_id() {
+  local target="$1" id=""
+  id="$(df -P "${target}" 2>/dev/null | awk 'NR==2{print $1}')" || true
+  if [[ -z "${id}" ]] && command -v stat >/dev/null 2>&1; then
+    id="$(stat -c %d "${target}" 2>/dev/null || true)"
+  fi
+  printf '%s' "${id}"
+}
+_swap_file_size_mb() {
+  local p="$1" kb="" bytes=""
+  if [[ -r "${SWAP_PROC_SWAPS}" ]]; then
+    kb="$(awk -v p="${p}" 'NR>1 && $1==p{print $3; found=1} END{if(!found) print ""}' "${SWAP_PROC_SWAPS}" 2>/dev/null || true)"
+  fi
+  if [[ "${kb}" =~ ^[0-9]+$ ]] && (( kb > 0 )); then
+    printf '%s' "$(( (kb + 1023) / 1024 ))"
+    return 0
+  fi
+  if [[ -f "${p}" ]] && command -v stat >/dev/null 2>&1; then
+    bytes="$(stat -c %s "${p}" 2>/dev/null || true)"
+    if [[ "${bytes}" =~ ^[0-9]+$ ]] && (( bytes > 0 )); then
+      printf '%s' "$(( (bytes + 1048575) / 1048576 ))"
+      return 0
+    fi
+  fi
+  printf '0'
+}
+_swap_used_mb() {
+  local p="$1" kb="" mb=""
+  if [[ -r "${SWAP_PROC_SWAPS}" ]]; then
+    kb="$(awk -v p="${p}" 'NR>1 && $1==p{print $4; found=1} END{if(!found) print ""}' "${SWAP_PROC_SWAPS}" 2>/dev/null || true)"
+  fi
+  if [[ "${kb}" =~ ^[0-9]+$ ]]; then
+    (( kb > 0 )) && printf '%s' "$(( (kb + 1023) / 1024 ))" || printf '0'
+    return 0
+  fi
+  mb="$(LC_ALL=C free -m 2>/dev/null | awk '/^Swap:/{print $3}' || true)"
+  [[ "${mb}" =~ ^[0-9]+$ ]] && printf '%s' "${mb}" || printf '0'
+}
+_swap_mem_avail_mb() {
+  local kb="" mb=""
+  if [[ -r "${MEMINFO_FILE}" ]]; then
+    kb="$(awk '/^MemAvailable:/{print $2; found=1} END{if(!found) print ""}' "${MEMINFO_FILE}" 2>/dev/null || true)"
+  fi
+  if [[ "${kb}" =~ ^[0-9]+$ ]]; then
+    printf '%s' "$(( kb / 1024 ))"
+    return 0
+  fi
+  mb="$(LC_ALL=C free -m 2>/dev/null | awk '/^Mem:/{if(NF>=7) print $7; else print $4}' || true)"
+  [[ "${mb}" =~ ^[0-9]+$ ]] && printf '%s' "${mb}" || printf '0'
+}
+_swap_check_oom_risk() {
+  local p="$1" used_mb avail_mem_mb rem_mb
+  used_mb="$(_swap_used_mb "${p}")"
+  avail_mem_mb="$(_swap_mem_avail_mb)"
+  if (( used_mb > 0 )) && (( used_mb >= avail_mem_mb || avail_mem_mb - used_mb < 128 )); then
+    rem_mb=$(( avail_mem_mb - used_mb ))
+    ui_gate_top "停用 Swap 低内存 OOM 风险"
+    ui_gate_line "目标文件：${p}"
+    ui_gate_line "当前 Swap 已用：${used_mb} MB | 系统可用内存：${avail_mem_mb} MB（回收后估算余量：${rem_mb} MB）"
+    ui_gate_line "风险后果：可用内存不足以承接回收页（安全余量 < 128 MB），停用可能触发 OOM Killer 杀掉关键进程。"
+    ui_gate_line "必做动作：建议先释放内存占用进程，再执行停用。"
+    ui_gate_end
+    ask_yesno "仍要强行停用 ${p}？" n || { swap_warn "已中止停用 ${p}（防 OOM）"; return 1; }
+  fi
+  return 0
+}
 swap_fstab_entries()  { awk '$3=="swap"{print $1}' "${SWAP_FSTAB}" 2>/dev/null; }
 swap_fstab_has()      { awk -v p="$1" '$1==p{f=1} END{exit (f?0:1)}' "${SWAP_FSTAB}" 2>/dev/null; }
 
@@ -120,13 +189,17 @@ swap_recommend_mb() {
 }
 
 swap_write_swappiness() {
-  local val="$1"
-  mkdir -p /etc/sysctl.d
-  if [[ -f "${SWAP_SYSCTL_CONF}" ]] && grep -q '^vm\.swappiness' "${SWAP_SYSCTL_CONF}" 2>/dev/null; then
-    sed -i "s/^vm\.swappiness.*/vm.swappiness = ${val}/" "${SWAP_SYSCTL_CONF}"
-  else
-    printf 'vm.swappiness = %s\n' "${val}" >> "${SWAP_SYSCTL_CONF}"
+  local val="$1" other="" content=""
+  if [[ -f "${SWAP_SYSCTL_CONF}" ]]; then
+    other="$(grep -vE '^[[:space:]]*vm\.swappiness([[:space:]]|=|$)' "${SWAP_SYSCTL_CONF}" 2>/dev/null || true)"
   fi
+  if [[ -n "${other}" ]]; then
+    printf -v content '%s\nvm.swappiness = %s\n' "${other}" "${val}"
+  else
+    printf -v content 'vm.swappiness = %s\n' "${val}"
+  fi
+  printf '%s' "${content}" | atomic_write_file "${SWAP_SYSCTL_CONF}" 644 \
+    || { audit_log "swappiness_set" "${SWAP_SYSCTL_CONF}" "fail" "write_failed"; swap_die "写入 ${SWAP_SYSCTL_CONF} 失败"; }
   sysctl -p "${SWAP_SYSCTL_CONF}" >/dev/null || { audit_log "swappiness_set" "${SWAP_SYSCTL_CONF}" "fail" "value=${val}"; swap_die "应用 swappiness 失败"; }
   audit_log "swappiness_set" "${SWAP_SYSCTL_CONF}" "ok" "value=${val}"
   swap_ok "swappiness 已设置为 ${val}（写入 ${SWAP_SYSCTL_CONF}）"
@@ -149,7 +222,7 @@ swap_status_line() {
 }
 
 swap_do_status() {
-  local -a files entries
+  local -a files entries zrams
   local line
   ui_box_top "Swap 状态"
   ui_box_sec "内存使用"
@@ -160,6 +233,14 @@ swap_do_status() {
     while IFS= read -r line; do ui_box_line "${line}"; done < <(swapon --show)
   else
     ui_box_line "${C_D}无${C_0}"
+  fi
+  mapfile -t zrams < <(swap_zram_devices)
+  ui_box_sec "zram 设备"
+  if ((${#zrams[@]} > 0)); then
+    ui_box_kv "设备" "${zrams[*]}"
+    ui_box_line "${C_Y}提示：已启用 zram 压缩内存，是否叠加磁盘 Swap 请结合内存需求权衡。${C_0}"
+  else
+    ui_box_line "${C_D}未启用${C_0}"
   fi
   ui_box_sec "swappiness"
   if [[ -f "${SWAP_SYSCTL_CONF}" ]]; then
@@ -212,15 +293,15 @@ _swap_create_core() {   # _swap_create_core <路径> <MB> <文件系统类型>
 }
 
 swap_do_create() {
-  local -a active size_opts
-  local f mb mark rec_mb size_label size_mb path dir fstype avail_mb cur_sw new_sw="" i input
+  local -a active=() size_opts=()
+  local f mb mark rec_mb size_label size_mb path dir fstype avail_mb eff_avail_mb reclaim_mb=0
+  local target_fs old_fs old_mb in_active=0 cur_sw new_sw="" i input
 
   mapfile -t active < <(swap_active_files)
   if ((${#active[@]} > 0)); then
     swap_warn "检测到已启用的 swap 文件:"
     printf '  %s\n' "${active[@]}"
-    ask_yesno "替换 = 先删除以上 swap 文件，再创建新的。是否继续替换？" y || { swap_info "已取消。"; return 0; }
-    for f in "${active[@]}"; do swap_delete_file "${f}" || swap_die "替换失败: 无法删除旧 swap 文件 ${f}"; done
+    ask_yesno "替换 = 先完成参数校验与最终确认，再停用删除以上 swap 文件并创建新的。是否进入替换配置？" y || { swap_info "已取消。"; return 0; }
   fi
 
   rec_mb=$(swap_recommend_mb)
@@ -267,7 +348,13 @@ swap_do_create() {
     [[ "${path}" != *".."* && "${path}" != */ ]] || { swap_warn "路径不合法（不能包含 .. 或以 / 结尾）"; continue; }
     dir=$(dirname -- "${path}")
     [[ -d "${dir}" ]] || { swap_warn "目录不存在: ${dir}"; continue; }
-    [[ ! -e "${path}" ]] || { swap_warn "文件已存在: ${path}（请换一个路径，或先用「删除」功能清理）"; continue; }
+    in_active=0
+    for f in "${active[@]}"; do
+      [[ "${f}" == "${path}" ]] && { in_active=1; break; }
+    done
+    if [[ -e "${path}" ]] && (( ! in_active )); then
+      swap_warn "文件已存在: ${path}（请换一个路径，或先用「删除」功能清理）"; continue
+    fi
     break
   done
 
@@ -279,9 +366,22 @@ swap_do_create() {
 
   avail_mb=$(swap_get_avail_mb "${dir}")
   [[ "${avail_mb}" =~ ^[0-9]+$ ]] || swap_die "无法获取磁盘剩余空间"
-  (( size_mb <= avail_mb )) || { swap_err "空间不足: 需要 ${size_mb}M，该分区仅剩 ${avail_mb}M"; return 1; }
-  if (( avail_mb - size_mb < SWAP_WARN_FREE_MB )); then
-    swap_warn "创建后该分区剩余空间仅 $((avail_mb - size_mb))M（不足 ${SWAP_WARN_FREE_MB}M），系统运行可能紧张"
+  reclaim_mb=0
+  if ((${#active[@]} > 0)); then
+    target_fs="$(_swap_fs_id "${dir}")"
+    for f in "${active[@]}"; do
+      old_fs="$(_swap_fs_id "$(dirname -- "${f}")")"
+      if [[ -n "${target_fs}" && "${old_fs}" == "${target_fs}" ]]; then
+        old_mb="$(_swap_file_size_mb "${f}")"
+        reclaim_mb=$(( reclaim_mb + old_mb ))
+      fi
+    done
+  fi
+  eff_avail_mb=$(( avail_mb + reclaim_mb ))
+  (( reclaim_mb > 0 )) && swap_info "替换空间估算：当前剩余 ${avail_mb}M + 同分区待释放 ${reclaim_mb}M = 有效可用 ${eff_avail_mb}M"
+  (( size_mb <= eff_avail_mb )) || { swap_err "空间不足: 需要 ${size_mb}M，该分区有效可用仅 ${eff_avail_mb}M"; return 1; }
+  if (( eff_avail_mb - size_mb < SWAP_WARN_FREE_MB )); then
+    swap_warn "创建后该分区剩余空间仅 $((eff_avail_mb - size_mb))M（不足 ${SWAP_WARN_FREE_MB}M），系统运行可能紧张"
     ask_yesno "仍要继续？" n || { swap_info "已取消。"; return 0; }
   fi
 
@@ -292,6 +392,7 @@ swap_do_create() {
   fi
 
   ui_box_top "即将执行"
+  ((${#active[@]} > 0)) && ui_box_kv "将替换旧文件" "${active[*]}" 12
   ui_box_kv "Swap 文件"  "${path} (${size_mb}M)" 12
   ui_box_kv "文件系统"   "${fstype:-未知}" 12
   ui_box_kv "开机持久化" "写入 ${SWAP_FSTAB}" 12
@@ -299,6 +400,14 @@ swap_do_create() {
   ui_box_end
   ask_yesno "确认执行？" y || { swap_info "已取消。"; return 0; }
 
+  if ((${#active[@]} > 0)); then
+    for f in "${active[@]}"; do
+      _swap_check_oom_risk "${f}" || return 1
+    done
+    for f in "${active[@]}"; do
+      swap_delete_file "${f}" || swap_die "替换失败: 无法删除旧 swap 文件 ${f}"
+    done
+  fi
   _swap_create_core "${path}" "${size_mb}" "${fstype}"
   [[ -n "${new_sw}" ]] && swap_write_swappiness "${new_sw}"
   printf '\n'; swap_ok "完成！当前内存状态:"; swap_show_free_h; printf '\n'
@@ -330,12 +439,18 @@ swap_do_delete() {
     swap_is_active "${f}" || files+=("${f}")
   done < <(swap_fstab_entries)
   ((${#files[@]} > 0)) || { swap_info "没有可删除的 swap 文件（无已启用的，也无 fstab 残留条目）。"; return 0; }
-  awk 'NR>1 && $2=="partition"{f=1} END{exit !f}' /proc/swaps && swap_info "注: 检测到 swap 分区，本程序只处理 swap 文件，不会触碰分区。"
+  [[ -r "${SWAP_PROC_SWAPS}" ]] && awk 'NR>1 && $2=="partition"{f=1} END{exit !f}' "${SWAP_PROC_SWAPS}" && swap_info "注: 检测到 swap 分区，本程序只处理 swap 文件，不会触碰分区。"
   for f in "${files[@]}"; do
     printf '\n'
     swap_is_active "${f}" && prompt="确认删除 ${f} ?（停用 + 删除文件 + 移除 fstab 条目）" \
       || prompt="确认清理 ${f} ?（当前未启用，仅删除文件 + 移除 fstab 条目）"
-    ask_yesno "${prompt}" n && { swap_delete_file "${f}" || swap_err "删除 ${f} 失败，已跳过"; }
+    if ask_yesno "${prompt}" n; then
+      if swap_is_active "${f}" && ! _swap_check_oom_risk "${f}"; then
+        swap_warn "已跳过停用/删除 ${f}"
+        continue
+      fi
+      swap_delete_file "${f}" || swap_err "删除 ${f} 失败，已跳过"
+    fi
   done
   mapfile -t files < <(swap_active_files)
   if ((${#files[@]} == 0)) && [[ -f "${SWAP_SYSCTL_CONF}" ]] \
@@ -348,6 +463,7 @@ swap_do_delete() {
 
 swap_menu() {
   local swap_pick
+  local -a zrams=()
   while true; do
     scr_clear
     ui_box_top "Swap 管理"
@@ -355,6 +471,12 @@ swap_menu() {
     ui_box_kv "内存"       "$(swap_get_mem_h)" 11
     ui_box_kv "Swap"       "$(swap_summary)" 11
     ui_box_kv "swappiness" "$(swappiness_now)" 11
+    mapfile -t zrams < <(swap_zram_devices)
+    if ((${#zrams[@]} > 0)); then
+      ui_box_kv "zram" "${zrams[*]}（已启用压缩内存，叠加磁盘 Swap 请权衡）" 11
+    else
+      ui_box_kv "zram" "未启用" 11
+    fi
     ui_box_sec "操作"
     ui_box_item 1 "查看 Swap 状态"
     ui_box_item 2 "创建 / 替换 Swap"

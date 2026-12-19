@@ -84,7 +84,7 @@ if [[ "${1:-}" == "-T" ]]; then
     p="$(awk "/^Port /{print \$2}" "${HARD}")"
     [[ -n "${p}" ]] && port="${p}"
   fi
-  printf "port %s\npermitrootlogin no\npasswordauthentication no\nkbdinteractiveauthentication no\npubkeyauthentication yes\nallowusers alice\nmaxauthtries 3\n" "${port}"
+  printf "port %s\npermitrootlogin no\npasswordauthentication no\nkbdinteractiveauthentication no\npubkeyauthentication yes\npermitemptypasswords no\nx11forwarding no\nclientaliveinterval 300\nclientalivecountmax 2\nallowusers alice\nmaxauthtries 3\n" "${port}"
 fi'
 make_mock_bin ufw '
 case "${1:-}" in

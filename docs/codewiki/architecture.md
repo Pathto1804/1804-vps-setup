@@ -34,7 +34,7 @@ graph TD
 | sudo 组与免密 | `id -nG <用户>`（`sudo` 组归属）+ `LC_ALL=C sudo -l -U <用户>`（有效 NOPASSWD，不靠文件存在性推断） |
 | 系统用户总览与在线会话（菜单 4 项 7/8） | `getent passwd`、`id`、`sshd -T`（`AllowUsers`）、`who`、`logname`、`SUDO_USER`、`pgrep -u` / `ps -u` |
 | fail2ban | `systemctl is-active fail2ban` + `fail2ban-client status sshd` + `/etc/fail2ban/jail.local`（含 `[sshd]` 参数与 `ignoreip` 白名单） |
-| Swap | `/proc/swaps`、`/etc/fstab`、`sysctl vm.swappiness` |
+| Swap | `/proc/swaps`（含 `/dev/zram*`）、`/proc/meminfo`（`MemAvailable` 防 OOM 预警）、`/etc/fstab`、`sysctl vm.swappiness` |
 | BBR | `sysctl net.ipv4.tcp_congestion_control`、`net.core.default_qdisc` |
 | 出站优先级 | `/etc/gai.conf`（是否存在未注释 `precedence ::ffff:0:0/96 100`） |
 | 本机只读概览（菜单 9 项 3） | `/etc/os-release`、`/proc/{cpuinfo,loadavg,uptime,net/dev}`（ARM64 CPU 型号回退 `lscpu` 与 `CPU part`）、`free`、`df`、`ip`、`ss`（缺失降级显示“不可用”，不外连） |
@@ -65,7 +65,7 @@ graph TD
 | `/etc/sysctl.d/99-bbr.conf` | 无（菜单 8 项 1/2 只读，文件由用户按外部说明自建） | 与 `sysctl` 当前值一起显示；缺失不影响安全基线，终检归为 `[-]` 可选优化参考 |
 | `/etc/gai.conf` | 菜单 8 项 3（存在时先 `backup_file` 备份，临时文件原子替换） | 恢复 glibc 默认（IPv6 优先） |
 | `/etc/sysctl.d/99-swappiness.conf`、`/etc/fstab` | 菜单 7（Swap） | swap 持久化丢失 |
-| `/etc/sudoers.d/<用户>` | 菜单 4（开启写文件 + `visudo -c`；关闭或删户前 `backup_file` 并删除后 `visudo -c`） | sudo 免密关闭 |
+| `/etc/sudoers.d/<用户>` | 菜单 4（开启先写同目录隐藏临时文件 `.tmp.*`、`visudo -cf` 预检通过后备份原子替换，再 `visudo -c` 与 `sudo_state` 复核，失败回滚；关闭或删户前 `backup_file` 并删除后 `visudo -c`） | sudo 免密关闭 |
 | `~/.ssh/authorized_keys` | 菜单 4 | 公钥丢失 |
 | `/etc/localtime`、`/etc/hosts`、`/etc/hostname` | 菜单 3（修改前 `backup_file` 备份到 `/root/vps-init-backups/<时间戳>/`） | 可从备份人工恢复原时区或 hosts 映射 |
 
@@ -79,8 +79,9 @@ graph TD
 |---|---|---|
 | 进程启动 | root（引导 `sudo -i`） + TTY + Debian/Ubuntu + 运行时互斥锁（`acquire_runtime_lock`） | `die`，退出码 1（锁冲突报告持锁 PID；`--version`/`--help` 不碰锁） |
 | 菜单 4 移出 sudo 组 | 目标用户不得是 `AllowUsers` 中唯一的非 root 管理员 | 硬拦截拒绝移出 |
-| 菜单 4 删除普通用户 | 仅限 UID 1000–59999；非当前操作用户（`SUDO_USER`/`logname`/`who`）；非 `AllowUsers` 唯一非 root；`sshd -T` 失败时全机可登录普通用户 > 1 | 三道 fail-closed 硬拦截拒绝删除 |
-| 菜单 5 加固 | `sshd_config` 已启用 `Include` drop-in；有效多用户 `AllowUsers`（>=2）可确认沿用，否则 `ADMIN_USER` 存在且 UID 非 0；写入后 `sshd -T` 校验端口及禁密码/禁键盘交互（自适应 OpenSSH 版本）/禁 root 生效 | 拒绝写 `AllowUsers` 或还原 `01-hardening.conf` |
+| 菜单 4 删除公钥 | 已禁密码且为 `AllowUsers` 唯一非 root 管理员时，禁止删除最后一把有效公钥 | 硬拦截拒绝删除（`return 1`） |
+| 菜单 4 删除普通用户 | 仅限 UID 1000–59999；非当前操作用户（`SUDO_USER`/`logname`/`who`）；非 `AllowUsers` 唯一非 root；`sshd -T` 失败时全机可登录普通用户 > 1 | 三道 fail-closed 硬拦截拒绝删除（另有活跃进程/crontab/`cron.d`/systemd `User=` 警告） |
+| 菜单 5 加固 | `sshd_config` 已启用 `Include` drop-in；有效多用户 `AllowUsers`（>=2）可确认沿用，否则 `ADMIN_USER` 存在且 UID 非 0；写入后 `sshd -T` 校验端口及禁密码/禁键盘交互（自适应 OpenSSH 版本）/禁 root/禁空密/禁 X11/保活生效 | 拒绝写 `AllowUsers` 或还原 `01-hardening.conf` |
 | 菜单 5 加固 | UFW `active` 时强制目标端口与迁移期旧端口已放行；UFW 未安装/`inactive` 时警告并要求显式确认外部防火墙 | 拒绝改 sshd |
 | 菜单 5 / 标准初始化第 5 步 | 启用 ufw 前必须能在规则里看到目标端口 | 拒绝 enable |
 | 菜单 6 应用 / 修改参数 / 白名单 | `sshd -T` 可读且 jail 端口与之一致 | **拒绝写 jail.local**（fail closed） |
@@ -95,10 +96,11 @@ graph TD
 - **动作级**：菜单动作统一经 `act` 调用（临时关掉 `-e` 与 ERR trap），动作内每个危险步骤显式 `|| die_action` / `if !` 判错，失败只中止该动作并打印原因，TUI 继续可用。
 - **进程级**：启动前置检查与输入中断（EOF/Ctrl-D）用 `die`，退出码 1。`set -euo pipefail` + `shopt -s inherit_errexit` + ERR trap 在动作之外保持生效。
 - **`08` 的交互风格**：Swap 段保留 `set -uo pipefail`（不开 `-e`）、自有 helper、`trap cleanup EXIT`，由 `run_swap_menu()` 在子 shell 中运行，选项与 trap 不外泄。
-- **默认不自动回滚**。三类刻意例外：
+- **默认不自动回滚**。四类刻意例外：
   1. 菜单 5 → 从备份恢复 `01-hardening.conf`：先 `sshd -t`，失败则退回恢复前版本。
-  2. 菜单 7：fstab 修改后 `findmnt --verify` 失败且修改前基线正常时，从备份自动恢复。
-  3. 菜单 9 项 9 → 备份中心白名单受控恢复（`jail.local`、`99-limit.conf`、`99-swappiness.conf`、`gai.conf`）：写前做前置校验、临时快照与 `BK_ROOT` 归档备份，原子写盘后做服务/语法/值复查，失败即用临时快照即时回滚。
+  2. 菜单 5 → `ssh_harden` 闸门二未确认时用户确认就地回滚：还原 `01-hardening.conf`、`sshd -t` 并重启 `ssh` 恢复原端口，保留旧端口放行规则且仍返回 1。
+  3. 菜单 7：fstab 修改后 `findmnt --verify` 失败且修改前基线正常时，从备份自动恢复（另有停用前低内存防 OOM 闸门）。
+  4. 菜单 9 项 9 → 备份中心白名单受控恢复（`jail.local`、`99-limit.conf`、`99-swappiness.conf`、`gai.conf`）：写前做前置校验、临时快照与 `BK_ROOT` 归档备份，原子写盘后做服务/语法/值复查，失败即用临时快照即时回滚。
 - **锁死预案**：云控制台/VNC → 还原备份 → `systemctl reload ssh`；最终防线是上机前的 Snapshot。
 
 ## 基础脚本的交互形态：单入口 TUI

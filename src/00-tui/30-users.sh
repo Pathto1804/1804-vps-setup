@@ -154,13 +154,68 @@ user_do_sudo() {
     ask_yesno "把 sudo 免密从 ${st} 切换为 ${new}？" n || return 0
   fi
   if [[ "${new}" == "yes" ]]; then
-    backup_file "${f}" >/dev/null || true
-    printf '%s ALL=(ALL) NOPASSWD: ALL\n' "${u}" > "${f}" \
-      || { audit_log "sudoers_write" "${f}" "fail" "write_failed"; die_action "写入 ${f} 失败（检查 ${SUDOERS_D_DIR} 是否可写、磁盘是否只读）"; return 1; }
-    { chmod 0440 "${f}" && chown root:root "${f}" && visudo -c >/dev/null 2>&1; } \
-      || { rm -f "${f}"; audit_log "sudoers_write" "${f}" "rollback" "visudo_failed"; die_action "sudoers 校验失败（权限或语法），已删除 ${f}；请勿破坏 sudo"; return 1; }
+    local tmp="" snap="" existed=0 chown_ok=1
+    tmp="$(mktemp "${SUDOERS_D_DIR}/.${u}.tmp.XXXXXX")" \
+      || { audit_log "sudoers_write" "${f}" "fail" "mktemp_failed"; die_action "创建临时 sudoers 文件失败（检查 ${SUDOERS_D_DIR} 是否可写、磁盘是否只读）"; return 1; }
+    if ! printf '%s ALL=(ALL) NOPASSWD: ALL\n' "${u}" > "${tmp}" || ! chmod 0440 "${tmp}"; then
+      rm -f -- "${tmp}"
+      audit_log "sudoers_write" "${f}" "fail" "write_or_chmod_failed"
+      die_action "写入或设置临时文件权限失败：${f}"
+      return 1
+    fi
+    if ! chown root:root "${tmp}" 2>/dev/null; then
+      (( EUID == 0 )) && chown_ok=0
+    fi
+    if (( ! chown_ok )); then
+      rm -f -- "${tmp}"
+      audit_log "sudoers_write" "${f}" "fail" "chown_failed"
+      die_action "设置临时文件属主 root:root 失败：${f}"
+      return 1
+    fi
+    if ! visudo -cf "${tmp}" >/dev/null 2>&1; then
+      rm -f -- "${tmp}"
+      audit_log "sudoers_write" "${f}" "fail" "visudo_precheck_failed"
+      die_action "sudoers 语法预检失败（visudo -cf），未改动 ${f}"
+      return 1
+    fi
+    if [[ -f "${f}" ]]; then
+      existed=1
+      backup_file "${f}" >/dev/null || { rm -f -- "${tmp}"; audit_log "sudoers_write" "${f}" "fail" "backup_failed"; die_action "备份 ${f} 失败，已中止写入"; return 1; }
+      snap="$(mktemp "${SUDOERS_D_DIR}/.${u}.bak.XXXXXX")" \
+        || { rm -f -- "${tmp}"; audit_log "sudoers_write" "${f}" "fail" "snapshot_failed"; die_action "创建回滚快照失败，已中止写入 ${f}"; return 1; }
+      cp -a -- "${f}" "${snap}" || { rm -f -- "${tmp}" "${snap}"; audit_log "sudoers_write" "${f}" "fail" "snapshot_copy_failed"; die_action "复制回滚快照失败，已中止写入 ${f}"; return 1; }
+    fi
+    if ! mv -f -- "${tmp}" "${f}"; then
+      rm -f -- "${tmp}"
+      [[ -n "${snap}" ]] && rm -f -- "${snap}"
+      audit_log "sudoers_write" "${f}" "fail" "mv_failed"
+      die_action "原子替换 ${f} 失败"
+      return 1
+    fi
+    if ! visudo -c >/dev/null 2>&1; then
+      if (( existed )) && [[ -n "${snap}" && -f "${snap}" ]]; then
+        mv -f -- "${snap}" "${f}" 2>/dev/null || rm -f -- "${f}"
+      else
+        rm -f -- "${f}"
+      fi
+      [[ -n "${snap}" ]] && rm -f -- "${snap}"
+      audit_log "sudoers_write" "${f}" "rollback" "visudo_postcheck_failed"
+      die_action "sudoers 全局校验失败（visudo -c），已回滚/删除 ${f}"
+      return 1
+    fi
     st="$(sudo_state "${u}")"
-    [[ "${st}" == "yes" ]] || { audit_log "sudoers_write" "${f}" "fail" "postcheck=${st}"; die_action "已写入 ${f} 但 sudo -l 仍显示 NOPASSWD 未生效（${st}）：确认 /etc/sudoers 里 includedir 未被注释"; return 1; }
+    if [[ "${st}" != "yes" ]]; then
+      if (( existed )) && [[ -n "${snap}" && -f "${snap}" ]]; then
+        mv -f -- "${snap}" "${f}" 2>/dev/null || rm -f -- "${f}"
+      else
+        rm -f -- "${f}"
+      fi
+      [[ -n "${snap}" ]] && rm -f -- "${snap}"
+      audit_log "sudoers_write" "${f}" "rollback" "postcheck=${st}"
+      die_action "已写入 ${f} 但 sudo -l 仍显示 NOPASSWD 未生效（${st}），已回滚/删除：确认 /etc/sudoers 里 includedir 未被注释"
+      return 1
+    fi
+    [[ -n "${snap}" ]] && rm -f -- "${snap}"
     audit_log "sudoers_write" "${f}" "ok" "user=${u}"
     log "已开启免密并通过 sudo -l 确认：${f}"
   else
@@ -232,8 +287,33 @@ user_do_sudo_menu() {   # 菜单 4 项 3：sudo 组与 NOPASSWD 免密管理
   esac
 }
 
+_ak_format_line() {
+  local line="$1" fp="" ktype="" kprev=""
+  if [[ "${line}" =~ ^(sk-)?(ssh|ecdsa)- ]] && command -v ssh-keygen >/dev/null 2>&1; then
+    fp="$(printf '%s\n' "${line}" | ssh-keygen -lf - 2>/dev/null | tr -d '\r')" || true
+    fp="${fp%%$'\n'*}"
+    if [[ -n "${fp}" ]]; then
+      printf '%s' "${fp}"
+      return 0
+    fi
+  fi
+  if [[ "${line}" =~ ^(sk-)?(ssh|ecdsa)- ]]; then
+    ktype="${line%% *}"
+    if (( ${#line} > 52 )); then
+      kprev="${line:0:32}...${line: -16}"
+    else
+      kprev="${line}"
+    fi
+    printf '%s (%s)' "${ktype}" "${kprev}"
+  elif (( ${#line} > 52 )); then
+    printf '%s...%s' "${line:0:32}" "${line: -16}"
+  else
+    printf '%s' "${line}"
+  fi
+}
+
 user_do_key_add_manual() {
-  local line added=0 ak k
+  local line added=0 skipped=0 dup=0 ak k ex
   local -a newl=()
   need_admin || return 1
   printf '粘贴公钥（每行一个，输入空行结束）：\n'
@@ -248,10 +328,27 @@ user_do_key_add_manual() {
   [[ -n "${ak}" ]] || { die_action "无法解析 ${ADMIN_USER} 的主目录"; return 1; }
   AK_LINES=()
   [[ -f "${ak}" ]] && mapfile -t AK_LINES < "${ak}"
-  for k in "${newl[@]}"; do AK_LINES+=("${k}"); added=$((added + 1)); done
+  for k in "${newl[@]}"; do
+    dup=0
+    if (( ${#AK_LINES[@]} > 0 )); then
+      for ex in "${AK_LINES[@]}"; do
+        if [[ "${ex}" == "${k}" ]]; then dup=1; break; fi
+      done
+    fi
+    if (( dup )); then
+      skipped=$((skipped + 1))
+    else
+      AK_LINES+=("${k}")
+      added=$((added + 1))
+    fi
+  done
+  if (( added == 0 )); then
+    log "以上 ${#newl[@]} 把公钥已全部存在或重复（跳过重复 ${skipped} 把，未改动文件）"
+    return 0
+  fi
   [[ -f "${ak}" ]] && { backup_file "${ak}" >/dev/null || true; }
   ak_write_lines || return 1
-  log "已追加 ${added} 个公钥到 ${ak}（当前共 $(ak_count) 把）"
+  log "已追加 ${added} 个公钥到 ${ak}（跳过重复 ${skipped} 把，当前共 $(ak_count) 把）"
 }
 
 user_do_key_add_github() {
@@ -361,7 +458,7 @@ user_do_key_add() {
 }
 
 user_do_key_del() {
-  local ak pick del i n=0
+  local ak pick del i n=0 eff="" pwd_st="" valid_cnt=0
   local -a raw=() idx=()
   need_admin || return 1
   ak="$(ak_path)"
@@ -376,7 +473,7 @@ user_do_key_del() {
   (( n > 0 )) || { log "文件为空，无可删除的行"; return 0; }
   ui_box_top "删除 authorized_keys 公钥"
   for i in "${!idx[@]}"; do
-    ui_box_item "$((i + 1))" "${raw[idx[i]]:0:32}...${raw[idx[i]]: -16}"
+    ui_box_item "$((i + 1))" "$(_ak_format_line "${raw[idx[i]]}")"
   done
   ui_box_end
   while :; do
@@ -386,7 +483,18 @@ user_do_key_del() {
     warn "无效输入：请输入 1-${n}"
   done
   del="${idx[10#${pick} - 1]}"
-  printf '将删除：%s\n' "${raw[del]}"
+  if [[ "${raw[del]}" =~ ^(sk-)?(ssh|ecdsa)- ]]; then
+    eff="$(ssh_eff)"
+    pwd_st="$(eff_val "${eff}" passwordauthentication)"
+    for i in "${!raw[@]}"; do
+      [[ "${raw[i]}" =~ ^(sk-)?(ssh|ecdsa)- ]] && valid_cnt=$((valid_cnt + 1))
+    done
+    if [[ -n "${eff}" && "${pwd_st,,}" == "no" ]] && is_sole_allowusers_nonroot "${ADMIN_USER}" "${eff}" && (( valid_cnt <= 1 )); then
+      die_action "硬拦截：已禁用密码登录且 ${ADMIN_USER} 是 sshd AllowUsers 唯一的非 root 管理员，删除最后一把公钥将导致永久锁死；请先追加新公钥后再删除旧公钥"
+      return 1
+    fi
+  fi
+  printf '将删除：%s\n' "$(_ak_format_line "${raw[del]}")"
   ask_yesno "确认删除这一行？" n || return 0
   AK_LINES=()
   for i in "${!raw[@]}"; do [[ "${i}" == "${del}" ]] || AK_LINES+=("${raw[i]}"); done
@@ -423,7 +531,7 @@ user_do_show_keys() {
   ui_box_top "authorized_keys · ${ak}"
   while IFS= read -r line; do
     [[ -n "${line}" ]] || continue
-    i=$((i + 1)); ui_box_item "${i}" "${line}"
+    i=$((i + 1)); ui_box_item "${i}" "$(_ak_format_line "${line}")"
   done < "${ak}"
   (( i > 0 )) || ui_box_line "${C_D}（文件为空）${C_0}"
   perms="$(ls -l "${ak}" 2>/dev/null || true)"
@@ -505,7 +613,7 @@ user_do_overview() {   # 菜单 4 项 7：只读查看系统用户总览
 }
 
 user_do_delete() {   # 菜单 4 项 8：高危删除普通用户（含三道 fail-closed 硬拦截）
-  local target uid eff pids proc_detail confirm_u="" rm_home=0 in_allowusers=0 sudoers_f del_out="" del_rc=0 i=1 c
+  local target uid eff pids proc_detail cron_out="" cf hits="" cron_d_hits="" svc_hits="" confirm_u="" rm_home=0 in_allowusers=0 sudoers_f del_out="" del_rc=0 cur_port="" i=1 c
   local -a cands=() del_cmd=()
   mapfile -t cands < <(human_users | LC_ALL=C sort)
   (( ${#cands[@]} > 0 )) || { log "当前无可删除的可登录普通用户（已排除 root 与 UID < 1000 系统账号）"; return 0; }
@@ -540,6 +648,40 @@ user_do_delete() {   # 菜单 4 项 8：高危删除普通用户（含三道 fai
     fi
   fi
 
+  if command -v crontab >/dev/null 2>&1; then
+    cron_out="$(LC_ALL=C crontab -u "${target}" -l 2>/dev/null | tr -d '\r' | grep -vE '^[[:space:]]*(#|$)' || true)"
+    if [[ -n "${cron_out}" ]]; then
+      warn "检测到用户 ${target} 存在个人 crontab 任务："
+      printf '%s\n' "${cron_out}"
+    fi
+  fi
+  if [[ -d "${CRON_D_DIR}" ]]; then
+    cron_d_hits=""
+    for cf in "${CRON_D_DIR}"/*; do
+      [[ -f "${cf}" ]] || continue
+      [[ "$(basename "${cf}")" == .* ]] && continue
+      hits="$(awk -v u="${target}" '
+        { sub(/\r$/, "") }
+        /^[[:space:]]*(#|$)/ { next }
+        /^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=/ { next }
+        $1 ~ /^@/ { if ($2 == u) print FILENAME ": " $0; next }
+        NF >= 7 && $6 == u { print FILENAME ": " $0 }
+      ' "${cf}" 2>/dev/null || true)"
+      [[ -n "${hits}" ]] && cron_d_hits+="${hits}"$'\n'
+    done
+    if [[ -n "${cron_d_hits}" ]]; then
+      warn "检测到 ${CRON_D_DIR} 中存在引用用户 ${target} 的定时任务："
+      printf '%s' "${cron_d_hits}"
+    fi
+  fi
+  if [[ -d "${SYSTEMD_UNIT_DIR}" ]]; then
+    svc_hits="$(grep -rsnE "^[[:space:]]*User[[:space:]]*=[[:space:]]*${target}[[:space:]]*$" "${SYSTEMD_UNIT_DIR}" 2>/dev/null || true)"
+    if [[ -n "${svc_hits}" ]]; then
+      warn "检测到 ${SYSTEMD_UNIT_DIR} 中存在使用 User=${target} 的服务单元："
+      printf '%s\n' "${svc_hits}"
+    fi
+  fi
+
   ui_gate_top "高危删除普通用户 · ${target}"
   ui_gate_line "风险后果：账号 ${target} 将被立即删除，相关 sudoers 片段将被清理。"
   ui_gate_line "若其仍在 sshd AllowUsers 中，需随后在主菜单 5 重新应用 SSH 加固。"
@@ -564,12 +706,25 @@ user_do_delete() {   # 菜单 4 项 8：高危删除普通用户（含三道 fai
     die_action "未找到 deluser 或 userdel 命令，无法删除用户"; return 1
   fi
   del_out="$("${del_cmd[@]}" "${target}" 2>&1)" || del_rc=$?
-  (( del_rc == 0 )) || { die_action "删除用户 ${target} 失败（退出码 ${del_rc}）：${del_out:-无输出}"; return 1; }
-  ! user_exists "${target}" || { die_action "删除命令返回 0，但用户 ${target} 仍存在"; return 1; }
+  (( del_rc == 0 )) || { audit_log "user_delete" "${target}" "fail" "rc=${del_rc}"; die_action "删除用户 ${target} 失败（退出码 ${del_rc}）：${del_out:-无输出}"; return 1; }
+  ! user_exists "${target}" || { audit_log "user_delete" "${target}" "fail" "still_exists"; die_action "删除命令返回 0，但用户 ${target} 仍存在"; return 1; }
+  audit_log "user_delete" "${target}" "ok" "rm_home=${rm_home}"
   (( rm_home )) && log "已删除用户 ${target} 及其主目录" || log "已删除用户 ${target}（主目录已保留）"
 
   [[ "${ADMIN_USER}" == "${target}" ]] && { ADMIN_USER=""; auto_detect_admin; }
-  (( in_allowusers )) && warn "提示：${target} 仍在 sshd AllowUsers 白名单中（本菜单不自动修改 sshd 配置）；请前往主菜单 5 重新应用 SSH 加固以清理白名单。"
+  if (( in_allowusers )); then
+    warn "提示：${target} 仍在 sshd AllowUsers 白名单中（如不清理，sshd 配置将残留已删账号）。"
+    if ask_yesno "是否立即重新应用 SSH 加固以从 AllowUsers 中清理 ${target}？" n; then
+      cur_port="$(sshd_port)"
+      if [[ -n "${cur_port}" ]]; then
+        ssh_harden "${cur_port}" || warn "SSH 加固未完成，请稍后前往主菜单 5 重新应用以清理 AllowUsers。"
+      else
+        warn "无法读取当前 sshd 端口（sshd -T 失败），请前往主菜单 5 手动处理。"
+      fi
+    else
+      warn "已跳过自动清理；请前往主菜单 5 重新应用 SSH 加固以从 AllowUsers 中清理 ${target}。"
+    fi
+  fi
   return 0
 }
 

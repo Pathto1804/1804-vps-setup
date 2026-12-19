@@ -79,7 +79,9 @@ nano /home/<用户名>/.ssh/authorized_keys     # 粘贴公钥并 chmod 600
 chown -R <用户名>:<用户名> /home/<用户名>/.ssh
 ```
 
-> **公钥来源与校验**：脚本支持手动粘贴公钥（含 `ssh-`、`ecdsa-` 及 FIDO2 硬件密钥 `sk-ssh-`/`sk-ecdsa-`），也支持输入 GitHub 用户名从 `https://github.com/<user>.keys` 拉取并用 `ssh-keygen -lf` 展示指纹，人工核对确认后再去重追加到 `authorized_keys`。
+> **公钥来源与校验**：脚本支持手动粘贴公钥（含 `ssh-`、`ecdsa-` 及 FIDO2 硬件密钥 `sk-ssh-`/`sk-ecdsa-`，自动去重），也支持输入 GitHub 用户名从 `https://github.com/<user>.keys` 拉取并用 `ssh-keygen -lf` 展示指纹，核对确认后再去重追加到 `authorized_keys`。查看与删除公钥同样优先展示 SHA256 指纹、类型与注释；已禁密码且目标为 `AllowUsers` 唯一非 root 管理员时，脚本硬拦截删除最后一把有效公钥。
+>
+> **删户前置检查**：菜单 `4` 项 `8` 会额外只读提醒个人 `crontab`、`/etc/cron.d/` 引用及 `/etc/systemd/system` 中的 `User=` 服务单元；删户后若账号仍在 `AllowUsers` 中，可选择立即重跑 SSH 加固清理白名单。
 >
 > **停下来验证**：保持当前 root 会话，另开终端执行 `ssh -o PreferredAuthentications=publickey -o PasswordAuthentication=no -p <当前端口> <用户名>@<host>` 并运行 `sudo -v`。脚本闸门会纯本地探测连接地址（NAT/VPC 私网 IP 保留 `<host>` 并提示替换为公网 IP）。失败则先排查（若现有 `AllowUsers` 仅含 `root`，须先放行新用户再重跑）。
 
@@ -102,15 +104,19 @@ PermitRootLogin no
 PasswordAuthentication no
 KbdInteractiveAuthentication no   # OpenSSH < 8.7 使用 ChallengeResponseAuthentication no
 PubkeyAuthentication yes
+PermitEmptyPasswords no
+X11Forwarding no
+ClientAliveInterval 300
+ClientAliveCountMax 2
 AllowUsers <用户名>
 MaxAuthTries 3
 EOF
-sshd -t && sshd -T | grep -Ei 'port|passwordauthentication|kbdinteractiveauthentication|challengeresponseauthentication|permitrootlogin|allowusers'
+sshd -t && sshd -T | grep -Ei 'port|passwordauthentication|kbdinteractiveauthentication|challengeresponseauthentication|permitrootlogin|permitemptypasswords|x11forwarding|clientaliveinterval|clientalivecountmax|allowusers'
 # Ubuntu 22.10+ 若启用 ssh.socket 须切换：systemctl disable --now ssh.socket && systemctl enable --now ssh.service
 systemctl reload ssh && ss -tlnp | grep sshd
 ```
 
-新开终端测试 `ssh -p <新端口> <用户名>@<host>` 成功且 root 被拒（脚本闸门会纯本地预填 IP，NAT 私网地址保留 `<host>` 并提示），再于云安全组切换端口并删除旧规则：`ufw delete allow <当前端口>/tcp`；完成后脚本会输出可直接粘贴到本地 `~/.ssh/config` 的连接片段。锁死可通过云 VNC 恢复 `/root/vps-init-backups/<时间戳>/01-hardening.conf` 后 `systemctl reload ssh`（脚本菜单 `5` → `9` 会先 `sshd -t` 校验并视端口自动提示放行）。
+新开终端测试 `ssh -p <新端口> <用户名>@<host>` 成功且 root 被拒（脚本闸门会纯本地预填 IP，NAT 私网地址保留 `<host>` 并提示；若闸门二答 `n`，脚本提供一键就地回滚 `01-hardening.conf` 并重启 `ssh` 恢复原端口），再于云安全组切换端口并删除旧规则：`ufw delete allow <当前端口>/tcp`；完成后脚本会输出可直接粘贴到本地 `~/.ssh/config` 的连接片段。锁死可通过云 VNC 恢复 `/root/vps-init-backups/<时间戳>/01-hardening.conf` 后 `systemctl reload ssh`（脚本菜单 `5` → `9` 会先 `sshd -t` 校验并视端口自动提示放行）。
 
 ## 7. fail2ban
 
@@ -155,7 +161,7 @@ echo 'vm.swappiness = 10' > /etc/sysctl.d/99-swappiness.conf
 
 检查点：`swapon --show` 有输出就对了。重启之后再跑一次，还有输出说明开机自动挂载也配好了。
 
-> 脚本版：标准初始化第 7 步在 swap 未启用时会自动按内存定档（≤2G 内存 → 2G，否则 4G）创建 `/swapfile` 并设 `swappiness=10`，只确认一次；菜单 `7` 保留完整的交互式创建、替换、调 swappiness、删除。
+> 脚本版：标准初始化第 7 步在 swap 未启用时会自动按内存定档（≤2G 内存 → 2G，否则 4G）创建 `/swapfile` 并设 `swappiness=10`，只确认一次；菜单 `7` 保留完整的交互式创建、两阶段无损替换（先完整校验确认再停用删旧，计入同分区待释放空间）、停用前低内存防 OOM 预警、原子写 swappiness、删除及 zram 设备探测提示。
 
 ## 9. BBR + TCP 调优
 

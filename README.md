@@ -45,10 +45,10 @@ bash <(curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/Pathto18
 | `1` | 系统换源（LinuxMirrors 第三方脚本） |
 | `2` | 系统更新与基础工具 |
 | `3` | 主机名、时区与时间同步 |
-| `4` | 用户、密码、sudo 和密钥（含 root/锁定改密、sudo 组管理、GitHub 公钥拉取与指纹校验、`sk-` 硬件密钥、用户总览与安全删户） |
-| `5` | UFW 与 SSH（含键盘交互认证自适应关闭、纯本地 IP 预填与 `~/.ssh/config` 片段生成） |
+| `4` | 用户、密码、sudo 和密钥（含 root/锁定改密、sudo 组与 `visudo -cf` 原子免密、公钥指纹查看/去重/末把防锁死、GitHub 拉取、`sk-` 硬件密钥、用户总览与含定时任务/服务提示的安全删户） |
+| `5` | UFW 与 SSH（UFW 支持 `allow`/`limit`/`deny` 与备注、删 SSH 规则高危闸门、SSH 禁空密/禁 X11/保活与全量 drop-in 扫描、闸门二一键就地回滚、纯本地 IP 预填与 `~/.ssh/config` 片段生成） |
 | `6` | fail2ban（标准初始化一键默认参数；含 `ignoreip` 白名单管理与 IPv4/IPv6 封禁/解封） |
-| `7` | Swap |
+| `7` | Swap（两阶段无损替换、低内存防 OOM 预警、原子写 swappiness 与 zram 探测提示） |
 | `8` | 网络与 BBR（BBR 只读检查、`/etc/gai.conf` IPv4/IPv6 优先级切换） |
 | `9` | 终检与报告 / 排障（三档分层终检与安全审计、本机概览、服务与登录审计、日志、磁盘、定时任务、进程与 OOM、备份浏览与白名单受控恢复中心） |
 | `q` | 退出 |

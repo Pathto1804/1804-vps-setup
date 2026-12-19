@@ -564,6 +564,16 @@ v_ip_or_cidr() {
   return 1
 }
 v_ip_or_cidr_opt() { [[ -z "$1" ]] && return 0; v_ip_or_cidr "$1"; }
+v_ufw_comment_opt() {
+  local c="$1"
+  [[ -z "${c}" ]] && return 0
+  (( ${#c} <= 64 )) || { printf '备注长度不能超过 64 个字符\n' >&2; return 1; }
+  if [[ "${c}" == *"'"* || "${c}" == *'"'* || "${c}" == *'\'* || "${c}" == *[[:cntrl:]]* ]]; then
+    printf '备注禁止包含引号、反斜杠或控制字符\n' >&2
+    return 1
+  fi
+  return 0
+}
 v_pubkey() {
   local line
   while IFS= read -r line; do
@@ -812,8 +822,15 @@ fw_has_rule() {   # fw_has_rule <端口/协议>：ufw 启用时读 verbose，未
     awk -v s="$1" '$1 == s && ($2 == "ALLOW" || $2 == "LIMIT") && $3 != "OUT" && $3 != "FWD" { f=1 } END { exit !f }' <<<"${FW_VERB}"
   else
     local port="${1%%/*}" proto="${1##*/}"
-    grep -qE "^ufw (allow|limit) (${1}|from .* to any port ${port} proto ${proto})\$" <<<"${FW_ADDED}"
+    grep -qE "^ufw (allow|limit) (${1}|from .* to any port ${port} proto ${proto})([[:space:]]+comment[[:space:]]+.*)?\$" <<<"${FW_ADDED}"
   fi
+}
+_ufw_rule_matches_ssh_port() {   # _ufw_rule_matches_ssh_port <rule_line> <sshp>
+  local rule="$1" sshp="$2"
+  [[ -n "${rule}" && "${sshp}" =~ ^[0-9]+$ ]] || return 1
+  [[ "${rule}" =~ ^${sshp}(/tcp)?([[:space:]]|\(v6\)|$) ]] || return 1
+  [[ "${rule}" =~ [[:space:]](ALLOW|LIMIT)[[:space:]] ]] || return 1
+  ! [[ "${rule}" =~ [[:space:]](ALLOW|LIMIT)[[:space:]]+(OUT|FWD)([[:space:]]|$) ]]
 }
 fw_rule_line() {
   local s; s="$(sed -n "s/^\[[[:space:]]*$1\][[:space:]]*//p" <<<"${FW_RAW}")"
@@ -1414,6 +1431,7 @@ sys_listen_ports() {
 
 # ============ 状态探测：只读排障（菜单 9） ============
 CRON_D_DIR="${CRON_D_DIR:-/etc/cron.d}"
+SYSTEMD_UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
 
 _need_systemd_msg() {
   command -v systemctl >/dev/null 2>&1 && systemd_present && return 0
@@ -2645,13 +2663,68 @@ user_do_sudo() {
     ask_yesno "把 sudo 免密从 ${st} 切换为 ${new}？" n || return 0
   fi
   if [[ "${new}" == "yes" ]]; then
-    backup_file "${f}" >/dev/null || true
-    printf '%s ALL=(ALL) NOPASSWD: ALL\n' "${u}" > "${f}" \
-      || { audit_log "sudoers_write" "${f}" "fail" "write_failed"; die_action "写入 ${f} 失败（检查 ${SUDOERS_D_DIR} 是否可写、磁盘是否只读）"; return 1; }
-    { chmod 0440 "${f}" && chown root:root "${f}" && visudo -c >/dev/null 2>&1; } \
-      || { rm -f "${f}"; audit_log "sudoers_write" "${f}" "rollback" "visudo_failed"; die_action "sudoers 校验失败（权限或语法），已删除 ${f}；请勿破坏 sudo"; return 1; }
+    local tmp="" snap="" existed=0 chown_ok=1
+    tmp="$(mktemp "${SUDOERS_D_DIR}/.${u}.tmp.XXXXXX")" \
+      || { audit_log "sudoers_write" "${f}" "fail" "mktemp_failed"; die_action "创建临时 sudoers 文件失败（检查 ${SUDOERS_D_DIR} 是否可写、磁盘是否只读）"; return 1; }
+    if ! printf '%s ALL=(ALL) NOPASSWD: ALL\n' "${u}" > "${tmp}" || ! chmod 0440 "${tmp}"; then
+      rm -f -- "${tmp}"
+      audit_log "sudoers_write" "${f}" "fail" "write_or_chmod_failed"
+      die_action "写入或设置临时文件权限失败：${f}"
+      return 1
+    fi
+    if ! chown root:root "${tmp}" 2>/dev/null; then
+      (( EUID == 0 )) && chown_ok=0
+    fi
+    if (( ! chown_ok )); then
+      rm -f -- "${tmp}"
+      audit_log "sudoers_write" "${f}" "fail" "chown_failed"
+      die_action "设置临时文件属主 root:root 失败：${f}"
+      return 1
+    fi
+    if ! visudo -cf "${tmp}" >/dev/null 2>&1; then
+      rm -f -- "${tmp}"
+      audit_log "sudoers_write" "${f}" "fail" "visudo_precheck_failed"
+      die_action "sudoers 语法预检失败（visudo -cf），未改动 ${f}"
+      return 1
+    fi
+    if [[ -f "${f}" ]]; then
+      existed=1
+      backup_file "${f}" >/dev/null || { rm -f -- "${tmp}"; audit_log "sudoers_write" "${f}" "fail" "backup_failed"; die_action "备份 ${f} 失败，已中止写入"; return 1; }
+      snap="$(mktemp "${SUDOERS_D_DIR}/.${u}.bak.XXXXXX")" \
+        || { rm -f -- "${tmp}"; audit_log "sudoers_write" "${f}" "fail" "snapshot_failed"; die_action "创建回滚快照失败，已中止写入 ${f}"; return 1; }
+      cp -a -- "${f}" "${snap}" || { rm -f -- "${tmp}" "${snap}"; audit_log "sudoers_write" "${f}" "fail" "snapshot_copy_failed"; die_action "复制回滚快照失败，已中止写入 ${f}"; return 1; }
+    fi
+    if ! mv -f -- "${tmp}" "${f}"; then
+      rm -f -- "${tmp}"
+      [[ -n "${snap}" ]] && rm -f -- "${snap}"
+      audit_log "sudoers_write" "${f}" "fail" "mv_failed"
+      die_action "原子替换 ${f} 失败"
+      return 1
+    fi
+    if ! visudo -c >/dev/null 2>&1; then
+      if (( existed )) && [[ -n "${snap}" && -f "${snap}" ]]; then
+        mv -f -- "${snap}" "${f}" 2>/dev/null || rm -f -- "${f}"
+      else
+        rm -f -- "${f}"
+      fi
+      [[ -n "${snap}" ]] && rm -f -- "${snap}"
+      audit_log "sudoers_write" "${f}" "rollback" "visudo_postcheck_failed"
+      die_action "sudoers 全局校验失败（visudo -c），已回滚/删除 ${f}"
+      return 1
+    fi
     st="$(sudo_state "${u}")"
-    [[ "${st}" == "yes" ]] || { audit_log "sudoers_write" "${f}" "fail" "postcheck=${st}"; die_action "已写入 ${f} 但 sudo -l 仍显示 NOPASSWD 未生效（${st}）：确认 /etc/sudoers 里 includedir 未被注释"; return 1; }
+    if [[ "${st}" != "yes" ]]; then
+      if (( existed )) && [[ -n "${snap}" && -f "${snap}" ]]; then
+        mv -f -- "${snap}" "${f}" 2>/dev/null || rm -f -- "${f}"
+      else
+        rm -f -- "${f}"
+      fi
+      [[ -n "${snap}" ]] && rm -f -- "${snap}"
+      audit_log "sudoers_write" "${f}" "rollback" "postcheck=${st}"
+      die_action "已写入 ${f} 但 sudo -l 仍显示 NOPASSWD 未生效（${st}），已回滚/删除：确认 /etc/sudoers 里 includedir 未被注释"
+      return 1
+    fi
+    [[ -n "${snap}" ]] && rm -f -- "${snap}"
     audit_log "sudoers_write" "${f}" "ok" "user=${u}"
     log "已开启免密并通过 sudo -l 确认：${f}"
   else
@@ -2723,8 +2796,33 @@ user_do_sudo_menu() {   # 菜单 4 项 3：sudo 组与 NOPASSWD 免密管理
   esac
 }
 
+_ak_format_line() {
+  local line="$1" fp="" ktype="" kprev=""
+  if [[ "${line}" =~ ^(sk-)?(ssh|ecdsa)- ]] && command -v ssh-keygen >/dev/null 2>&1; then
+    fp="$(printf '%s\n' "${line}" | ssh-keygen -lf - 2>/dev/null | tr -d '\r')" || true
+    fp="${fp%%$'\n'*}"
+    if [[ -n "${fp}" ]]; then
+      printf '%s' "${fp}"
+      return 0
+    fi
+  fi
+  if [[ "${line}" =~ ^(sk-)?(ssh|ecdsa)- ]]; then
+    ktype="${line%% *}"
+    if (( ${#line} > 52 )); then
+      kprev="${line:0:32}...${line: -16}"
+    else
+      kprev="${line}"
+    fi
+    printf '%s (%s)' "${ktype}" "${kprev}"
+  elif (( ${#line} > 52 )); then
+    printf '%s...%s' "${line:0:32}" "${line: -16}"
+  else
+    printf '%s' "${line}"
+  fi
+}
+
 user_do_key_add_manual() {
-  local line added=0 ak k
+  local line added=0 skipped=0 dup=0 ak k ex
   local -a newl=()
   need_admin || return 1
   printf '粘贴公钥（每行一个，输入空行结束）：\n'
@@ -2739,10 +2837,27 @@ user_do_key_add_manual() {
   [[ -n "${ak}" ]] || { die_action "无法解析 ${ADMIN_USER} 的主目录"; return 1; }
   AK_LINES=()
   [[ -f "${ak}" ]] && mapfile -t AK_LINES < "${ak}"
-  for k in "${newl[@]}"; do AK_LINES+=("${k}"); added=$((added + 1)); done
+  for k in "${newl[@]}"; do
+    dup=0
+    if (( ${#AK_LINES[@]} > 0 )); then
+      for ex in "${AK_LINES[@]}"; do
+        if [[ "${ex}" == "${k}" ]]; then dup=1; break; fi
+      done
+    fi
+    if (( dup )); then
+      skipped=$((skipped + 1))
+    else
+      AK_LINES+=("${k}")
+      added=$((added + 1))
+    fi
+  done
+  if (( added == 0 )); then
+    log "以上 ${#newl[@]} 把公钥已全部存在或重复（跳过重复 ${skipped} 把，未改动文件）"
+    return 0
+  fi
   [[ -f "${ak}" ]] && { backup_file "${ak}" >/dev/null || true; }
   ak_write_lines || return 1
-  log "已追加 ${added} 个公钥到 ${ak}（当前共 $(ak_count) 把）"
+  log "已追加 ${added} 个公钥到 ${ak}（跳过重复 ${skipped} 把，当前共 $(ak_count) 把）"
 }
 
 user_do_key_add_github() {
@@ -2852,7 +2967,7 @@ user_do_key_add() {
 }
 
 user_do_key_del() {
-  local ak pick del i n=0
+  local ak pick del i n=0 eff="" pwd_st="" valid_cnt=0
   local -a raw=() idx=()
   need_admin || return 1
   ak="$(ak_path)"
@@ -2867,7 +2982,7 @@ user_do_key_del() {
   (( n > 0 )) || { log "文件为空，无可删除的行"; return 0; }
   ui_box_top "删除 authorized_keys 公钥"
   for i in "${!idx[@]}"; do
-    ui_box_item "$((i + 1))" "${raw[idx[i]]:0:32}...${raw[idx[i]]: -16}"
+    ui_box_item "$((i + 1))" "$(_ak_format_line "${raw[idx[i]]}")"
   done
   ui_box_end
   while :; do
@@ -2877,7 +2992,18 @@ user_do_key_del() {
     warn "无效输入：请输入 1-${n}"
   done
   del="${idx[10#${pick} - 1]}"
-  printf '将删除：%s\n' "${raw[del]}"
+  if [[ "${raw[del]}" =~ ^(sk-)?(ssh|ecdsa)- ]]; then
+    eff="$(ssh_eff)"
+    pwd_st="$(eff_val "${eff}" passwordauthentication)"
+    for i in "${!raw[@]}"; do
+      [[ "${raw[i]}" =~ ^(sk-)?(ssh|ecdsa)- ]] && valid_cnt=$((valid_cnt + 1))
+    done
+    if [[ -n "${eff}" && "${pwd_st,,}" == "no" ]] && is_sole_allowusers_nonroot "${ADMIN_USER}" "${eff}" && (( valid_cnt <= 1 )); then
+      die_action "硬拦截：已禁用密码登录且 ${ADMIN_USER} 是 sshd AllowUsers 唯一的非 root 管理员，删除最后一把公钥将导致永久锁死；请先追加新公钥后再删除旧公钥"
+      return 1
+    fi
+  fi
+  printf '将删除：%s\n' "$(_ak_format_line "${raw[del]}")"
   ask_yesno "确认删除这一行？" n || return 0
   AK_LINES=()
   for i in "${!raw[@]}"; do [[ "${i}" == "${del}" ]] || AK_LINES+=("${raw[i]}"); done
@@ -2914,7 +3040,7 @@ user_do_show_keys() {
   ui_box_top "authorized_keys · ${ak}"
   while IFS= read -r line; do
     [[ -n "${line}" ]] || continue
-    i=$((i + 1)); ui_box_item "${i}" "${line}"
+    i=$((i + 1)); ui_box_item "${i}" "$(_ak_format_line "${line}")"
   done < "${ak}"
   (( i > 0 )) || ui_box_line "${C_D}（文件为空）${C_0}"
   perms="$(ls -l "${ak}" 2>/dev/null || true)"
@@ -2996,7 +3122,7 @@ user_do_overview() {   # 菜单 4 项 7：只读查看系统用户总览
 }
 
 user_do_delete() {   # 菜单 4 项 8：高危删除普通用户（含三道 fail-closed 硬拦截）
-  local target uid eff pids proc_detail confirm_u="" rm_home=0 in_allowusers=0 sudoers_f del_out="" del_rc=0 i=1 c
+  local target uid eff pids proc_detail cron_out="" cf hits="" cron_d_hits="" svc_hits="" confirm_u="" rm_home=0 in_allowusers=0 sudoers_f del_out="" del_rc=0 cur_port="" i=1 c
   local -a cands=() del_cmd=()
   mapfile -t cands < <(human_users | LC_ALL=C sort)
   (( ${#cands[@]} > 0 )) || { log "当前无可删除的可登录普通用户（已排除 root 与 UID < 1000 系统账号）"; return 0; }
@@ -3031,6 +3157,40 @@ user_do_delete() {   # 菜单 4 项 8：高危删除普通用户（含三道 fai
     fi
   fi
 
+  if command -v crontab >/dev/null 2>&1; then
+    cron_out="$(LC_ALL=C crontab -u "${target}" -l 2>/dev/null | tr -d '\r' | grep -vE '^[[:space:]]*(#|$)' || true)"
+    if [[ -n "${cron_out}" ]]; then
+      warn "检测到用户 ${target} 存在个人 crontab 任务："
+      printf '%s\n' "${cron_out}"
+    fi
+  fi
+  if [[ -d "${CRON_D_DIR}" ]]; then
+    cron_d_hits=""
+    for cf in "${CRON_D_DIR}"/*; do
+      [[ -f "${cf}" ]] || continue
+      [[ "$(basename "${cf}")" == .* ]] && continue
+      hits="$(awk -v u="${target}" '
+        { sub(/\r$/, "") }
+        /^[[:space:]]*(#|$)/ { next }
+        /^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=/ { next }
+        $1 ~ /^@/ { if ($2 == u) print FILENAME ": " $0; next }
+        NF >= 7 && $6 == u { print FILENAME ": " $0 }
+      ' "${cf}" 2>/dev/null || true)"
+      [[ -n "${hits}" ]] && cron_d_hits+="${hits}"$'\n'
+    done
+    if [[ -n "${cron_d_hits}" ]]; then
+      warn "检测到 ${CRON_D_DIR} 中存在引用用户 ${target} 的定时任务："
+      printf '%s' "${cron_d_hits}"
+    fi
+  fi
+  if [[ -d "${SYSTEMD_UNIT_DIR}" ]]; then
+    svc_hits="$(grep -rsnE "^[[:space:]]*User[[:space:]]*=[[:space:]]*${target}[[:space:]]*$" "${SYSTEMD_UNIT_DIR}" 2>/dev/null || true)"
+    if [[ -n "${svc_hits}" ]]; then
+      warn "检测到 ${SYSTEMD_UNIT_DIR} 中存在使用 User=${target} 的服务单元："
+      printf '%s\n' "${svc_hits}"
+    fi
+  fi
+
   ui_gate_top "高危删除普通用户 · ${target}"
   ui_gate_line "风险后果：账号 ${target} 将被立即删除，相关 sudoers 片段将被清理。"
   ui_gate_line "若其仍在 sshd AllowUsers 中，需随后在主菜单 5 重新应用 SSH 加固。"
@@ -3055,12 +3215,25 @@ user_do_delete() {   # 菜单 4 项 8：高危删除普通用户（含三道 fai
     die_action "未找到 deluser 或 userdel 命令，无法删除用户"; return 1
   fi
   del_out="$("${del_cmd[@]}" "${target}" 2>&1)" || del_rc=$?
-  (( del_rc == 0 )) || { die_action "删除用户 ${target} 失败（退出码 ${del_rc}）：${del_out:-无输出}"; return 1; }
-  ! user_exists "${target}" || { die_action "删除命令返回 0，但用户 ${target} 仍存在"; return 1; }
+  (( del_rc == 0 )) || { audit_log "user_delete" "${target}" "fail" "rc=${del_rc}"; die_action "删除用户 ${target} 失败（退出码 ${del_rc}）：${del_out:-无输出}"; return 1; }
+  ! user_exists "${target}" || { audit_log "user_delete" "${target}" "fail" "still_exists"; die_action "删除命令返回 0，但用户 ${target} 仍存在"; return 1; }
+  audit_log "user_delete" "${target}" "ok" "rm_home=${rm_home}"
   (( rm_home )) && log "已删除用户 ${target} 及其主目录" || log "已删除用户 ${target}（主目录已保留）"
 
   [[ "${ADMIN_USER}" == "${target}" ]] && { ADMIN_USER=""; auto_detect_admin; }
-  (( in_allowusers )) && warn "提示：${target} 仍在 sshd AllowUsers 白名单中（本菜单不自动修改 sshd 配置）；请前往主菜单 5 重新应用 SSH 加固以清理白名单。"
+  if (( in_allowusers )); then
+    warn "提示：${target} 仍在 sshd AllowUsers 白名单中（如不清理，sshd 配置将残留已删账号）。"
+    if ask_yesno "是否立即重新应用 SSH 加固以从 AllowUsers 中清理 ${target}？" n; then
+      cur_port="$(sshd_port)"
+      if [[ -n "${cur_port}" ]]; then
+        ssh_harden "${cur_port}" || warn "SSH 加固未完成，请稍后前往主菜单 5 重新应用以清理 AllowUsers。"
+      else
+        warn "无法读取当前 sshd 端口（sshd -T 失败），请前往主菜单 5 手动处理。"
+      fi
+    else
+      warn "已跳过自动清理；请前往主菜单 5 重新应用 SSH 加固以从 AllowUsers 中清理 ${target}。"
+    fi
+  fi
   return 0
 }
 
@@ -3154,7 +3327,7 @@ do_scan_dropins() {
   [[ -d "${SSHD_D}" ]] || return 0
   for f in "${SSHD_D}"/*.conf; do
     [[ -f "${f}" && "${f}" != "${HARD}" ]] || continue
-    hits="$(grep -oiE '^(PasswordAuthentication|KbdInteractiveAuthentication|ChallengeResponseAuthentication)[[:space:]]' "${f}" 2>/dev/null | awk '{print $1}' | sort -u | tr '\n' ' ' | sed 's/ *$//')" || true
+    hits="$(grep -oiE '^[[:space:]]*(Port|PermitRootLogin|AllowUsers|PasswordAuthentication|KbdInteractiveAuthentication|ChallengeResponseAuthentication|PermitEmptyPasswords|X11Forwarding|ClientAliveInterval|ClientAliveCountMax)[[:space:]]' "${f}" 2>/dev/null | awk '{print $1}' | sort -u | tr '\n' ' ' | sed 's/ *$//')" || true
     if [[ -n "${hits}" ]]; then
       if [[ "${f}" < "${HARD}" ]]; then
         warn "警告：${f} 排序在 01- 之前且含 ${hits}，会压过本程序的配置。"
@@ -3243,7 +3416,7 @@ _ssh_harden_abort() {
 ssh_harden() {   # ssh_harden <目标端口> [--key-verified]：写 drop-in + 闸门；成功 0，拒绝 1
   local target="$1" key_verified=0 cur actual listening ports migration=0 HARDEN_ALLOWUSERS="" eff_now login_hint_user gate1_prompt
   [[ "${2:-}" == "--key-verified" ]] && key_verified=1
-  local hard_existed=0 prev_bak="" port_listening=1 desired eff_after pwd_after kbd_after root_after kbd_key kbd_dir
+  local hard_existed=0 prev_bak="" port_listening=1 desired eff_after pwd_after kbd_after root_after empty_after x11_after cai_after cacm_after kbd_key kbd_dir
   [[ -f "${SSHD_CFG}" ]] || { die_action "未找到 ${SSHD_CFG}"; return 1; }
   grep -qiE '^[[:space:]]*Include[[:space:]]' "${SSHD_CFG}" \
     || { die_action "需先在 sshd_config 启用 Include drop-in（本流程依赖 drop-in 覆盖）"; return 1; }
@@ -3260,7 +3433,7 @@ ssh_harden() {   # ssh_harden <目标端口> [--key-verified]：写 drop-in + �
   eff_now="$(ssh_eff)"
   kbd_key="$(sshd_kbd_key "${eff_now}")"
   kbd_dir="$(sshd_kbd_directive "${eff_now}")"
-  printf -v desired 'Port %s\nPermitRootLogin no\nPasswordAuthentication no\n%s no\nPubkeyAuthentication yes\nAllowUsers %s\nMaxAuthTries 3' \
+  printf -v desired 'Port %s\nPermitRootLogin no\nPasswordAuthentication no\n%s no\nPubkeyAuthentication yes\nPermitEmptyPasswords no\nX11Forwarding no\nClientAliveInterval 300\nClientAliveCountMax 2\nAllowUsers %s\nMaxAuthTries 3' \
     "${target}" "${kbd_dir}" "${HARDEN_ALLOWUSERS}"
   if command -v ss >/dev/null 2>&1; then
     ports="$(ss_listen_ports)"
@@ -3270,6 +3443,10 @@ ssh_harden() {   # ssh_harden <目标端口> [--key-verified]：写 drop-in + �
      && grep -qx 'passwordauthentication no' <<<"${eff_now}" \
      && grep -qx "${kbd_key} no" <<<"${eff_now}" \
      && grep -qx 'permitrootlogin no' <<<"${eff_now}" \
+     && grep -qx 'permitemptypasswords no' <<<"${eff_now}" \
+     && grep -qx 'x11forwarding no' <<<"${eff_now}" \
+     && grep -qx 'clientaliveinterval 300' <<<"${eff_now}" \
+     && grep -qx 'clientalivecountmax 2' <<<"${eff_now}" \
      && grep -qx "port ${target}" <<<"${eff_now}" \
      && [[ "$(sshd_allowusers_raw "${eff_now}")" == "${HARDEN_ALLOWUSERS,,}" ]] \
      && grep -qx 'maxauthtries 3' <<<"${eff_now}"; then
@@ -3293,13 +3470,19 @@ ssh_harden() {   # ssh_harden <目标端口> [--key-verified]：写 drop-in + �
   pwd_after="$(eff_val "${eff_after}" passwordauthentication)"
   kbd_after="$(eff_val "${eff_after}" "${kbd_key}")"
   root_after="$(eff_val "${eff_after}" permitrootlogin)"
-  [[ "${pwd_after}" == "no" && "${kbd_after}" == "no" && "${root_after}" == "no" ]] || {
+  empty_after="$(eff_val "${eff_after}" permitemptypasswords)"
+  x11_after="$(eff_val "${eff_after}" x11forwarding)"
+  cai_after="$(eff_val "${eff_after}" clientaliveinterval)"
+  cacm_after="$(eff_val "${eff_after}" clientalivecountmax)"
+  [[ "${pwd_after}" == "no" && "${kbd_after}" == "no" && "${root_after}" == "no" \
+     && "${empty_after}" == "no" && "${x11_after}" == "no" \
+     && "${cai_after}" == "300" && "${cacm_after}" == "2" ]] || {
     _ssh_harden_abort "${hard_existed}" "${prev_bak}" \
-      "sshd -T 生效策略未达标（PasswordAuthentication=${pwd_after}，${kbd_dir}=${kbd_after}，PermitRootLogin=${root_after}，已还原 ${HARD}）" \
+      "sshd -T 生效策略未达标（PasswordAuthentication=${pwd_after}，${kbd_dir}=${kbd_after}，PermitRootLogin=${root_after}，PermitEmptyPasswords=${empty_after}，X11Forwarding=${x11_after}，ClientAliveInterval=${cai_after}，ClientAliveCountMax=${cacm_after}，已还原 ${HARD}）" \
       "多半是 ${SSHD_D}/ 中排序在 01- 之前的配置或 ${SSHD_CFG} 在 Include 之前已设置同名指令（先出现者优先）；请检查后重试"
     return 1
   }
-  log "sshd -T 确认：端口 ${actual}、禁密码/禁键盘交互/禁 root 生效、debug 通过"
+  log "sshd -T 确认：端口 ${actual}、禁密码/禁键盘交互/禁 root/禁空密/禁 X11 及保活策略均已生效"
 
   # 闸门一：密钥登录验证（铁律 2；标准初始化第 4 步已验证单用户时跳过重复确认）
   if (( key_verified )) && [[ "${HARDEN_ALLOWUSERS}" != *" "* ]]; then
@@ -3364,7 +3547,33 @@ ssh_harden() {   # ssh_harden <目标端口> [--key-verified]：写 drop-in + �
   if ! ask_yesno "新终端已用新端口成功登录？" n; then
     audit_log "ssh_harden" "${HARD}" "warn" "gate2_unconfirmed port=${target} old=${cur}"
     warn "未确认新端口可用。当前 ${cur}/tcp 放行规则保持不动以保旧会话可回退。"
-    warn "恢复指引：若已锁死，用云控制台/VNC 登录后还原 ${BK_ROOT}/ 下备份，再 systemctl reload ssh"
+    if ask_yesno "当前会话仍存活，是否立即就地回滚 ${HARD} 并重启 ssh 服务恢复原端口 ${cur}？" y; then
+      local rb_ok=1 rb_listen=0 rb_ports=""
+      ssh_harden_restore_hard "${hard_existed}" "${prev_bak}"
+      if ! sshd -t; then
+        rb_ok=0
+        warn "就地回滚后 sshd -t 校验失败"
+      elif ! systemctl restart ssh; then
+        rb_ok=0
+        warn "就地回滚后 systemctl restart ssh 失败"
+      elif command -v ss >/dev/null 2>&1; then
+        for _ in $(seq 1 10); do
+          rb_ports="$(ss_listen_ports)"
+          grep -qE "[:.]${cur}$" <<<"${rb_ports}" && { rb_listen=1; break; }
+          sleep 0.3
+        done
+        (( rb_listen )) || warn "3 秒内未见原端口 ${cur} 恢复监听，请手动检查：ss -tlnp | grep ${cur}"
+      fi
+      if (( rb_ok )); then
+        audit_log "ssh_harden" "${HARD}" "rollback" "gate2_inplace_rollback restored_port=${cur}"
+        log "已完成就地回滚：已还原 ${HARD} 并重启 ssh 恢复原端口 ${cur}（${cur}/tcp 放行规则保持不动）"
+      else
+        audit_log "ssh_harden" "${HARD}" "fail" "gate2_inplace_rollback_failed restored_port=${cur}"
+        warn "就地回滚未完全成功！恢复指引：保持当前会话勿关，或用云控制台/VNC 登录后还原 ${BK_ROOT}/ 下备份，再 systemctl restart ssh"
+      fi
+    else
+      warn "未执行就地回滚。恢复指引：若已锁死，用云控制台/VNC 登录后还原 ${BK_ROOT}/ 下备份，再 systemctl reload ssh"
+    fi
     return 1
   fi
   if (( migration )) && command -v ufw >/dev/null 2>&1; then
@@ -3469,8 +3678,24 @@ fw_do_status() {
 }
 
 fw_do_allow() {
-  local op ports protos src="" p proto
-  ui_box_top "添加 UFW 放行规则"
+  local act_op op action="allow" action_cn="放行" ports protos src="" comment="" p proto detail
+  local -a args=()
+  ui_box_top "添加 UFW 规则"
+  ui_box_sec "规则动作"
+  ui_box_item 1 "allow（放行）"
+  ui_box_item 2 "limit（限速，防爆破推荐）"
+  ui_box_item 3 "deny（拒绝）"
+  ui_box_quit
+  ui_box_end
+  ask_menu "选择动作" 3
+  act_op="${UI_REPLY}"
+  [[ "${act_op}" == "0" ]] && return 0
+  case "${act_op}" in
+    1) action="allow"; action_cn="放行" ;;
+    2) action="limit"; action_cn="限速" ;;
+    3) action="deny";  action_cn="拒绝" ;;
+  esac
+  ui_box_top "添加 UFW ${action_cn}规则"
   ui_box_item 1 "tcp"
   ui_box_item 2 "udp"
   ui_box_item 3 "tcp+udp"
@@ -3485,18 +3710,29 @@ fw_do_allow() {
     src="$(ask_input_opt "来源地址" v_ip_or_cidr_opt "返回")"
     [[ -n "${src}" ]] || return 0
   fi
+  comment="$(ask_input_opt "规则备注（可选，<=64 字符，禁引号/反斜杠）" v_ufw_comment_opt "无备注")" \
+    || { die_action "备注输入中断"; return 0; }
   case "${op}" in 1) protos="tcp" ;; 2) protos="udp" ;; *) protos="tcp udp" ;; esac
   for p in ${ports//,/ }; do
     [[ -n "${p}" ]] || continue
     for proto in ${protos}; do
+      args=("${action}")
       if [[ -n "${src}" ]]; then
-        ufw allow from "${src}" to any port "${p}" proto "${proto}" || { audit_log "ufw_allow" "${p}/${proto}" "fail" "from=${src}"; die_action "放行 ${p}/${proto} 失败"; return 0; }
-        audit_log "ufw_allow" "${p}/${proto}" "ok" "from=${src}"
+        args+=(from "${src}" to any port "${p}" proto "${proto}")
       else
-        ufw allow "${p}/${proto}" || { audit_log "ufw_allow" "${p}/${proto}" "fail"; die_action "放行 ${p}/${proto} 失败"; return 0; }
-        audit_log "ufw_allow" "${p}/${proto}" "ok"
+        args+=("${p}/${proto}")
       fi
-      log "已放行 ${p}/${proto}${src:+（仅 ${src}）}"
+      [[ -n "${comment}" ]] && args+=(comment "${comment}")
+      detail="${src:+from=${src}}"
+      [[ -n "${comment}" ]] && detail+="${detail:+ }comment=${comment}"
+      if ufw "${args[@]}"; then
+        audit_log "ufw_${action}" "${p}/${proto}" "ok" "${detail}"
+        log "已${action_cn} ${p}/${proto}${src:+（仅 ${src}）}${comment:+ [备注: ${comment}]}"
+      else
+        audit_log "ufw_${action}" "${p}/${proto}" "fail" "${detail}"
+        die_action "${action_cn} ${p}/${proto} 失败"
+        return 0
+      fi
     done
   done
   fw_refresh
@@ -3521,7 +3757,14 @@ fw_do_delete() {
   port="${rule%%[[:space:]]*}"
   sshp="$(sshd_port)"
   printf '将删除：[%s] %s\n' "${num}" "${rule}"
-  [[ "${port}" == "${sshp}/tcp" ]] && warn "这是当前 SSH 端口的放行规则：删除会立刻断开当前连接，若没有其他端口可用就是锁死"
+  if [[ -n "${sshp}" ]] && _ufw_rule_matches_ssh_port "${rule}" "${sshp}"; then
+    ui_gate_top "高危删除当前 SSH 防火墙规则"
+    ui_gate_line "命中规则：[${num}] ${rule}"
+    ui_gate_line "风险后果：这是当前 SSH 端口（${sshp}/tcp）的放行/限速规则。"
+    ui_gate_line "删除后可能立即断开连接，若无其他放行端口或 VNC 退路将被锁死。"
+    ui_gate_line "必做动作：确认仍有其他可用 SSH 规则或云控制台退路后再确认。"
+    ui_gate_end
+  fi
   if ask_yesno "确认删除这条规则？" n; then
     if ufw --force delete "${num}"; then
       audit_log "ufw_delete" "${port:-rule#${num}}" "ok"
@@ -3602,7 +3845,7 @@ fw_do_show_sshd() {
   ui_box_top "sshd 生效值与加固文件"
   ui_box_sec "sshd 实际生效值（sshd -T）"
   if [[ -z "${eff}" ]]; then warn "sshd -T 失败，手动排查：sshd -T（常见：/run/sshd 缺失）"
-  else printf '%s\n' "${eff}" | grep -E '^(port|permitrootlogin|passwordauthentication|pubkeyauthentication|permitemptypasswords|maxauthtries|allowusers|kbdinteractiveauthentication|challengeresponseauthentication) ' || true; fi
+  else printf '%s\n' "${eff}" | grep -E '^(port|permitrootlogin|passwordauthentication|pubkeyauthentication|permitemptypasswords|x11forwarding|clientaliveinterval|clientalivecountmax|maxauthtries|allowusers|kbdinteractiveauthentication|challengeresponseauthentication) ' || true; fi
   ui_box_sec "加固文件（${HARD}）"
   [[ -f "${HARD}" ]] && cat "${HARD}" || warn "未找到 ${HARD}（尚未执行加固）"
   ui_box_sec "drop-in 覆盖检查"
@@ -3726,7 +3969,7 @@ fw_menu() {
     ui_box_kv "加固文件"     "${st_hard}"
     ui_box_sec "操作"
     ui_box_item 1 "查看 UFW 状态与规则"
-    ui_box_item 2 "添加放行规则"
+    ui_box_item 2 "添加防火墙规则（放行 / 限速 / 拒绝，支持备注）"
     ui_box_item 3 "删除规则（按编号）"
     ui_box_item 4 "启用 / 禁用防火墙"
     ui_box_item 5 "修改默认策略（入站 / 出站）"
@@ -4002,6 +4245,8 @@ f2b_menu() {
 # ============ 模块 7：Swap（子 shell 内运行，选项与 trap 不外泄） ============
 SWAP_FSTAB="/etc/fstab"
 SWAP_SYSCTL_CONF="/etc/sysctl.d/99-swappiness.conf"
+SWAP_PROC_SWAPS="${SWAP_PROC_SWAPS:-/proc/swaps}"
+MEMINFO_FILE="${MEMINFO_FILE:-/proc/meminfo}"
 SWAP_SWAPPINESS_RE='^([0-9]|[1-9][0-9]|100)$'
 SWAP_MIN_MB=64
 SWAP_WARN_FREE_MB=2048
@@ -4045,11 +4290,78 @@ swap_get_mem_mb()     { LC_ALL=C free -m | awk '/^Mem:/{print $2}'; }
 swap_get_mem_h()      { LC_ALL=C free -h | awk '/^Mem:/{print $2}'; }
 swap_get_swappiness() { sysctl -n vm.swappiness 2>/dev/null || echo '?'; }
 swap_get_swappiness_default() { local v; v=$(swap_get_swappiness); [[ "${v}" =~ ^[0-9]+$ ]] && echo "${v}" || echo 10; }
-swap_active_files()   { awk 'NR>1 && $2=="file"{print $1}' /proc/swaps; }
-swap_is_active()      { awk -v p="$1" 'NR>1 && $2=="file" && $1==p{f=1} END{exit (f?0:1)}' /proc/swaps; }
+swap_active_files()   { [[ -r "${SWAP_PROC_SWAPS}" ]] && awk 'NR>1 && $2=="file"{print $1}' "${SWAP_PROC_SWAPS}"; return 0; }
+swap_is_active()      { [[ -r "${SWAP_PROC_SWAPS}" ]] && awk -v p="$1" 'NR>1 && $2=="file" && $1==p{f=1} END{exit (f?0:1)}' "${SWAP_PROC_SWAPS}"; }
+swap_zram_devices()   { [[ -r "${SWAP_PROC_SWAPS}" ]] && awk 'NR>1 && $1 ~ /^\/dev\/zram/{print $1}' "${SWAP_PROC_SWAPS}" 2>/dev/null || true; }
 swap_show_free_h()    { free -h | sed -n '1,3p' | sed 's/^/  /'; }
 swap_get_fstype_of()  { findmnt -n -o FSTYPE "$1" 2>/dev/null; }
 swap_get_avail_mb()   { df -BM --output=avail "$1" | awk 'NR==2{gsub(/M$/,"");print}'; }
+_swap_fs_id() {
+  local target="$1" id=""
+  id="$(df -P "${target}" 2>/dev/null | awk 'NR==2{print $1}')" || true
+  if [[ -z "${id}" ]] && command -v stat >/dev/null 2>&1; then
+    id="$(stat -c %d "${target}" 2>/dev/null || true)"
+  fi
+  printf '%s' "${id}"
+}
+_swap_file_size_mb() {
+  local p="$1" kb="" bytes=""
+  if [[ -r "${SWAP_PROC_SWAPS}" ]]; then
+    kb="$(awk -v p="${p}" 'NR>1 && $1==p{print $3; found=1} END{if(!found) print ""}' "${SWAP_PROC_SWAPS}" 2>/dev/null || true)"
+  fi
+  if [[ "${kb}" =~ ^[0-9]+$ ]] && (( kb > 0 )); then
+    printf '%s' "$(( (kb + 1023) / 1024 ))"
+    return 0
+  fi
+  if [[ -f "${p}" ]] && command -v stat >/dev/null 2>&1; then
+    bytes="$(stat -c %s "${p}" 2>/dev/null || true)"
+    if [[ "${bytes}" =~ ^[0-9]+$ ]] && (( bytes > 0 )); then
+      printf '%s' "$(( (bytes + 1048575) / 1048576 ))"
+      return 0
+    fi
+  fi
+  printf '0'
+}
+_swap_used_mb() {
+  local p="$1" kb="" mb=""
+  if [[ -r "${SWAP_PROC_SWAPS}" ]]; then
+    kb="$(awk -v p="${p}" 'NR>1 && $1==p{print $4; found=1} END{if(!found) print ""}' "${SWAP_PROC_SWAPS}" 2>/dev/null || true)"
+  fi
+  if [[ "${kb}" =~ ^[0-9]+$ ]]; then
+    (( kb > 0 )) && printf '%s' "$(( (kb + 1023) / 1024 ))" || printf '0'
+    return 0
+  fi
+  mb="$(LC_ALL=C free -m 2>/dev/null | awk '/^Swap:/{print $3}' || true)"
+  [[ "${mb}" =~ ^[0-9]+$ ]] && printf '%s' "${mb}" || printf '0'
+}
+_swap_mem_avail_mb() {
+  local kb="" mb=""
+  if [[ -r "${MEMINFO_FILE}" ]]; then
+    kb="$(awk '/^MemAvailable:/{print $2; found=1} END{if(!found) print ""}' "${MEMINFO_FILE}" 2>/dev/null || true)"
+  fi
+  if [[ "${kb}" =~ ^[0-9]+$ ]]; then
+    printf '%s' "$(( kb / 1024 ))"
+    return 0
+  fi
+  mb="$(LC_ALL=C free -m 2>/dev/null | awk '/^Mem:/{if(NF>=7) print $7; else print $4}' || true)"
+  [[ "${mb}" =~ ^[0-9]+$ ]] && printf '%s' "${mb}" || printf '0'
+}
+_swap_check_oom_risk() {
+  local p="$1" used_mb avail_mem_mb rem_mb
+  used_mb="$(_swap_used_mb "${p}")"
+  avail_mem_mb="$(_swap_mem_avail_mb)"
+  if (( used_mb > 0 )) && (( used_mb >= avail_mem_mb || avail_mem_mb - used_mb < 128 )); then
+    rem_mb=$(( avail_mem_mb - used_mb ))
+    ui_gate_top "停用 Swap 低内存 OOM 风险"
+    ui_gate_line "目标文件：${p}"
+    ui_gate_line "当前 Swap 已用：${used_mb} MB | 系统可用内存：${avail_mem_mb} MB（回收后估算余量：${rem_mb} MB）"
+    ui_gate_line "风险后果：可用内存不足以承接回收页（安全余量 < 128 MB），停用可能触发 OOM Killer 杀掉关键进程。"
+    ui_gate_line "必做动作：建议先释放内存占用进程，再执行停用。"
+    ui_gate_end
+    ask_yesno "仍要强行停用 ${p}？" n || { swap_warn "已中止停用 ${p}（防 OOM）"; return 1; }
+  fi
+  return 0
+}
 swap_fstab_entries()  { awk '$3=="swap"{print $1}' "${SWAP_FSTAB}" 2>/dev/null; }
 swap_fstab_has()      { awk -v p="$1" '$1==p{f=1} END{exit (f?0:1)}' "${SWAP_FSTAB}" 2>/dev/null; }
 
@@ -4121,13 +4433,17 @@ swap_recommend_mb() {
 }
 
 swap_write_swappiness() {
-  local val="$1"
-  mkdir -p /etc/sysctl.d
-  if [[ -f "${SWAP_SYSCTL_CONF}" ]] && grep -q '^vm\.swappiness' "${SWAP_SYSCTL_CONF}" 2>/dev/null; then
-    sed -i "s/^vm\.swappiness.*/vm.swappiness = ${val}/" "${SWAP_SYSCTL_CONF}"
-  else
-    printf 'vm.swappiness = %s\n' "${val}" >> "${SWAP_SYSCTL_CONF}"
+  local val="$1" other="" content=""
+  if [[ -f "${SWAP_SYSCTL_CONF}" ]]; then
+    other="$(grep -vE '^[[:space:]]*vm\.swappiness([[:space:]]|=|$)' "${SWAP_SYSCTL_CONF}" 2>/dev/null || true)"
   fi
+  if [[ -n "${other}" ]]; then
+    printf -v content '%s\nvm.swappiness = %s\n' "${other}" "${val}"
+  else
+    printf -v content 'vm.swappiness = %s\n' "${val}"
+  fi
+  printf '%s' "${content}" | atomic_write_file "${SWAP_SYSCTL_CONF}" 644 \
+    || { audit_log "swappiness_set" "${SWAP_SYSCTL_CONF}" "fail" "write_failed"; swap_die "写入 ${SWAP_SYSCTL_CONF} 失败"; }
   sysctl -p "${SWAP_SYSCTL_CONF}" >/dev/null || { audit_log "swappiness_set" "${SWAP_SYSCTL_CONF}" "fail" "value=${val}"; swap_die "应用 swappiness 失败"; }
   audit_log "swappiness_set" "${SWAP_SYSCTL_CONF}" "ok" "value=${val}"
   swap_ok "swappiness 已设置为 ${val}（写入 ${SWAP_SYSCTL_CONF}）"
@@ -4150,7 +4466,7 @@ swap_status_line() {
 }
 
 swap_do_status() {
-  local -a files entries
+  local -a files entries zrams
   local line
   ui_box_top "Swap 状态"
   ui_box_sec "内存使用"
@@ -4161,6 +4477,14 @@ swap_do_status() {
     while IFS= read -r line; do ui_box_line "${line}"; done < <(swapon --show)
   else
     ui_box_line "${C_D}无${C_0}"
+  fi
+  mapfile -t zrams < <(swap_zram_devices)
+  ui_box_sec "zram 设备"
+  if ((${#zrams[@]} > 0)); then
+    ui_box_kv "设备" "${zrams[*]}"
+    ui_box_line "${C_Y}提示：已启用 zram 压缩内存，是否叠加磁盘 Swap 请结合内存需求权衡。${C_0}"
+  else
+    ui_box_line "${C_D}未启用${C_0}"
   fi
   ui_box_sec "swappiness"
   if [[ -f "${SWAP_SYSCTL_CONF}" ]]; then
@@ -4213,15 +4537,15 @@ _swap_create_core() {   # _swap_create_core <路径> <MB> <文件系统类型>
 }
 
 swap_do_create() {
-  local -a active size_opts
-  local f mb mark rec_mb size_label size_mb path dir fstype avail_mb cur_sw new_sw="" i input
+  local -a active=() size_opts=()
+  local f mb mark rec_mb size_label size_mb path dir fstype avail_mb eff_avail_mb reclaim_mb=0
+  local target_fs old_fs old_mb in_active=0 cur_sw new_sw="" i input
 
   mapfile -t active < <(swap_active_files)
   if ((${#active[@]} > 0)); then
     swap_warn "检测到已启用的 swap 文件:"
     printf '  %s\n' "${active[@]}"
-    ask_yesno "替换 = 先删除以上 swap 文件，再创建新的。是否继续替换？" y || { swap_info "已取消。"; return 0; }
-    for f in "${active[@]}"; do swap_delete_file "${f}" || swap_die "替换失败: 无法删除旧 swap 文件 ${f}"; done
+    ask_yesno "替换 = 先完成参数校验与最终确认，再停用删除以上 swap 文件并创建新的。是否进入替换配置？" y || { swap_info "已取消。"; return 0; }
   fi
 
   rec_mb=$(swap_recommend_mb)
@@ -4268,7 +4592,13 @@ swap_do_create() {
     [[ "${path}" != *".."* && "${path}" != */ ]] || { swap_warn "路径不合法（不能包含 .. 或以 / 结尾）"; continue; }
     dir=$(dirname -- "${path}")
     [[ -d "${dir}" ]] || { swap_warn "目录不存在: ${dir}"; continue; }
-    [[ ! -e "${path}" ]] || { swap_warn "文件已存在: ${path}（请换一个路径，或先用「删除」功能清理）"; continue; }
+    in_active=0
+    for f in "${active[@]}"; do
+      [[ "${f}" == "${path}" ]] && { in_active=1; break; }
+    done
+    if [[ -e "${path}" ]] && (( ! in_active )); then
+      swap_warn "文件已存在: ${path}（请换一个路径，或先用「删除」功能清理）"; continue
+    fi
     break
   done
 
@@ -4280,9 +4610,22 @@ swap_do_create() {
 
   avail_mb=$(swap_get_avail_mb "${dir}")
   [[ "${avail_mb}" =~ ^[0-9]+$ ]] || swap_die "无法获取磁盘剩余空间"
-  (( size_mb <= avail_mb )) || { swap_err "空间不足: 需要 ${size_mb}M，该分区仅剩 ${avail_mb}M"; return 1; }
-  if (( avail_mb - size_mb < SWAP_WARN_FREE_MB )); then
-    swap_warn "创建后该分区剩余空间仅 $((avail_mb - size_mb))M（不足 ${SWAP_WARN_FREE_MB}M），系统运行可能紧张"
+  reclaim_mb=0
+  if ((${#active[@]} > 0)); then
+    target_fs="$(_swap_fs_id "${dir}")"
+    for f in "${active[@]}"; do
+      old_fs="$(_swap_fs_id "$(dirname -- "${f}")")"
+      if [[ -n "${target_fs}" && "${old_fs}" == "${target_fs}" ]]; then
+        old_mb="$(_swap_file_size_mb "${f}")"
+        reclaim_mb=$(( reclaim_mb + old_mb ))
+      fi
+    done
+  fi
+  eff_avail_mb=$(( avail_mb + reclaim_mb ))
+  (( reclaim_mb > 0 )) && swap_info "替换空间估算：当前剩余 ${avail_mb}M + 同分区待释放 ${reclaim_mb}M = 有效可用 ${eff_avail_mb}M"
+  (( size_mb <= eff_avail_mb )) || { swap_err "空间不足: 需要 ${size_mb}M，该分区有效可用仅 ${eff_avail_mb}M"; return 1; }
+  if (( eff_avail_mb - size_mb < SWAP_WARN_FREE_MB )); then
+    swap_warn "创建后该分区剩余空间仅 $((eff_avail_mb - size_mb))M（不足 ${SWAP_WARN_FREE_MB}M），系统运行可能紧张"
     ask_yesno "仍要继续？" n || { swap_info "已取消。"; return 0; }
   fi
 
@@ -4293,6 +4636,7 @@ swap_do_create() {
   fi
 
   ui_box_top "即将执行"
+  ((${#active[@]} > 0)) && ui_box_kv "将替换旧文件" "${active[*]}" 12
   ui_box_kv "Swap 文件"  "${path} (${size_mb}M)" 12
   ui_box_kv "文件系统"   "${fstype:-未知}" 12
   ui_box_kv "开机持久化" "写入 ${SWAP_FSTAB}" 12
@@ -4300,6 +4644,14 @@ swap_do_create() {
   ui_box_end
   ask_yesno "确认执行？" y || { swap_info "已取消。"; return 0; }
 
+  if ((${#active[@]} > 0)); then
+    for f in "${active[@]}"; do
+      _swap_check_oom_risk "${f}" || return 1
+    done
+    for f in "${active[@]}"; do
+      swap_delete_file "${f}" || swap_die "替换失败: 无法删除旧 swap 文件 ${f}"
+    done
+  fi
   _swap_create_core "${path}" "${size_mb}" "${fstype}"
   [[ -n "${new_sw}" ]] && swap_write_swappiness "${new_sw}"
   printf '\n'; swap_ok "完成！当前内存状态:"; swap_show_free_h; printf '\n'
@@ -4331,12 +4683,18 @@ swap_do_delete() {
     swap_is_active "${f}" || files+=("${f}")
   done < <(swap_fstab_entries)
   ((${#files[@]} > 0)) || { swap_info "没有可删除的 swap 文件（无已启用的，也无 fstab 残留条目）。"; return 0; }
-  awk 'NR>1 && $2=="partition"{f=1} END{exit !f}' /proc/swaps && swap_info "注: 检测到 swap 分区，本程序只处理 swap 文件，不会触碰分区。"
+  [[ -r "${SWAP_PROC_SWAPS}" ]] && awk 'NR>1 && $2=="partition"{f=1} END{exit !f}' "${SWAP_PROC_SWAPS}" && swap_info "注: 检测到 swap 分区，本程序只处理 swap 文件，不会触碰分区。"
   for f in "${files[@]}"; do
     printf '\n'
     swap_is_active "${f}" && prompt="确认删除 ${f} ?（停用 + 删除文件 + 移除 fstab 条目）" \
       || prompt="确认清理 ${f} ?（当前未启用，仅删除文件 + 移除 fstab 条目）"
-    ask_yesno "${prompt}" n && { swap_delete_file "${f}" || swap_err "删除 ${f} 失败，已跳过"; }
+    if ask_yesno "${prompt}" n; then
+      if swap_is_active "${f}" && ! _swap_check_oom_risk "${f}"; then
+        swap_warn "已跳过停用/删除 ${f}"
+        continue
+      fi
+      swap_delete_file "${f}" || swap_err "删除 ${f} 失败，已跳过"
+    fi
   done
   mapfile -t files < <(swap_active_files)
   if ((${#files[@]} == 0)) && [[ -f "${SWAP_SYSCTL_CONF}" ]] \
@@ -4349,6 +4707,7 @@ swap_do_delete() {
 
 swap_menu() {
   local swap_pick
+  local -a zrams=()
   while true; do
     scr_clear
     ui_box_top "Swap 管理"
@@ -4356,6 +4715,12 @@ swap_menu() {
     ui_box_kv "内存"       "$(swap_get_mem_h)" 11
     ui_box_kv "Swap"       "$(swap_summary)" 11
     ui_box_kv "swappiness" "$(swappiness_now)" 11
+    mapfile -t zrams < <(swap_zram_devices)
+    if ((${#zrams[@]} > 0)); then
+      ui_box_kv "zram" "${zrams[*]}（已启用压缩内存，叠加磁盘 Swap 请权衡）" 11
+    else
+      ui_box_kv "zram" "未启用" 11
+    fi
     ui_box_sec "操作"
     ui_box_item 1 "查看 Swap 状态"
     ui_box_item 2 "创建 / 替换 Swap"

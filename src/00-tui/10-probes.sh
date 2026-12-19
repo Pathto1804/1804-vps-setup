@@ -98,6 +98,16 @@ v_ip_or_cidr() {
   return 1
 }
 v_ip_or_cidr_opt() { [[ -z "$1" ]] && return 0; v_ip_or_cidr "$1"; }
+v_ufw_comment_opt() {
+  local c="$1"
+  [[ -z "${c}" ]] && return 0
+  (( ${#c} <= 64 )) || { printf '备注长度不能超过 64 个字符\n' >&2; return 1; }
+  if [[ "${c}" == *"'"* || "${c}" == *'"'* || "${c}" == *'\'* || "${c}" == *[[:cntrl:]]* ]]; then
+    printf '备注禁止包含引号、反斜杠或控制字符\n' >&2
+    return 1
+  fi
+  return 0
+}
 v_pubkey() {
   local line
   while IFS= read -r line; do
@@ -346,8 +356,15 @@ fw_has_rule() {   # fw_has_rule <端口/协议>：ufw 启用时读 verbose，未
     awk -v s="$1" '$1 == s && ($2 == "ALLOW" || $2 == "LIMIT") && $3 != "OUT" && $3 != "FWD" { f=1 } END { exit !f }' <<<"${FW_VERB}"
   else
     local port="${1%%/*}" proto="${1##*/}"
-    grep -qE "^ufw (allow|limit) (${1}|from .* to any port ${port} proto ${proto})\$" <<<"${FW_ADDED}"
+    grep -qE "^ufw (allow|limit) (${1}|from .* to any port ${port} proto ${proto})([[:space:]]+comment[[:space:]]+.*)?\$" <<<"${FW_ADDED}"
   fi
+}
+_ufw_rule_matches_ssh_port() {   # _ufw_rule_matches_ssh_port <rule_line> <sshp>
+  local rule="$1" sshp="$2"
+  [[ -n "${rule}" && "${sshp}" =~ ^[0-9]+$ ]] || return 1
+  [[ "${rule}" =~ ^${sshp}(/tcp)?([[:space:]]|\(v6\)|$) ]] || return 1
+  [[ "${rule}" =~ [[:space:]](ALLOW|LIMIT)[[:space:]] ]] || return 1
+  ! [[ "${rule}" =~ [[:space:]](ALLOW|LIMIT)[[:space:]]+(OUT|FWD)([[:space:]]|$) ]]
 }
 fw_rule_line() {
   local s; s="$(sed -n "s/^\[[[:space:]]*$1\][[:space:]]*//p" <<<"${FW_RAW}")"
@@ -948,6 +965,7 @@ sys_listen_ports() {
 
 # ============ 状态探测：只读排障（菜单 9） ============
 CRON_D_DIR="${CRON_D_DIR:-/etc/cron.d}"
+SYSTEMD_UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
 
 _need_systemd_msg() {
   command -v systemctl >/dev/null 2>&1 && systemd_present && return 0

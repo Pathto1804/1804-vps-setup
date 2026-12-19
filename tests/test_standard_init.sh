@@ -53,7 +53,7 @@ export TEST_TMP SSHD_CFG SSHD_D HARD UFW_STATE_DIR SS_LISTEN_FILE SSHD_OVERRIDE_
 make_mock_bin sshd '
 [[ "${1:-}" == "-t" ]] && exit 0
 if [[ "${1:-}" == "-T" ]]; then
-  port=22 root_l=yes pwd_a=yes kbd_a=yes pub_a=yes max_t=6 au=""
+  port=22 root_l=yes pwd_a=yes kbd_a=yes pub_a=yes emp_p=yes x11_f=yes cai=0 cacm=3 max_t=6 au=""
   kbd_key="kbdinteractiveauthentication"
   if [[ -n "${MOCK_OLD_OPENSSH:-}" ]]; then kbd_key="challengeresponseauthentication"; fi
   if [[ -f "${HARD}" ]]; then
@@ -64,6 +64,10 @@ if [[ "${1:-}" == "-T" ]]; then
         KbdInteractiveAuthentication\ *) kbd_a="${line#KbdInteractiveAuthentication }" ;;
         ChallengeResponseAuthentication\ *) kbd_a="${line#ChallengeResponseAuthentication }" ;;
         PubkeyAuthentication\ *) pub_a="${line#PubkeyAuthentication }" ;;
+        PermitEmptyPasswords\ *) emp_p="${line#PermitEmptyPasswords }" ;;
+        X11Forwarding\ *) x11_f="${line#X11Forwarding }" ;;
+        ClientAliveInterval\ *) cai="${line#ClientAliveInterval }" ;;
+        ClientAliveCountMax\ *) cacm="${line#ClientAliveCountMax }" ;;
         AllowUsers\ *) au="${line#AllowUsers }" ;; MaxAuthTries\ *) max_t="${line#MaxAuthTries }" ;;
       esac
     done < "${HARD}"
@@ -75,11 +79,16 @@ if [[ "${1:-}" == "-T" ]]; then
         kbdinteractiveauthentication=*) kbd_a="${ov#kbdinteractiveauthentication=}" ;;
         challengeresponseauthentication=*) kbd_a="${ov#challengeresponseauthentication=}" ;;
         permitrootlogin=*) root_l="${ov#permitrootlogin=}" ;;
+        permitemptypasswords=*) emp_p="${ov#permitemptypasswords=}" ;;
+        x11forwarding=*) x11_f="${ov#x11forwarding=}" ;;
+        clientaliveinterval=*) cai="${ov#clientaliveinterval=}" ;;
+        clientalivecountmax=*) cacm="${ov#clientalivecountmax=}" ;;
       esac
     done < "${SSHD_OVERRIDE_FILE}"
   fi
   [[ -z "${au}" && -s "${SSHD_EXTRA_AU_FILE}" ]] && au="$(cat "${SSHD_EXTRA_AU_FILE}")"
-  printf "port %s\npermitrootlogin %s\npasswordauthentication %s\n%s %s\npubkeyauthentication %s\nmaxauthtries %s\n" "${port}" "${root_l}" "${pwd_a}" "${kbd_key}" "${kbd_a}" "${pub_a}" "${max_t}"
+  printf "port %s\npermitrootlogin %s\npasswordauthentication %s\n%s %s\npubkeyauthentication %s\npermitemptypasswords %s\nx11forwarding %s\nclientaliveinterval %s\nclientalivecountmax %s\nmaxauthtries %s\n" \
+    "${port}" "${root_l}" "${pwd_a}" "${kbd_key}" "${kbd_a}" "${pub_a}" "${emp_p}" "${x11_f}" "${cai}" "${cacm}" "${max_t}"
   [[ -n "${au}" ]] && printf "allowusers %s\n" "${au}" || true
 fi'
 make_mock_bin ss 'printf "State Recv-Q Send-Q Local Address:Port Peer Address:Port\nLISTEN 0 128 0.0.0.0:%s 0.0.0.0:*\n" "$(cat "${SS_LISTEN_FILE}")"'
@@ -161,8 +170,20 @@ assert_true "策略未达标时应还原 ${HARD} 且不重启 ssh" test ! -e "${
 assert_rc 1 act ssh_harden 23456 <<< $'n\n'
 assert_true "闸门一拒绝后应还原 ${HARD} 且不重启 ssh" test ! -e "${HARD}" -a ! -s "${SSH_RESTART_LOG}"
 
-# 3c. 闸门一 y + 闸门二 n -> 保留旧端口 22/tcp 规则且返回 1
-assert_rc 1 act ssh_harden 23456 <<< $'y\nn\n'
+# 3c. 闸门一 y + 闸门二 n + 拒绝就地回滚 n -> 保留旧端口 22/tcp 规则且返回 1
+assert_rc 1 act ssh_harden 23456 <<< $'y\nn\nn\n'
+assert_rc 0 grep -qxF "22/tcp" "${UFW_STATE_DIR}/rules"
+assert_true "拒绝就地回滚时 ${HARD} 仍保留供人工核查" test -f "${HARD}"
+
+# 3c-2. 闸门一 y + 闸门二 n + 确认就地回滚 y -> 恢复 01-hardening.conf、重启 ssh 恢复 22 并保留 22/tcp
+rm -f -- "${HARD}"
+printf '22\n' > "${SS_LISTEN_FILE}"
+: > "${SSH_RESTART_LOG}"
+run_cap act ssh_harden 23456 <<< $'y\nn\ny\n'
+assert_eq "${CAP_RC}" "1" "闸门二就地回滚后仍返回 1"
+assert_contains "${CAP_OUT}" "已完成就地回滚" "闸门二确认回滚后输出回滚结果"
+assert_true "就地回滚应还原删除新建的 ${HARD}" test ! -e "${HARD}"
+assert_eq "$(wc -l < "${SSH_RESTART_LOG}" | tr -d ' ')" "2" "就地回滚应重启 ssh 两次（切换+恢复）"
 assert_rc 0 grep -qxF "22/tcp" "${UFW_STATE_DIR}/rules"
 
 # 3d. 闸门一 y + 闸门二 y（从当前 23456? 先还原监听 22 走完整迁移）-> 清理 22/tcp 并保持 23456

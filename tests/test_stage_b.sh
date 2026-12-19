@@ -105,7 +105,7 @@ esac; exit 0'
 make_mock_bin sshd '
 [[ "${1:-}" == "-t" ]] && exit 0
 if [[ "${1:-}" == "-T" ]]; then
-  port=22 root_l=yes pwd_a=yes kbd_a=yes pub_a=yes max_t=6 au=""
+  port=22 root_l=yes pwd_a=yes kbd_a=yes pub_a=yes emp_p=yes x11_f=yes cai=0 cacm=3 max_t=6 au=""
   kbd_key="kbdinteractiveauthentication"
   [[ -n "${MOCK_OLD_OPENSSH:-}" ]] && kbd_key="challengeresponseauthentication"
   if [[ -f "${HARD}" ]]; then
@@ -117,6 +117,10 @@ if [[ "${1:-}" == "-T" ]]; then
         KbdInteractiveAuthentication\ *) kbd_a="${line#KbdInteractiveAuthentication }" ;;
         ChallengeResponseAuthentication\ *) kbd_a="${line#ChallengeResponseAuthentication }" ;;
         PubkeyAuthentication\ *) pub_a="${line#PubkeyAuthentication }" ;;
+        PermitEmptyPasswords\ *) emp_p="${line#PermitEmptyPasswords }" ;;
+        X11Forwarding\ *) x11_f="${line#X11Forwarding }" ;;
+        ClientAliveInterval\ *) cai="${line#ClientAliveInterval }" ;;
+        ClientAliveCountMax\ *) cacm="${line#ClientAliveCountMax }" ;;
         AllowUsers\ *) au="${line#AllowUsers }" ;;
         MaxAuthTries\ *) max_t="${line#MaxAuthTries }" ;;
       esac
@@ -129,11 +133,15 @@ if [[ "${1:-}" == "-T" ]]; then
         kbdinteractiveauthentication=*) kbd_a="${ov#kbdinteractiveauthentication=}" ;;
         challengeresponseauthentication=*) kbd_a="${ov#challengeresponseauthentication=}" ;;
         permitrootlogin=*) root_l="${ov#permitrootlogin=}" ;;
+        permitemptypasswords=*) emp_p="${ov#permitemptypasswords=}" ;;
+        x11forwarding=*) x11_f="${ov#x11forwarding=}" ;;
+        clientaliveinterval=*) cai="${ov#clientaliveinterval=}" ;;
+        clientalivecountmax=*) cacm="${ov#clientalivecountmax=}" ;;
       esac
     done < "${SSHD_OVERRIDE_FILE}"
   fi
-  printf "port %s\npermitrootlogin %s\npasswordauthentication %s\n%s %s\npubkeyauthentication %s\nmaxauthtries %s\n" \
-    "${port}" "${root_l}" "${pwd_a}" "${kbd_key}" "${kbd_a}" "${pub_a}" "${max_t}"
+  printf "port %s\npermitrootlogin %s\npasswordauthentication %s\n%s %s\npubkeyauthentication %s\npermitemptypasswords %s\nx11forwarding %s\nclientaliveinterval %s\nclientalivecountmax %s\nmaxauthtries %s\n" \
+    "${port}" "${root_l}" "${pwd_a}" "${kbd_key}" "${kbd_a}" "${pub_a}" "${emp_p}" "${x11_f}" "${cai}" "${cacm}" "${max_t}"
   [[ -n "${au}" ]] && printf "allowusers %s\n" "${au}" || true
 fi'
 make_mock_bin systemctl '

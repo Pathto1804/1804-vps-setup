@@ -75,12 +75,12 @@
 |---|---|---|
 | `1` 切换 / 新建用户 | 复用 `select_admin_user --allow-new`；已有用户直接切换；新建时 `adduser --disabled-password` + 复查 `user_exists`，随后询问是否加入 `sudo` 组（默认 `y`），再询问是否生成并设置 22 位随机强密码（默认 `y`，`chpasswd` 后复查 `passwd -S = P`，拒绝则不设密并提示可去项 2），失败则 `die_action` 并恢复原目标 | 系统账户、`sudo` 组、系统密码 |
 | `2` 设置或修改密码（含 root / 锁定） | 提示 `/etc/shadow` 仅存单向哈希、无法反查明文；可选目标为当前管理用户或 `root`；支持手动 `passwd`、22 位随机密码（仅显示一次，`unset` 不留存）、`passwd -l` 锁定与 `passwd -u` 解锁，写后均复查 `passwd -S`（标准初始化第 4 步仍沿用直接对 `ADMIN_USER` 设密的 `user_do_password`） | 系统密码（`/etc/shadow`） |
-| `3` sudo 权限与免密管理 | 子菜单支持两项：① 加入 / 移出 `sudo` 组（**硬拦截**：禁止将 `AllowUsers` 中唯一的非 root 管理员移出 `sudo` 组）；② `NOPASSWD` 免密开关（用 `sudo -l -U` 判断有效权限，`unknown` 拒绝；开启写 `/etc/sudoers.d/<用户>` 并 `visudo -c`，失败即删；关闭只删本项目管理的文件并重查） | `sudo` 组 / `/etc/sudoers.d/<用户>` |
-| `4` 追加公钥 | 子菜单支持 ① 手动粘贴（逐行过 `v_pubkey`，支持 `ssh-`/`ecdsa-` 及 `sk-ssh-`/`sk-ecdsa-` 硬件密钥，非法行跳过）或 ② 从 GitHub 拉取（`v_github_user` 校验后请求 `${GITHUB_KEYS_BASE_URL}/<user>.keys`，优先 `ssh-keygen -lf` 展示指纹，核对确认后去重追加） | `authorized_keys` |
-| `5` 删除公钥 | 按行号删除用户选中的**原始行**，其余行原样保留 | `authorized_keys` |
-| `6` 查看 authorized_keys | 只读 | — |
+| `3` sudo 权限与免密管理 | 子菜单支持两项：① 加入 / 移出 `sudo` 组（**硬拦截**：禁止将 `AllowUsers` 中唯一的非 root 管理员移出 `sudo` 组）；② `NOPASSWD` 免密开关（用 `sudo -l -U` 判断有效权限，`unknown` 拒绝；开启时先在 `${SUDOERS_D_DIR}/.<用户>.tmp.*` 写临时文件并 `chmod 0440`/`chown root:root`（仅 `EUID==0` 强制 `chown`），经 `visudo -cf` 预检通过后备份并原子 `mv`，再经 `visudo -c` 与 `sudo_state` 复核，失败回滚/删除并记 `audit_log`；关闭只删本项目管理的文件并重查） | `sudo` 组 / `/etc/sudoers.d/<用户>` |
+| `4` 追加公钥 | 子菜单支持 ① 手动粘贴（逐行过 `v_pubkey`，支持 `ssh-`/`ecdsa-` 及 `sk-ssh-`/`sk-ecdsa-` 硬件密钥，非法行跳过，自动与已有公钥及批内重复去重，全重复不改文件）或 ② 从 GitHub 拉取（`v_github_user` 校验后请求 `${GITHUB_KEYS_BASE_URL}/<user>.keys`，优先 `ssh-keygen -lf` 展示指纹，核对确认后去重追加） | `authorized_keys` |
+| `5` 删除公钥 | 列表与删除前确认均优先通过 `ssh-keygen -lf` 展示 SHA256 指纹、类型与注释（失败降级截断文本）；**防锁死硬拦截**：当已禁密码且当前管理员为 `AllowUsers` 唯一非 root 管理员、选中有效公钥且删除后有效公钥归零时拒绝删除；按行号删除原始行，其余行原样保留 | `authorized_keys` |
+| `6` 查看 authorized_keys | 只读（优先 `ssh-keygen -lf` 展示 SHA256 指纹、类型与注释，缺失或注释行优雅降级） | — |
 | `7` 查看系统用户总览（只读） | 列出 `root` 与全部可登录普通用户（UID 1000–59999，shell 非 nologin/false）的用户名、UID、`sudo` 组、密码状态（`passwd -S`）、`sudo` 免密、公钥数、`SSH AllowUsers` 标记、在线会话/进程；底部注明 `/etc/shadow` 不可反查明文 | — |
-| `8` 删除普通用户（高危） | 仅列可登录普通用户（禁选 `root` 与 UID < 1000）。**三道 fail-closed 硬拦截**：① 禁止删除当前登录操作用户（综合检查 `SUDO_USER` / `logname` / `who`）；② 禁止删除 `AllowUsers` 中唯一的非 root 用户；③ `sshd -T` 失败且全机仅剩该 1 个可登录普通用户时拒绝删除。随后检查 `pgrep -u` 活跃进程（有则列出并二次确认）、渲染高危闸门视觉框、要求手动输入用户名全拼确认、询问是否删主目录（默认 `n` 保留）。删除前先 `backup_file` 并删除 `/etc/sudoers.d/<用户>`（删后 `visudo -c`），再执行 `deluser`（缺时退化 `userdel`）；若删的是 `ADMIN_USER` 则清空并重跑 `auto_detect_admin`，若目标在 `AllowUsers` 中则提示去菜单 `5` 重跑加固清理白名单 | `/etc/sudoers.d/<用户>` / 系统账户 |
+| `8` 删除普通用户（高危） | 仅列可登录普通用户（禁选 `root` 与 UID < 1000）。**三道 fail-closed 硬拦截**：① 禁止删除当前登录操作用户（综合检查 `SUDO_USER` / `logname` / `who`）；② 禁止删除 `AllowUsers` 中唯一的非 root 用户；③ `sshd -T` 失败且全机仅剩该 1 个可登录普通用户时拒绝删除。随后只读检查 `pgrep -u` 活跃进程（有则二次确认）、个人 `crontab`、`${CRON_D_DIR}` 引用与 `${SYSTEMD_UNIT_DIR}` `User=` 服务单元（命中均明确警告）、渲染高危闸门视觉框、要求手动输入用户名全拼确认、询问是否删主目录（默认 `n` 保留）。删除前先 `backup_file` 并删除 `/etc/sudoers.d/<用户>`（删后 `visudo -c`），再执行 `deluser`（缺时退化 `userdel`）；若删的是 `ADMIN_USER` 则清空并重跑 `auto_detect_admin`，若目标在 `AllowUsers` 中则询问是否立即重跑 `ssh_harden` 清理白名单（默认 `n`） | `/etc/sudoers.d/<用户>` / 系统账户 |
 
 **authorized_keys 写法**：先 `backup_file`，再 `install -m 600` 建 `<file>.tmp.$$` → 写入 → `mv -f` 原子替换 → 恢复属主与 700/600。异常退出由 EXIT trap 清理临时文件。**不重建为"缓存里的密钥列表"**。
 
@@ -93,24 +93,24 @@
 | 项 | 行为 |
 |---|---|
 | `1` 查看 UFW 状态与规则 | `ufw status verbose` + 带编号规则；未启用时改列 `ufw show added` |
-| `2` 添加放行规则 | tcp/udp/两者，逗号多端口，可限来源 IP |
-| `3` 删除规则（按编号） | 未启用时拒绝（拿不到编号）；删到当前 SSH 端口时先警告断连 |
+| `2` 添加防火墙规则（放行 / 限速 / 拒绝，支持备注） | 先选动作（`allow` / `limit` / `deny`），再选协议（tcp/udp/两者）、逗号多端口、可选来源 IP/CIDR 及可选备注（`v_ufw_comment_opt`，<=64 字符且禁引号/反斜杠/控制字符），参数数组执行并写 `audit_log`；`fw_has_rule` 在 `ufw show added` 分支兼容 `comment` 后缀 |
+| `3` 删除规则（按编号） | 未启用时拒绝（拿不到编号）；`_ufw_rule_matches_ssh_port` 识别 `${sshp}/tcp` 与裸端口等 `ALLOW`/`LIMIT` 入站变体，命中当前 SSH 端口时以高危闸门框警告断连锁死风险并默认 `n` 二次确认 |
 | `4` 启用 / 禁用 | 禁用走高危闸门视觉框并二次确认；启用前若 SSH 端口未放行先补上 |
 | `5` 修改默认策略 | 入站/出站 × allow/deny；入站 allow 需二次确认 |
 | `6` 应用 SSH 加固 | 沿用当前生效端口；已达标则提示"已满足"，不重写、不重启 |
 | `7` 修改 SSH 端口并加固 | 新端口先确认 ufw 已放行（未放行可先放行），再走同一加固流程 |
-| `8` 查看生效值与加固文件 | `sshd -T` 关键项 + 加固文件 + drop-in 覆盖检查 |
+| `8` 查看生效值与加固文件 | `sshd -T` 关键项（含禁空密、禁 X11 与保活）+ 加固文件 + 全量核心指令 drop-in 覆盖检查（忽略注释行） |
 | `9` 从备份恢复 | 按时间倒序列备份；恢复前再备份；`sshd -t` 失败自动回滚；端口变化时先确认放行再问是否重启 |
 
 **`ssh_harden` 顺序**（不可调整）：
 1. 断言 `Include` drop-in 已启用；解析 `HARDEN_ALLOWUSERS`（若有效 `AllowUsers` 已存在 >=2 个合法非 root 用户且用户选择沿用则保留多用户白名单，否则断言 `ADMIN_USER` 真实存在且非 root）。
 2. 读迁移前实际端口，只保存在本次流程变量里。
 3. `ufw_precheck`：UFW `active` 时强制校验目标端口与迁移期旧端口已放行；UFW 未安装或 `inactive` 时警告并要求显式确认外部防火墙已放行。
-4. **已达标短路**：加固文件内容与 `sshd -T` 生效值全部匹配则直接返回，不重写不过闸门。
-5. 备份后写 `01-hardening.conf`（`Port` / `PermitRootLogin no` / `PasswordAuthentication no` / `KbdInteractiveAuthentication no`（OpenSSH < 8.7 降级 `ChallengeResponseAuthentication no`）/ `PubkeyAuthentication yes` / `AllowUsers` / `MaxAuthTries 3`）。
-6. `sshd -t` → `sshd -T` 实际端口及禁密码/禁键盘交互/禁 root 策略比对（不达标还原并中止）→ **闸门一**（高危闸门框）→ 若有 `ssh.socket` 则切回 `ssh.service` → `systemctl restart ssh`。
+4. **已达标短路**：加固文件内容与 `sshd -T` 生效值（含 `PermitEmptyPasswords`/`X11Forwarding`/`ClientAliveInterval`/`ClientAliveCountMax`）全部匹配则直接返回，不重写不过闸门。
+5. 备份后写 `01-hardening.conf`（`Port` / `PermitRootLogin no` / `PasswordAuthentication no` / `KbdInteractiveAuthentication no`（OpenSSH < 8.7 降级 `ChallengeResponseAuthentication no`）/ `PubkeyAuthentication yes` / `PermitEmptyPasswords no` / `X11Forwarding no` / `ClientAliveInterval 300` / `ClientAliveCountMax 2` / `AllowUsers` / `MaxAuthTries 3`）。
+6. `sshd -t` → `sshd -T` 实际端口及禁密码/禁键盘交互/禁 root/禁空密/禁 X11/保活策略比对（不达标还原并中止）→ **闸门一**（高危闸门框）→ 若有 `ssh.socket` 则切回 `ssh.service` → `systemctl restart ssh`。
 7. 轮询 `ss -tln` 确认监听（3 秒未监听只警告）。
-8. **闸门二**（高危闸门框 + 纯本地 IP 预填，私网地址保留 `<host>` 并提示）：答 n 保留旧端口规则并给恢复指引，返回 1；答 y 才删旧端口临时规则，收口输出可复制的 `~/.ssh/config` 片段。
+8. **闸门二**（高危闸门框 + 纯本地 IP 预填，私网地址保留 `<host>` 并提示）：答 `n` 时保留旧端口规则并询问是否立即就地回滚 `01-hardening.conf` 且重启 `ssh` 恢复原端口（默认 `y`，仍返回 1；选 `n` 或回滚校验/重启失败则输出 `${BK_ROOT}/` 人工恢复指引）；答 `y` 才删旧端口临时规则，收口输出可复制的 `~/.ssh/config` 片段。
 
 ---
 
@@ -138,10 +138,10 @@
 
 | 项 | 行为 |
 |---|---|
-| `1` 查看状态 | 内存 / swap / swappiness / `/proc/swaps` / fstab 条目 |
-| `2` 创建 / 替换 | 已有 swap 则先确认替换并删除；大小选项（1/2/4/8G + 自定义，按内存推荐）；路径校验 + btrfs/ZFS 拒绝 + 空间检查；可选同时调 swappiness；确认后 `fallocate`（退化 `dd`）→ `chmod 600` → `mkswap` → `swapon` → 写 fstab |
-| `3` 调整 swappiness | 0–100，写 `/etc/sysctl.d/99-swappiness.conf` 并 `sysctl -p` |
-| `4` 关闭并删除 | 候选 = 已启用 + fstab 残留条目；逐个确认；全部删完后可选移除 swappiness 配置（运行时回 60） |
+| `1` 查看状态 | 内存 / swap / swappiness / zram 压缩内存设备探测与叠加提示 / `/proc/swaps` / fstab 条目 |
+| `2` 创建 / 替换 | **两阶段替换**：第一阶段仅探测现有 swap 并完成容量、路径（允许同路径替换，仍拒绝非 active 冲突文件）、btrfs/ZFS 拦截、有效空间（加回同分区待释放旧文件体积）、swappiness 校验与最终摘要确认；第二阶段确认后先过 `_swap_check_oom_risk` 防 OOM 闸门，再停用删旧并 `fallocate`（退化 `dd`）→ `chmod 600` → `mkswap` → `swapon` → 写 fstab |
+| `3` 调整 swappiness | 0–100，经 `atomic_write_file`（自动备份与审计）保留同文件其他项写 `/etc/sysctl.d/99-swappiness.conf` 并 `sysctl -p` |
+| `4` 关闭并删除 | 候选 = 已启用 + fstab 残留条目；停用前过 `_swap_check_oom_risk` 低内存防 OOM 闸门；逐个确认；全部删完后可选移除 swappiness 配置（运行时回 60） |
 
 **fstab 安全链**：备份到 `${BK_ROOT}/<时间戳>/fstab[.N]` → 记录 `findmnt --verify` 基线 → 修改 → 再校验 → 失败且基线正常则自动恢复。同秒同目录已有同名备份时顺延序号，绝不覆盖旧备份。
 
