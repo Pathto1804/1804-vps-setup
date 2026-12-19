@@ -30,30 +30,34 @@ bash <(curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/Pathto18
 
 ## 一、基础运维脚本（`00-tui.sh`）
 
-- **适用平台**：Debian 12/13 一等支持；Debian 11 与 Ubuntu 20.04+ 兼容（未逐版本验证）。
-- **建议流程**：首次使用选 `0` 按顺序完成更新、时区（默认保持，可选常用预设或自定义 IANA 时区）、管理员（新建用户默认生成 22 位随机强密码）、公钥、UFW、SSH、fail2ban、Swap、终检；SSH 变更期间保留当前 root 会话，验证新用户和新端口可登录后再关旧会话。
+> 文档与日常交流中提到「本项目的运维脚本」或简写 `tui.sh` 时，均指 [`00-tui.sh`](00-tui.sh)（仓库无独立 `tui.sh` 文件）。
+
+- **适用平台**：Debian 12/13 一等支持；Debian 11 与 Ubuntu 20.04+ 兼容（未逐版本验证）；兼容 `x86_64` 与 `ARM64 (aarch64)` 架构。
+- **建议流程**：首次使用选 `0` 按顺序完成更新、可选工具（支持 `+包名`/`-包名` 基于默认增减）与 `journald` 100M 日志上限（需重启时自动打印续跑命令）、时区（默认保持，可选常用预设或自定义 IANA 时区）及确认后复用内置 NTP 修复与主机名修改、管理员（新建用户默认生成 22 位随机强密码）、公钥、UFW、SSH（含键盘交互认证关闭）、fail2ban（一键确认默认参数）、Swap、终检；SSH 变更期间保留当前 root 会话，验证新用户和新端口可登录后再关旧会话。
 
 ### 主菜单
 
+主菜单根据实时原生状态动态统计安全基线待办项数并给出淡色模块提示。
+
 | 编号 | 功能 |
 |---|---|
-| `0` | 标准初始化 |
+| `0` | 标准初始化（动态显示安全基线待办项数或已就绪） |
 | `1` | 系统换源（LinuxMirrors 第三方脚本） |
 | `2` | 系统更新与基础工具 |
 | `3` | 主机名、时区与时间同步 |
-| `4` | 用户、密码、sudo 和密钥（含 root/锁定改密、sudo 组管理、系统用户总览与安全删户） |
-| `5` | UFW 与 SSH |
-| `6` | fail2ban（含 `ignoreip` 白名单管理与 IPv4/IPv6 封禁/解封） |
+| `4` | 用户、密码、sudo 和密钥（含 root/锁定改密、sudo 组管理、GitHub 公钥拉取与指纹校验、`sk-` 硬件密钥、用户总览与安全删户） |
+| `5` | UFW 与 SSH（含键盘交互认证自适应关闭、纯本地 IP 预填与 `~/.ssh/config` 片段生成） |
+| `6` | fail2ban（标准初始化一键默认参数；含 `ignoreip` 白名单管理与 IPv4/IPv6 封禁/解封） |
 | `7` | Swap |
 | `8` | 网络与 BBR（BBR 只读检查、`/etc/gai.conf` IPv4/IPv6 优先级切换） |
-| `9` | 终检与报告 / 排障（含本机概览、服务与登录审计、日志、磁盘、定时任务、进程与 OOM 排查、备份浏览与差异对比） |
+| `9` | 终检与报告 / 排障（三档分层终检与安全审计、本机概览、服务与登录审计、日志、磁盘、定时任务、进程与 OOM、备份浏览与白名单受控恢复中心） |
 | `q` | 退出 |
 
 进入编号只打开状态页或子菜单，不自动写入；主菜单空回车重问，子菜单 `0` 或空回车返回主菜单。
 
 ### 菜单 `2` 包清单
 
-必要项：`sudo ca-certificates curl gnupg ufw fail2ban unattended-upgrades needrestart iproute2 procps iputils-ping cron tzdata nano`；可选工具默认 `git wget vim tmux htop ncdu rsync lsof unzip zip xz-utils less jq`。缺包时先列出清单并确认后再安装；菜单 `2` 项 `5` 提供系统安全清理（`autoremove` 预览确认、`apt-get clean` 及可选 `journalctl` 日志裁剪），项 `6` 可配置 `systemd-journald` 持久化容量上限（`/etc/systemd/journald.conf.d/99-limit.conf`），项 `7` 支持确认免责声明后受控拉起 [LinuxMirrors Docker 脚本](https://linuxmirrors.cn/docker.sh)（默认附加 `--close-firewall false` 保护 UFW，支持安装/升级与 `--only-registry` 仅换镜像加速）。
+必要项：`sudo ca-certificates curl gnupg ufw fail2ban unattended-upgrades needrestart iproute2 procps iputils-ping cron tzdata nano`；可选工具默认 `git wget vim tmux htop ncdu rsync lsof unzip zip xz-utils less jq`（支持 `+包名`/`-包名` 基于默认增减，不可与普通包名混用）。缺包时先列出清单并确认后再安装；菜单 `2` 项 `5` 提供系统安全清理（`autoremove` 预览确认、`apt-get clean` 及可选 `journalctl` 日志裁剪），项 `6` 可配置 `systemd-journald` 持久化容量上限（`/etc/systemd/journald.conf.d/99-limit.conf`；标准初始化第 2 步可选一键设为 `100M`），项 `7` 支持确认免责声明后受控拉起 [LinuxMirrors Docker 脚本](https://linuxmirrors.cn/docker.sh)（默认附加 `--close-firewall false` 保护 UFW，支持安装/升级与 `--only-registry` 仅换镜像加速；注意容器 `-p` 默认绕过 UFW 暴露公网，仅本机访问请绑 `127.0.0.1`）。
 
 ### 三条铁律
 

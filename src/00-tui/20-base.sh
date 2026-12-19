@@ -50,7 +50,8 @@ maybe_reboot() {
   [[ -f /var/run/reboot-required ]] || { log "无需重启"; return 0; }
   warn "检测到需要重启（通常为内核更新）"
   if ask_yesno "现在重启吗？重启后重新登录并继续" y; then
-    log "即将重启，重启后重新进入 TUI 继续"
+    log "即将重启。重连后请以 root 执行以下命令续跑（进入主菜单 [0] 会按原生状态自动跳过已完成步骤）："
+    printf '  sudo -i\n  bash <(curl -fsSL %s)\n' "${SCRIPT_RAW_URL}"
     systemctl reboot || { die_action "重启命令失败，请手动执行 reboot"; return 0; }
     exit 0
   fi
@@ -72,19 +73,51 @@ base_do_update() {
 }
 
 base_do_extra() {
-  local sel miss p
-  local -a sel_pkgs=() valid_pkgs=() miss_arr=()
-  read -rp "额外工具（空格分隔；none=不装）（回车=默认 ${TOOLS_EXTRA_DEFAULT}）: " sel || die "输入中断"
+  local sel miss tok op pkg existing dup has_mod=0 has_plain=0
+  local -a sel_pkgs=() valid_pkgs=() next_pkgs=() miss_arr=()
+  read -rp "额外工具（空格分隔；支持 +包名/-包名 基于默认增减；none=不装）（回车=默认 ${TOOLS_EXTRA_DEFAULT}）: " sel || die "输入中断"
   sel="${sel:-${TOOLS_EXTRA_DEFAULT}}"
   [[ "${sel}" == "none" ]] && sel=""
   [[ -n "${sel}" ]] || { log "未选择额外工具"; return 0; }
   read -ra sel_pkgs <<< "${sel}"
-  for p in "${sel_pkgs[@]}"; do
-    [[ -n "${p}" ]] || continue
-    [[ "${p}" =~ ^[a-z0-9][a-z0-9+.:-]+$ ]] || { die_action "非法包名：${p}"; return 1; }
-    valid_pkgs+=("${p}")
+  for tok in "${sel_pkgs[@]}"; do
+    [[ -n "${tok}" ]] || continue
+    if [[ "${tok}" == +* || "${tok}" == -* ]]; then has_mod=1; else has_plain=1; fi
   done
-  (( ${#valid_pkgs[@]} > 0 )) || { log "未选择额外工具"; return 0; }
+  if (( has_mod && has_plain )); then
+    die_action "增减模式（+包名/-包名）不能与普通包名混用，请统一使用前缀或提供完整列表"
+    return 1
+  fi
+  if (( has_mod )); then
+    read -ra valid_pkgs <<< "${TOOLS_EXTRA_DEFAULT}"
+    for tok in "${sel_pkgs[@]}"; do
+      [[ -n "${tok}" ]] || continue
+      op="${tok:0:1}"
+      pkg="${tok:1}"
+      [[ "${pkg}" =~ ^[a-z0-9][a-z0-9+.:-]+$ ]] || { die_action "非法包名：${pkg}"; return 1; }
+      if [[ "${op}" == "+" ]]; then
+        dup=0
+        for existing in "${valid_pkgs[@]}"; do
+          if [[ "${existing}" == "${pkg}" ]]; then dup=1; break; fi
+        done
+        (( dup )) || valid_pkgs+=("${pkg}")
+      else
+        next_pkgs=()
+        for existing in "${valid_pkgs[@]}"; do
+          [[ "${existing}" == "${pkg}" ]] || next_pkgs+=("${existing}")
+        done
+        valid_pkgs=()
+        if (( ${#next_pkgs[@]} > 0 )); then valid_pkgs=("${next_pkgs[@]}"); fi
+      fi
+    done
+  else
+    for tok in "${sel_pkgs[@]}"; do
+      [[ -n "${tok}" ]] || continue
+      [[ "${tok}" =~ ^[a-z0-9][a-z0-9+.:-]+$ ]] || { die_action "非法包名：${tok}"; return 1; }
+      valid_pkgs+=("${tok}")
+    done
+  fi
+  (( ${#valid_pkgs[@]} > 0 )) || { log "未选择额外工具，已跳过"; return 0; }
   miss="$(missing_pkgs "${valid_pkgs[@]}")"
   [[ -n "${miss}" ]] || { log "所选工具已全部安装（已满足）"; return 0; }
   read -ra miss_arr <<< "${miss}"
@@ -144,19 +177,22 @@ base_do_journald_limit() {
   fi
 
   cur_lim="$(journald_limit_val)"; cur_use="$(journald_disk_usage)"
-  printf '配置文件：%s\n' "${JOURNALD_LIMIT_CONF}"
+  ui_box_top "systemd-journald 日志上限"
+  ui_box_sec "当前状态"
+  ui_box_kv "配置文件" "${JOURNALD_LIMIT_CONF}"
   if [[ -n "${cur_lim}" ]]; then
-    printf '当前上限：SystemMaxUse=%s（当前占用：%s）\n' "${cur_lim}" "${cur_use}"
+    ui_box_kv "当前上限" "SystemMaxUse=${cur_lim}（当前占用：${cur_use}）"
   else
-    printf '当前上限：未配置（使用系统默认；当前占用：%s）\n' "${cur_use}"
+    ui_box_kv "当前上限" "未配置（系统默认；当前占用：${cur_use}）"
   fi
-
-  ui_item 1 "设为 100M（小盘 VPS 推荐）"
-  ui_item 2 "设为 200M"
-  ui_item 3 "设为 500M"
-  ui_item 4 "自定义上限（如 50M、1G，最低 16M）"
-  ui_item 5 "移除上限配置（恢复系统默认）"
-  ui_quit "返回系统更新菜单"
+  ui_box_sec "操作"
+  ui_box_item 1 "设为 100M（小盘 VPS 推荐）"
+  ui_box_item 2 "设为 200M"
+  ui_box_item 3 "设为 500M"
+  ui_box_item 4 "自定义上限（如 50M、1G，最低 16M）"
+  ui_box_item 5 "移除上限配置（恢复系统默认）"
+  ui_box_quit "返回系统更新菜单"
+  ui_box_end
   ask_menu "选择日志上限操作" 5 "返回系统更新菜单"
   case "${UI_REPLY}" in
     0) return 0 ;;
@@ -194,6 +230,27 @@ base_do_journald_limit() {
   fi
 }
 
+base_do_journald_init() {
+  local cur_lim post_lim
+  if ! command -v journalctl >/dev/null 2>&1 || ! command -v systemctl >/dev/null 2>&1 || ! systemd_present; then
+    warn "未检测到运行中的 systemd 或 journalctl，跳过 journald 日志上限配置"; return 0
+  fi
+  cur_lim="$(journald_limit_val)"
+  if [[ -n "${cur_lim}" ]]; then
+    log "journald 日志上限：SystemMaxUse=${cur_lim}（已满足，跳过）"
+    return 0
+  fi
+  if ! ask_yesno "配置 systemd-journald 日志上限为 100M（小盘 VPS 推荐）？" y; then
+    log "已跳过 journald 日志上限配置（可随时在主菜单 2 项 6 配置）"
+    return 0
+  fi
+  printf '[Journal]\nSystemMaxUse=100M\n' | atomic_write_file "${JOURNALD_LIMIT_CONF}" 644 || return 1
+  systemctl restart systemd-journald || { warn "重启 systemd-journald 失败；请手动排查：systemctl status systemd-journald"; return 1; }
+  post_lim="$(journald_limit_val)"
+  [[ "${post_lim}" == "100M" ]] || { warn "复查 ${JOURNALD_LIMIT_CONF} 失败（当前值：${post_lim:-空}）"; return 1; }
+  log "已将 journald SystemMaxUse 设为 100M（${JOURNALD_LIMIT_CONF}，当前占用：$(journald_disk_usage)）"
+}
+
 docker_instructions() {
   cat <<EOF
   第三方来源：SuperManito 的 LinuxMirrors（${LINUXMIRRORS_DOCKER_URL}）
@@ -203,6 +260,7 @@ docker_instructions() {
     1) 运行前建议先在云平台创建 Snapshot。
     2) 若脚本询问是否关闭防火墙，必须选否（安装模式已默认附加 --close-firewall false）。
     3) 将普通用户加入 docker 组等价于授予 root 权限，知情后按需决定。
+    4) Docker 默认直接操作 iptables/nftables 规则，容器 -p 8080:80 映射会绕过 UFW 直接暴露公网；仅限本机访问的服务务必绑定回环（如 -p 127.0.0.1:8080:80）。
   手动参考命令：
     安装/升级：bash <(curl -fsSL ${LINUXMIRRORS_DOCKER_URL}) --close-firewall false
     仅换加速： bash <(curl -fsSL ${LINUXMIRRORS_DOCKER_URL}) --only-registry
@@ -266,6 +324,7 @@ base_do_docker() {
   fi
   docker_ufw_postcheck "${before_fw}" "${before_ssh}" || return 1
   log "Docker 当前状态：$(docker_state)"
+  warn "安全提醒：Docker 默认直接操作 iptables/nftables 规则，容器 -p 8080:80 会绕过 UFW 直接暴露公网；仅限本机访问的服务务必绑定回环（如 -p 127.0.0.1:8080:80）。"
 }
 
 base_menu() {
@@ -275,7 +334,6 @@ base_menu() {
     # shellcheck disable=SC2086
     all_miss=" $(missing_pkgs ${BASE} ${TOOLS_EXTRA_DEFAULT}) "
     miss=""; extra_state=""
-    (( UI_UTF8 )) && { ok_m="✓"; no_m="✗"; }
     for p in ${BASE}; do [[ "${all_miss}" == *" ${p} "* ]] && miss+="${p} "; done
     miss="${miss% }"
     for p in ${TOOLS_EXTRA_DEFAULT}; do

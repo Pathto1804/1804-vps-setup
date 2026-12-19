@@ -21,7 +21,7 @@ BBR_CONF="${TEST_TMP}/99-bbr.conf"
 GAI_CONF="${TEST_TMP}/gai.conf"
 UA_FILE="${TEST_TMP}/20auto-upgrades"
 
-make_mock_bin sshd '[[ "${1:-}" == "-T" ]] && printf "port 22222\npermitrootlogin no\npasswordauthentication no\npubkeyauthentication yes\nallowusers alice\nmaxauthtries 3\n"'
+make_mock_bin sshd '[[ "${1:-}" == "-T" ]] && printf "port 22222\npermitrootlogin no\npasswordauthentication no\nkbdinteractiveauthentication no\npubkeyauthentication yes\nallowusers alice\nmaxauthtries 3\n"'
 make_mock_bin ufw '[[ "${1:-}" == "status" ]] && printf "Status: active\nDefault: deny (incoming), allow (outgoing), disabled (routed)\n[ 1] 22222/tcp                  ALLOW IN    Anywhere\n"'
 make_mock_bin id '
 case "${1:-}" in
@@ -29,7 +29,7 @@ case "${1:-}" in
   -g) [[ "${2:-}" == "alice" ]] && { echo 1000; exit 0; } ;;
   -nG) [[ "${2:-}" == "alice" ]] && { echo "alice sudo"; exit 0; } ;;
 esac; exit 1'
-make_mock_bin getent '[[ "${1:-}" == "passwd" && "${2:-}" == "alice" ]] && echo "alice:x:1000:1000::${TEST_TMP}/alice:/bin/bash"'
+make_mock_bin getent "[[ \"\${1:-}\" == \"passwd\" && \"\${2:-}\" == \"alice\" ]] && echo \"alice:x:1000:1000::${TEST_TMP}/alice:/bin/bash\""
 mkdir -p "${TEST_TMP}/alice/.ssh"
 printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey alice@test\n' > "${TEST_TMP}/alice/.ssh/authorized_keys"
 make_mock_bin fail2ban-client 'printf "Status for the jail: sshd\nCurrently banned: 0\n"'
@@ -193,6 +193,13 @@ assert_contains "${contains_str_line}" "${long_admin}" "左列超长时完整保
 assert_not_contains "${contains_str_line}" "公钥" "左列超长时安全回退单列不挤压右列"
 # shellcheck disable=SC2034
 ADMIN_USER="alice"
+make_mock_bin id '
+case "${1:-}" in
+  -u) [[ "${2:-}" == "alice" || "${2:-}" == "root" ]] && { [[ "${2}" == "root" ]] && echo 0 || echo 1000; exit 0; } ;;
+  -g) [[ "${2:-}" == "alice" ]] && { echo 1000; exit 0; } ;;
+  -nG) [[ "${2:-}" == "alice" ]] && { echo "alice sudo"; exit 0; } ;;
+esac; exit 1'
+make_mock_bin getent "[[ \"\${1:-}\" == \"passwd\" && \"\${2:-}\" == \"alice\" ]] && echo \"alice:x:1000:1000::${TEST_TMP}/alice:/bin/bash\""
 
 # ============ 4. 步骤进度条 1-9（UTF-8 & ASCII 统一纯 ASCII） ============
 for pair in "en_US.UTF-8:UTF-8" "C:ASCII"; do
@@ -216,8 +223,180 @@ assert_rc 0 act mirror_info_menu <<< $'n\n\n'
 
 m_bbr="$(COLUMNS=80 act bbr_menu <<< $'0\n')"
 assert_contains_all "${m_bbr}" "bbr_menu" "+--[ 网络与 BBR ]" "[OK] bbr"
-for bad_u8 in "╭" "├" "│" "╰" "●" "▲" "○" "✕" "━" "╸"; do
+for bad_u8 in "╭" "├" "│" "╰" "●" "▲" "○" "✕" "━" "╸" "✓" "✗" "⚠" "─"; do
   assert_not_contains "${m_bbr}" "${bad_u8}" "bbr_menu 不应输出旧版符号 ${bad_u8}"
 done
+
+# ============ 6. 阶段 A 新增渲染原语：高危闸门 / diff 着色 / 自适应分页 / 步骤回执 ============
+# 6a. 高危闸门框（彩色 + NO_COLOR / 非 TTY 降级）
+UI_TEST_TTY=1; NO_COLOR=""; TERM="xterm-256color"; LC_ALL="en_US.UTF-8"; ui_init_caps
+gate_tty="$(COLUMNS=80; ui_gate_top "测试闸门"; ui_gate_line "风险后果：可能锁死"; ui_gate_end)"
+assert_contains_all "${gate_tty}" "高危闸门彩色" "+=!=[ " "高危闸门 · 测试闸门" "|!${ESC}[0m  风险后果：可能锁死" "+=!=" "${ESC}[33m" "${ESC}[31m"
+
+UI_TEST_TTY=1; NO_COLOR="1"; TERM="xterm-256color"; ui_init_caps
+gate_nc="$(COLUMNS=80; ui_gate_top "测试闸门"; ui_gate_line "风险后果：可能锁死"; ui_gate_end)"
+assert_contains_all "${gate_nc}" "高危闸门 NO_COLOR" "+=!=[ 高危闸门 · 测试闸门 ]=!" "|!  风险后果：可能锁死" "+=!="
+assert_not_contains "${gate_nc}" "${ESC}[" "高危闸门 NO_COLOR 不含 ANSI 转义"
+
+UI_TEST_TTY=0; NO_COLOR=""; TERM="xterm-256color"; ui_init_caps
+gate_nontty="$(COLUMNS=80; ui_gate_top "测试闸门"; ui_gate_line "风险后果：可能锁死"; ui_gate_end)"
+assert_not_contains "${gate_nontty}" "${ESC}[" "高危闸门非 TTY 不含 ANSI 转义"
+
+# 6b. Unified Diff 着色过滤器
+sample_diff=$'--- a/conf\n+++ b/conf\n@@ -1,2 +1,2 @@\n keep line\n-Port 22\n+Port 22222'
+UI_TEST_TTY=1; NO_COLOR=""; TERM="xterm-256color"; ui_init_caps
+diff_tty="$(printf '%s\n' "${sample_diff}" | ui_color_diff)"
+assert_contains "${diff_tty}" "${ESC}[1m--- a/conf${ESC}[0m" "diff --- 行加粗"
+assert_contains "${diff_tty}" "${ESC}[1m+++ b/conf${ESC}[0m" "diff +++ 行加粗"
+assert_contains "${diff_tty}" "${ESC}[36m@@ -1,2 +1,2 @@${ESC}[0m" "diff @@ 行青色"
+assert_contains "${diff_tty}" "${ESC}[31m-Port 22${ESC}[0m" "diff - 行红色"
+assert_contains "${diff_tty}" "${ESC}[32m+Port 22222${ESC}[0m" "diff + 行绿色"
+assert_contains "${diff_tty}" $'\n keep line\n' "diff 上下文行保持原样"
+
+UI_TEST_TTY=1; NO_COLOR="1"; TERM="xterm-256color"; ui_init_caps
+diff_nc="$(printf '%s\n' "${sample_diff}" | ui_color_diff)"
+assert_eq "${diff_nc}" "${sample_diff}" "NO_COLOR 下 ui_color_diff 原样输出"
+assert_not_contains "${diff_nc}" "${ESC}[" "NO_COLOR 下 ui_color_diff 不含 ANSI 转义"
+
+UI_TEST_TTY=0; NO_COLOR=""; TERM="xterm-256color"; ui_init_caps
+diff_nontty="$(printf '%s\n' "${sample_diff}" | ui_color_diff)"
+assert_eq "${diff_nontty}" "${sample_diff}" "非 TTY 下 ui_color_diff 原样输出"
+
+# 6c. 自适应分页原语（mock less / -FRX / SIGPIPE 141 / 无 less / 非 TTY 降级）
+LESS_LOG="${TEST_TMP}/less.log"
+LESS_IN="${TEST_TMP}/less.in"
+make_mock_bin less "
+printf 'args=%s|LESS=%s\n' \"\$*\" \"\${LESS-UNSET}\" > '${LESS_LOG}'
+cat > '${LESS_IN}'
+exit \"\${MOCK_LESS_RC:-0}\"
+"
+rm -f -- "${LESS_LOG}" "${LESS_IN}"
+UI_TEST_PAGER=1 TERM="xterm-256color" ui_page_text "paged line 1"
+assert_eq "$(cat "${LESS_LOG}")" "args=-FRX|LESS=" "ui_page_text 调用 less -FRX 且 LESS 为空"
+assert_eq "$(cat "${LESS_IN}")" "paged line 1" "ui_page_text 将内容传给 less"
+
+rm -f -- "${LESS_LOG}" "${LESS_IN}"
+printf 'stream line\n' | UI_TEST_PAGER=1 TERM="xterm-256color" ui_pager
+assert_eq "$(cat "${LESS_LOG}")" "args=-FRX|LESS=" "ui_pager 调用 less -FRX 且 LESS 为空"
+assert_eq "$(cat "${LESS_IN}")" "stream line" "ui_pager 将 stdin 传给 less"
+
+# 模拟用户提前退出 less (SIGPIPE=141) 在 pipefail 下不报错
+assert_rc 0 env MOCK_LESS_RC=141 bash -c '
+  set -euo pipefail
+  source "$1"
+  UI_TEST_PAGER=1 TERM=xterm-256color ui_page_text "early quit test"
+' _ "${TEST_TMP}/00-tui.sh.lib.sh"
+assert_rc 0 env MOCK_LESS_RC=141 bash -c '
+  set -euo pipefail
+  source "$1"
+  printf "early quit\n" | UI_TEST_PAGER=1 TERM=xterm-256color ui_pager
+' _ "${TEST_TMP}/00-tui.sh.lib.sh"
+
+# 非 TTY（UI_TEST_PAGER=0）直接输出且不调用 less
+rm -f -- "${LESS_LOG}"
+direct_out="$(UI_TEST_PAGER=0 TERM="xterm-256color" ui_page_text "direct text")"
+assert_eq "${direct_out}" "direct text" "非 TTY 时 ui_page_text 直接输出"
+assert_true "非 TTY 时不应调用 less" test ! -e "${LESS_LOG}"
+
+# 无 less 时即使 UI_TEST_PAGER=1 也优雅降级直接输出
+NARROW_PAGER_BIN="${TEST_TMP}/narrow_pager_bin"
+make_narrow_bin "${NARROW_PAGER_BIN}" bash cat printf
+SAVED_PATH_PAGER="${PATH}"
+PATH="${NARROW_PAGER_BIN}"
+nopager_out="$(UI_TEST_PAGER=1 TERM="xterm-256color" ui_page_text "fallback text")"
+nopager_stream="$(printf 'fallback stream\n' | UI_TEST_PAGER=1 TERM="xterm-256color" ui_pager)"
+PATH="${SAVED_PATH_PAGER}"
+assert_eq "${nopager_out}" "fallback text" "无 less 时 ui_page_text 降级直接输出"
+assert_eq "${nopager_stream}" "fallback stream" "无 less 时 ui_pager 降级直接输出"
+
+# 6d. 标准初始化步骤回执格式
+UI_TEST_TTY=0; NO_COLOR=""; TERM="xterm-256color"; ui_init_caps
+assert_eq "$(ui_step_done 2 9 "系统更新")" "  [OK] 第 2/9 步完成：系统更新" "ui_step_done 纯 ASCII 格式"
+
+# ============ 7. Swap 模块盒框统一与子 shell 选项/trap 隔离 ============
+UI_TEST_TTY=0; NO_COLOR=""; TERM="xterm-256color"; ui_init_caps
+trap_before="$(trap -p ERR)"
+flags_before="$-"
+swap_out="$(COLUMNS=80 run_swap_menu <<< $'0\n')"
+assert_eq "$-" "${flags_before}" "run_swap_menu 不泄漏 shell 选项至父 shell"
+assert_eq "$(trap -p ERR)" "${trap_before}" "run_swap_menu 不泄漏 ERR trap 至父 shell"
+assert_contains_all "${swap_out}" "run_swap_menu 盒框" "+--[ Swap 管理 ]" "|--[ 当前状态 ]" "|--[ 操作 ]" "[1] 查看 Swap 状态" "[0] 返回主菜单"
+assert_not_contains "${swap_out}" "==========" "run_swap_menu 不含旧式 === 分隔线"
+
+# 验证开启 set -e 的父 shell 调用 run_swap_menu 后 -e 仍保持开启
+swap_iso_rc=0
+bash -c '
+  set -euo pipefail
+  source "$1"
+  run_swap_menu <<< $'\''0\n'\'' >/dev/null
+  case "$-" in *e*) exit 0 ;; *) exit 9 ;; esac
+' _ "${TEST_TMP}/00-tui.sh.lib.sh" || swap_iso_rc=$?
+assert_eq "${swap_iso_rc}" "0" "开启 -e 的父 shell 调用 run_swap_menu 后仍保持 -e"
+
+# ============ 8. 主菜单动态待办联动与 80 列高度预算 ============
+# 8a. 全部达标态
+UI_TEST_TTY=0; NO_COLOR=""; TERM="xterm-256color"; ui_init_caps
+out_ready="$(COLUMNS=80 draw_main_menu)"
+lines_ready="$(printf '%s\n' "${out_ready}" | wc -l | tr -d '[:space:]')"
+assert_true "达标态 80 列主菜单行数 <= 23 (${lines_ready})" test "${lines_ready}" -le 23
+assert_contains "${out_ready}" "[0] 标准初始化（安全基线已就绪）" "全部达标时主菜单显示已就绪"
+for stale_hint in "[自动更新未启]" "[待配置]" "[待加固]" "[UFW未启]" "[待加固/UFW未启]" "[未就绪]"; do
+  assert_not_contains "${out_ready}" "${stale_hint}" "达标态不应显示提示 ${stale_hint}"
+done
+
+# 8b. 5 项全部未达标态（彩色与无色）
+SAVED_ADMIN="${ADMIN_USER}"
+ADMIN_USER=""
+mv "${UA_FILE}" "${UA_FILE}.bak"
+make_mock_bin sshd '[[ "${1:-}" == "-T" ]] && printf "port 22\npermitrootlogin yes\npasswordauthentication yes\n"'
+make_mock_bin ufw '[[ "${1:-}" == "status" ]] && printf "Status: inactive\n"'
+make_mock_bin fail2ban-client 'exit 1'
+
+UI_TEST_TTY=1; NO_COLOR=""; TERM="xterm-256color"; ui_init_caps
+out_todo_tty="$(COLUMNS=80 draw_main_menu)"
+assert_contains "${out_todo_tty}" "[0]${ESC}[0m ${ESC}[1m标准初始化（5 项安全基线待完成）" "5 项未达标时主菜单彩色显示 5 项待完成"
+assert_contains "${out_todo_tty}" "${ESC}[90m[自动更新未启]${ESC}[0m" "未达标态 [2] 含淡色提示"
+assert_contains "${out_todo_tty}" "${ESC}[90m[待配置]${ESC}[0m" "未达标态 [4] 含淡色提示"
+assert_contains "${out_todo_tty}" "${ESC}[90m[待加固/UFW未启]${ESC}[0m" "未达标态 [5] 含淡色提示"
+assert_contains "${out_todo_tty}" "${ESC}[90m[未就绪]${ESC}[0m" "未达标态 [6] 含淡色提示"
+
+UI_TEST_TTY=0; NO_COLOR=""; TERM="xterm-256color"; ui_init_caps
+out_todo_plain="$(COLUMNS=80 draw_main_menu)"
+lines_todo="$(printf '%s\n' "${out_todo_plain}" | wc -l | tr -d '[:space:]')"
+assert_true "未达标态 80 列主菜单行数 <= 23 (${lines_todo})" test "${lines_todo}" -le 23
+assert_contains_all "${out_todo_plain}" "未达标态主菜单" "标准初始化（5 项安全基线待完成）" "[自动更新未启]" "[待配置]" "[待加固/UFW未启]" "[未就绪]"
+
+# 恢复达标 mock
+ADMIN_USER="${SAVED_ADMIN}"
+mv "${UA_FILE}.bak" "${UA_FILE}"
+make_mock_bin sshd '[[ "${1:-}" == "-T" ]] && printf "port 22222\npermitrootlogin no\npasswordauthentication no\nkbdinteractiveauthentication no\npubkeyauthentication yes\nallowusers alice\nmaxauthtries 3\n"'
+make_mock_bin ufw '[[ "${1:-}" == "status" ]] && printf "Status: active\nDefault: deny (incoming), allow (outgoing), disabled (routed)\n[ 1] 22222/tcp                  ALLOW IN    Anywhere\n"'
+make_mock_bin fail2ban-client 'printf "Status for the jail: sshd\nCurrently banned: 0\n"'
+
+# ============ 9. 全量残余 Unicode 扫描（主菜单 / 子菜单 / Swap / 终检） ============
+# shellcheck disable=SC2034
+UI_TEST_TTY=0
+# shellcheck disable=SC2034
+NO_COLOR=""
+TERM="xterm-256color"
+ui_init_caps
+make_mock_bin needrestart 'exit 0'
+make_mock_bin df 'printf "Filesystem Size Used Avail Use%% Mounted on\n/dev/sda1 40G 8G 32G 20%% /\n"'
+scan_outputs=(
+  "main_menu:$(COLUMNS=80 draw_main_menu)"
+  "swap_menu:${swap_out}"
+  "run_verify:$(COLUMNS=80 run_verify 2>&1 || true)"
+)
+for m in base_menu user_menu user_do_password_menu user_do_sudo_menu fw_menu f2b_menu bbr_menu verify_menu timezone_menu; do
+  scan_outputs+=("${m}:$(COLUMNS=80 act "${m}" <<< $'0\n')")
+done
+for entry in "${scan_outputs[@]}"; do
+  tag="${entry%%:*}"
+  body="${entry#*:}"
+  for bad_u8 in "✓" "✗" "⚠" "─"; do
+    assert_not_contains "${body}" "${bad_u8}" "${tag} 输出不应含残余 Unicode 符号 ${bad_u8}"
+  done
+done
+assert_contains "$(COLUMNS=80 run_verify 2>&1 || true)" "[OK]" "run_verify 使用纯 ASCII [OK] 标记"
 
 finish_test_file "test_ui_render"

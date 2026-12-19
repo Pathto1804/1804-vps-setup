@@ -56,6 +56,7 @@
 | 2026-11-28 | 源码拆分为 `src/` + `tools/build.sh` 单文件构建，新增 `tests/` 打桩测试与 GitHub Actions CI（ADR-0005）；新增本地 SSH 隧道入口 `tunnel-tui.sh`（ADR-0006） | 消除双端原语手工同步；根目录入口增至三个 |
 | 2026-12-01 | 新增 MIT `LICENSE`；三入口引入统一 `APP_VERSION` 与免 root/TTY 的 `--version`/`--help`；CI 增设 macOS Bash 3.2 与 Debian 12 容器门禁，新增 Tag Release + `SHA256SUMS` 流水线 | 完成开源合规、可信版本分发与跨平台 CI 闭环 |
 | 2026-12-11 | 精简 CI/pre-push（文档快通道、并行测试）；repo 瘦身（提取 `src/lib/` 共享原语、`sync_check --full`、精简三入口与测试夹具） | 交付体积净减 >=30%，行为与测试全绿 |
+| 2026-12-18 | 统一纯 ASCII 盒框/高危闸门/Diff 着色/分页与主菜单待办联动；打通标准初始化断点（`+`/`-` 包名、`journald` 100M、重启续跑、可选 NTP/主机名、fail2ban `--quick`）与 SSH 键盘交互关闭/Docker 警示；补齐三档终检、`~/.ssh/config`、GitHub 公钥（含 `sk-`）、ARM64 探测、安全审计与 4 类白名单受控恢复 | `00-tui.sh` 交互体验、安全基线与运维闭环增强，全量测试与校验扩展 |
 
 ## 文档职责
 

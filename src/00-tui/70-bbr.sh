@@ -12,10 +12,12 @@ EOF
 }
 
 bbr_do_show() {
-  printf '%s── 当前 sysctl 值 ──%s\n' "${C_D}" "${C_0}"
+  ui_box_top "网络与 BBR 只读状态"
+  ui_box_sec "当前 sysctl 值"
   sysctl net.ipv4.tcp_congestion_control net.core.default_qdisc 2>/dev/null || warn "sysctl 查询失败"
-  printf '\n%s── %s ──%s\n' "${C_D}" "${BBR_CONF}" "${C_0}"
+  ui_box_sec "${BBR_CONF}"
   [[ -f "${BBR_CONF}" ]] && cat "${BBR_CONF}" || warn "未找到 ${BBR_CONF}（本程序不写入该文件；若已按外部说明自行应用，请确认路径）"
+  ui_box_end
 }
 
 gai_write_pref() {   # gai_write_pref <1=IPv4优先 | 0=恢复默认>

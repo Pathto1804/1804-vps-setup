@@ -27,11 +27,16 @@ APT_CACHE_DIR="/var/cache/apt/archives"
 
 BASE="sudo ca-certificates curl gnupg ufw fail2ban unattended-upgrades needrestart iproute2 procps iputils-ping cron tzdata nano"
 TOOLS_EXTRA_DEFAULT="git wget vim tmux htop ncdu rsync lsof unzip zip xz-utils less jq"
+SCRIPT_RAW_URL="https://raw.githubusercontent.com/Pathto1804/1804-vps-setup/main/00-tui.sh"
 LINUXMIRRORS_URL="https://linuxmirrors.cn/main.sh"
 LINUXMIRRORS_DOCKER_URL="https://linuxmirrors.cn/docker.sh"
+GITHUB_KEYS_BASE_URL="${GITHUB_KEYS_BASE_URL:-https://github.com}"
 
 # 本次进程内的管理员用户（不落盘；来源见 resolve_admin_user）
 ADMIN_USER=""
+# 纯本地探测到的 SSH 连接展示地址与提示（不调用外网 API）
+CONNECT_HOST_DISPLAY="<host>"
+CONNECT_HOST_NOTE=""
 # authorized_keys 原子替换的临时文件；异常退出时清掉半成品
 AK_TMP=""
 declare -a AK_LINES=()

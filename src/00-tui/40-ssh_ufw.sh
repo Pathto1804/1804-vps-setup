@@ -1,14 +1,15 @@
 # ============ 模块 5：UFW 与 SSH ============
 do_scan_dropins() {
-  local f
+  local f hits
   [[ -d "${SSHD_D}" ]] || return 0
   for f in "${SSHD_D}"/*.conf; do
     [[ -f "${f}" && "${f}" != "${HARD}" ]] || continue
-    if grep -q '^PasswordAuthentication' "${f}" 2>/dev/null; then
+    hits="$(grep -oiE '^(PasswordAuthentication|KbdInteractiveAuthentication|ChallengeResponseAuthentication)[[:space:]]' "${f}" 2>/dev/null | awk '{print $1}' | sort -u | tr '\n' ' ' | sed 's/ *$//')" || true
+    if [[ -n "${hits}" ]]; then
       if [[ "${f}" < "${HARD}" ]]; then
-        warn "警告：${f} 排序在 01- 之前且含 PasswordAuthentication，会压过本程序的配置。"
+        warn "警告：${f} 排序在 01- 之前且含 ${hits}，会压过本程序的配置。"
       else
-        warn "提示：${f} 含 PasswordAuthentication，但排序在 01- 之后，被 01- 压住、不会生效。"
+        warn "提示：${f} 含 ${hits}，但排序在 01- 之后，被 01- 压住、不会生效。"
       fi
     fi
   done
@@ -91,7 +92,7 @@ _ssh_harden_abort() {
 ssh_harden() {   # ssh_harden <目标端口> [--key-verified]：写 drop-in + 闸门；成功 0，拒绝 1
   local target="$1" key_verified=0 cur actual listening ports migration=0 HARDEN_ALLOWUSERS="" eff_now login_hint_user gate1_prompt
   [[ "${2:-}" == "--key-verified" ]] && key_verified=1
-  local hard_existed=0 prev_bak="" port_listening=1 desired eff_after pwd_after root_after
+  local hard_existed=0 prev_bak="" port_listening=1 desired eff_after pwd_after kbd_after root_after kbd_key kbd_dir
   [[ -f "${SSHD_CFG}" ]] || { die_action "未找到 ${SSHD_CFG}"; return 1; }
   grep -qiE '^[[:space:]]*Include[[:space:]]' "${SSHD_CFG}" \
     || { die_action "需先在 sshd_config 启用 Include drop-in（本流程依赖 drop-in 覆盖）"; return 1; }
@@ -105,15 +106,18 @@ ssh_harden() {   # ssh_harden <目标端口> [--key-verified]：写 drop-in + �
 
   ufw_precheck "${cur}" "${target}" || return 1
 
-  printf -v desired 'Port %s\nPermitRootLogin no\nPasswordAuthentication no\nPubkeyAuthentication yes\nAllowUsers %s\nMaxAuthTries 3' \
-    "${target}" "${HARDEN_ALLOWUSERS}"
   eff_now="$(ssh_eff)"
+  kbd_key="$(sshd_kbd_key "${eff_now}")"
+  kbd_dir="$(sshd_kbd_directive "${eff_now}")"
+  printf -v desired 'Port %s\nPermitRootLogin no\nPasswordAuthentication no\n%s no\nPubkeyAuthentication yes\nAllowUsers %s\nMaxAuthTries 3' \
+    "${target}" "${kbd_dir}" "${HARDEN_ALLOWUSERS}"
   if command -v ss >/dev/null 2>&1; then
     ports="$(ss_listen_ports)"
     grep -qE "[:.]${target}$" <<<"${ports}" || port_listening=0
   fi
   if (( port_listening )) && [[ -f "${HARD}" ]] && [[ "$(cat "${HARD}")" == "${desired}" ]] \
      && grep -qx 'passwordauthentication no' <<<"${eff_now}" \
+     && grep -qx "${kbd_key} no" <<<"${eff_now}" \
      && grep -qx 'permitrootlogin no' <<<"${eff_now}" \
      && grep -qx "port ${target}" <<<"${eff_now}" \
      && [[ "$(sshd_allowusers_raw "${eff_now}")" == "${HARDEN_ALLOWUSERS,,}" ]] \
@@ -136,24 +140,31 @@ ssh_harden() {   # ssh_harden <目标端口> [--key-verified]：写 drop-in + �
     return 1
   }
   pwd_after="$(eff_val "${eff_after}" passwordauthentication)"
+  kbd_after="$(eff_val "${eff_after}" "${kbd_key}")"
   root_after="$(eff_val "${eff_after}" permitrootlogin)"
-  [[ "${pwd_after}" == "no" && "${root_after}" == "no" ]] || {
+  [[ "${pwd_after}" == "no" && "${kbd_after}" == "no" && "${root_after}" == "no" ]] || {
     _ssh_harden_abort "${hard_existed}" "${prev_bak}" \
-      "sshd -T 生效策略未达标（PasswordAuthentication=${pwd_after}，PermitRootLogin=${root_after}，已还原 ${HARD}）" \
+      "sshd -T 生效策略未达标（PasswordAuthentication=${pwd_after}，${kbd_dir}=${kbd_after}，PermitRootLogin=${root_after}，已还原 ${HARD}）" \
       "多半是 ${SSHD_D}/ 中排序在 01- 之前的配置或 ${SSHD_CFG} 在 Include 之前已设置同名指令（先出现者优先）；请检查后重试"
     return 1
   }
-  log "sshd -T 确认：端口 ${actual}、禁密码/禁 root 生效、debug 通过"
+  log "sshd -T 确认：端口 ${actual}、禁密码/禁键盘交互/禁 root 生效、debug 通过"
 
   # 闸门一：密钥登录验证（铁律 2；标准初始化第 4 步已验证单用户时跳过重复确认）
   if (( key_verified )) && [[ "${HARDEN_ALLOWUSERS}" != *" "* ]]; then
     log "第 4 步已验证 ${HARDEN_ALLOWUSERS%%@*} 密钥登录与 sudo，跳过重复闸门"
   else
+    ui_gate_top "禁密码前确认密钥登录"
+    ui_gate_line "风险后果：即将禁用 SSH 密码登录与 root 登录；若密钥不可用将被锁死。"
     if [[ "${HARDEN_ALLOWUSERS}" == *" "* ]]; then
+      ui_gate_line "必做动作：确认白名单用户（${HARDEN_ALLOWUSERS}）均可密钥登录且有 sudo。"
       gate1_prompt="已确认白名单用户（${HARDEN_ALLOWUSERS}）均可通过密钥登录且具备 sudo 权限吗？"
     else
+      ui_gate_line "必做动作：确认已用新终端验证 ${HARDEN_ALLOWUSERS%%@*} 密钥登录成功。"
       gate1_prompt="已用新终端验证过 ${HARDEN_ALLOWUSERS%%@*} 的密钥登录吗？"
     fi
+    ui_gate_line "恢复退路：若取消，脚本会还原 ${HARD} 且不重启 sshd。"
+    ui_gate_end
     if ! ask_yesno "${gate1_prompt}" n; then
       ssh_harden_restore_hard "${hard_existed}" "${prev_bak}"
       warn "先验证密钥登录再加固。已还原 ${HARD} 且未 reload ssh，当前 ssh 配置未变，可安全返回"
@@ -182,11 +193,19 @@ ssh_harden() {   # ssh_harden <目标端口> [--key-verified]：写 drop-in + �
 
   login_hint_user="${ADMIN_USER:-${HARDEN_ALLOWUSERS%% *}}"
   login_hint_user="${login_hint_user%%@*}"
-  printf '\n'
-  log "保持【本会话】不断开！请操作："
-  log "  1) 新开终端：ssh -p ${target} ${login_hint_user}@<host>  —— 必须密钥登录成功且 root 被拒"
-  if (( migration )); then log "  2) 同步云平台安全组：关 ${cur}、开 ${target}（只能你手动做）"
-  else log "  2) 确认云平台安全组已放行 ${target}（若已启用 ufw 则本机 ufw 已放行）"; fi
+  detect_connect_host
+  ui_gate_top "切端口后新终端验证"
+  ui_gate_line "风险后果：未确认前关闭旧会话或错配安全组会导致无法连接 VPS。"
+  ui_gate_line "必做动作：保持本会话不断开！立即新开终端执行："
+  ui_gate_line "  ssh -p ${target} ${login_hint_user}@${CONNECT_HOST_DISPLAY}"
+  [[ -n "${CONNECT_HOST_NOTE}" ]] && ui_gate_line "${CONNECT_HOST_NOTE}"
+  ui_gate_line "  确认密钥登录成功且 root 被拒。"
+  if (( migration )); then
+    ui_gate_line "安全组：同步云平台安全组，放行 ${target}、暂留 ${cur} 直至确认。"
+  else
+    ui_gate_line "安全组：确认云平台安全组已放行 ${target}（本机 UFW 已放行）。"
+  fi
+  ui_gate_end
   printf '\n'
 
   # 闸门二：新终端验证（铁律 3）
@@ -203,7 +222,11 @@ ssh_harden() {   # ssh_harden <目标端口> [--key-verified]：写 drop-in + �
     fi
   fi
   printf '\n'
-  log "SSH 加固完成。提醒：云安全组（或外部防火墙）若仍放行 ${cur}，请手动关闭。"
+  log "SSH 加固完成。可粘贴到本地 ~/.ssh/config 的配置片段："
+  printf '\n'
+  ssh_client_config_snippet "${target}" "${login_hint_user}"
+  printf '\n'
+  log "提醒：云安全组（或外部防火墙）若仍放行 ${cur}，请手动关闭。"
   log "云厂商预置用户（如 ubuntu/admin）若不在 AllowUsers 内已被屏蔽；确认不用可手动删除。"
 }
 
@@ -283,7 +306,12 @@ fw_do_status() {
 
 fw_do_allow() {
   local op ports protos src="" p proto
-  ui_item 1 "tcp"; ui_item 2 "udp"; ui_item 3 "tcp+udp"; ui_quit
+  ui_box_top "添加 UFW 放行规则"
+  ui_box_item 1 "tcp"
+  ui_box_item 2 "udp"
+  ui_box_item 3 "tcp+udp"
+  ui_box_quit
+  ui_box_end
   ask_menu "选择协议" 3
   op="${UI_REPLY}"
   [[ "${op}" == "0" ]] && return 0
@@ -335,7 +363,11 @@ fw_do_toggle() {
   local sshp
   fw_refresh
   if [[ "$(fw_state)" == "active" ]]; then
-    warn "禁用 ufw 后所有端口对公网暴露（只剩 sshd 自身策略）；重启后也不会自动启用"
+    ui_gate_top "禁用 UFW 防火墙"
+    ui_gate_line "风险后果：禁用后所有监听端口将对公网暴露（仅剩 sshd 自身策略）。"
+    ui_gate_line "且系统重启后 UFW 不会自动重新启用。"
+    ui_gate_line "必做动作：确认外部云安全组或替代防火墙已接管防护后再确认。"
+    ui_gate_end
     if ask_yesno "确认禁用 ufw？" n; then
       ufw disable || { die_action "禁用 ufw 失败"; return 0; }
       log "ufw 已禁用"
@@ -359,12 +391,21 @@ fw_do_toggle() {
 fw_do_default() {
   local dir="incoming" dir_cn="入站" val="deny"
   fw_refresh
-  log "当前默认策略：入站 $(fw_default_in) / 出站 $(fw_default_out)"
-  ui_item 1 "入站 incoming"; ui_item 2 "出站 outgoing"; ui_quit
+  ui_box_top "修改 UFW 默认策略"
+  ui_box_kv "当前策略" "入站 $(fw_default_in) / 出站 $(fw_default_out)"
+  ui_box_sec "选择方向"
+  ui_box_item 1 "入站 incoming"
+  ui_box_item 2 "出站 outgoing"
+  ui_box_quit
+  ui_box_end
   ask_menu "改哪一项" 2
   [[ "${UI_REPLY}" == "0" ]] && return 0
   [[ "${UI_REPLY}" == "2" ]] && { dir="outgoing"; dir_cn="出站"; }
-  ui_item 1 "allow（放行）"; ui_item 2 "deny（拒绝）"; ui_quit
+  ui_box_top "设置${dir_cn}默认策略"
+  ui_box_item 1 "allow（放行）"
+  ui_box_item 2 "deny（拒绝）"
+  ui_box_quit
+  ui_box_end
   ask_menu "设为" 2
   [[ "${UI_REPLY}" == "0" ]] && return 0
   [[ "${UI_REPLY}" == "1" ]] && val="allow"
@@ -380,13 +421,15 @@ fw_do_default() {
 fw_do_show_sshd() {
   local eff
   eff="$(ssh_eff)"
-  printf '%s── sshd 实际生效值（sshd -T）──%s\n' "${C_D}" "${C_0}"
+  ui_box_top "sshd 生效值与加固文件"
+  ui_box_sec "sshd 实际生效值（sshd -T）"
   if [[ -z "${eff}" ]]; then warn "sshd -T 失败，手动排查：sshd -T（常见：/run/sshd 缺失）"
   else printf '%s\n' "${eff}" | grep -E '^(port|permitrootlogin|passwordauthentication|pubkeyauthentication|permitemptypasswords|maxauthtries|allowusers|kbdinteractiveauthentication|challengeresponseauthentication) ' || true; fi
-  printf '\n%s── 加固文件 ──%s\n' "${C_D}" "${C_0}"
+  ui_box_sec "加固文件（${HARD}）"
   [[ -f "${HARD}" ]] && cat "${HARD}" || warn "未找到 ${HARD}（尚未执行加固）"
-  printf '\n%s── drop-in 覆盖检查 ──%s\n' "${C_D}" "${C_0}"
+  ui_box_sec "drop-in 覆盖检查"
   do_scan_dropins
+  ui_box_end
 }
 
 fw_do_change_port() {
@@ -413,8 +456,11 @@ fw_do_restore() {
     [[ -f "${d}/01-hardening.conf" ]] && backs+=("${d}")
   done < <(bk_list_dirs)
   (( ${#backs[@]} > 0 )) || { log "没有 01-hardening.conf 的备份（备份目录：${BK_ROOT}）"; return 0; }
-  printf '可用备份（新 → 旧）：\n'
-  for d in "${backs[@]}"; do printf '  %d) %s\n' "${i}" "${d}"; i=$((i + 1)); done
+  ui_box_top "从备份恢复 01-hardening.conf"
+  ui_box_line "${C_D}可用备份（新 -> 旧）${C_0}"
+  for d in "${backs[@]}"; do ui_box_item "${i}" "${d}"; i=$((i + 1)); done
+  ui_box_quit "返回"
+  ui_box_end
   ask_menu "恢复第几份？" "${#backs[@]}" "返回"
   [[ "${UI_REPLY}" == "0" ]] && return 0
   d="${backs[UI_REPLY - 1]}"
@@ -459,12 +505,14 @@ fw_do_restore() {
 }
 
 fw_menu() {
-  local eff e_root e_pwd e_users e_tries hard_users sshp fw_s st_port st_root st_pwd st_hard
+  local eff e_root e_pwd e_kbd kbd_key e_users e_tries hard_users sshp fw_s st_port st_root st_pwd st_kbd st_hard
   auto_detect_admin
   while :; do
     fw_refresh; fw_s="$(fw_state)"; eff="$(ssh_eff)"; sshp="$(sshd_port "${eff}")"
     e_root="$(eff_val "${eff}" permitrootlogin)"
     e_pwd="$(eff_val "${eff}" passwordauthentication)"
+    kbd_key="$(sshd_kbd_key "${eff}")"
+    e_kbd="$(eff_val "${eff}" "${kbd_key}")"
     e_users="$(sshd_allowusers_raw "${eff}")"; [[ -n "${e_users}" ]] || e_users="未限制"
     e_tries="$(eff_val "${eff}" maxauthtries)"
     hard_users=""; [[ -f "${HARD}" ]] && hard_users="$(sed -n 's/^AllowUsers[[:space:]]\+//p' "${HARD}" | tr -d '\r')"
@@ -479,6 +527,7 @@ fw_menu() {
 
     [[ "${e_root}" == "未知" ]] && st_root="$(ui_badge none "未知")" || st_root="$(ui_badge_eq "${e_root}" "no" "no" warn "${e_root}")"
     [[ "${e_pwd}" == "未知" ]]  && st_pwd="$(ui_badge none "未知")"  || st_pwd="$(ui_badge_eq "${e_pwd}" "no" "no" warn "${e_pwd}")"
+    [[ "${e_kbd}" == "未知" ]]  && st_kbd="$(ui_badge none "未知")"  || st_kbd="$(ui_badge_eq "${e_kbd}" "no" "no" warn "${e_kbd}")"
     [[ -f "${HARD}" ]] && st_hard="$(ui_badge ok "已写入")" || st_hard="$(ui_badge none "未写入")"
 
     scr_clear
@@ -491,6 +540,7 @@ fw_menu() {
     ui_box_sec "SSH 加固策略"
     ui_box_kv "root 登录"    "${st_root}"
     ui_box_kv "密码登录"     "${st_pwd}"
+    ui_box_kv "键盘交互"     "${st_kbd}"
     ui_box_kv "AllowUsers"   "${e_users}"
     ui_box_kv "MaxAuthTries" "${e_tries}"
     ui_box_kv "加固文件"     "${st_hard}"
