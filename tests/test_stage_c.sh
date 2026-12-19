@@ -435,7 +435,7 @@ assert_rc 0 bk_is_restorable "${BK_SNAP}/jail.local"
 assert_rc 0 bk_is_restorable "${BK_SNAP}/99-limit.conf"
 assert_rc 0 bk_is_restorable "${BK_SNAP}/99-swappiness.conf"
 assert_rc 0 bk_is_restorable "${BK_SNAP}/gai.conf"
-assert_rc 1 bk_is_restorable "${BK_SNAP}/01-hardening.conf"
+assert_rc 0 bk_is_restorable "${BK_SNAP}/01-hardening.conf"
 assert_rc 1 bk_is_restorable "${BK_SNAP}/authorized_keys"
 
 # 5a. 菜单展示：白名单显示 [3] 受控恢复；非白名单仅 2 项
@@ -445,7 +445,7 @@ assert_contains "${CAP_OUT}" "备份浏览与受控恢复中心" "标题已升�
 assert_contains "${CAP_OUT}" "[3] 受控恢复此配置" "白名单 jail.local 显示项 3"
 
 run_cap act run_backup_browser <<< $'1\n1\n0\n0\n0\n'
-assert_not_contains "${CAP_OUT}" "受控恢复此配置" "01-hardening.conf 维持只读不显示项 3"
+assert_contains "${CAP_OUT}" "[3] 受控恢复此配置" "01-hardening.conf 已纳入白名单显示项 3"
 
 run_cap act run_backup_browser <<< $'1\n4\n0\n0\n0\n'
 assert_not_contains "${CAP_OUT}" "受控恢复此配置" "authorized_keys 维持只读不显示项 3"

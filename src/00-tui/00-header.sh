@@ -12,8 +12,27 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 case "${BASH_SOURCE[0]:-}" in
-  ""|/dev/fd/*|/proc/self/fd/*|/proc/[0-9]*/fd/*) SCRIPT_NAME="00-tui.sh" ;;
-  *) SCRIPT_NAME="$(basename "${BASH_SOURCE[0]}")" ;;
+  ""|/dev/fd/*|/proc/self/fd/*|/proc/[0-9]*/fd/*)
+    SCRIPT_NAME="00-tui.sh"
+    SCRIPT_RUN_MODE="raw"
+    SCRIPT_RUN_PATH=""
+    ;;
+  *)
+    SCRIPT_NAME="$(basename "${BASH_SOURCE[0]}")"
+    if [[ -f "${BASH_SOURCE[0]}" && -r "${BASH_SOURCE[0]}" ]]; then
+      SCRIPT_RUN_MODE="local"
+      _src_dir="$(cd "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)" || _src_dir=""
+      if [[ -n "${_src_dir}" ]]; then
+        SCRIPT_RUN_PATH="${_src_dir}/${SCRIPT_NAME}"
+      else
+        SCRIPT_RUN_PATH="${BASH_SOURCE[0]}"
+      fi
+      unset _src_dir
+    else
+      SCRIPT_RUN_MODE="raw"
+      SCRIPT_RUN_PATH=""
+    fi
+    ;;
 esac
 BK_ROOT="/root/vps-init-backups"
 # 备份按目标文件维度保留份数（超出删最旧；bk_prune 只匹配 YYYYmmdd-HHMMSS 目录）

@@ -169,6 +169,8 @@ assert_contains_all "${listed_b}" "bk_list_files 保留实际备份" "fstab" "lo
 
 # 3c. 同秒备份两个不同用户的 authorized_keys 不覆盖，元数据精确解析
 rm -rf -- "${BK_ROOT}"
+# 固定 date 输出消除 3c-3e 跨秒边界竞态抖动
+make_mock_bin date 'printf "20261219-115959\n"'
 mkdir -p "${TEST_TMP}/home/alice/.ssh" "${TEST_TMP}/home/bob/.ssh"
 AK_ALICE="${TEST_TMP}/home/alice/.ssh/authorized_keys"
 AK_BOB="${TEST_TMP}/home/bob/.ssh/authorized_keys"
@@ -204,8 +206,10 @@ assert_contains "${hint_no_meta}" "无法仅凭文件名确定所属账号" "bk_
 
 # 3e. 内容未变复用时保持元数据一致，不误复用不同路径的文件
 bak_dir_a2="$(backup_file "${AK_ALICE}" 2>/dev/null)"
+assert_eq "${bak_dir_a2}" "${bak_dir_a}" "固定时间戳下复用备份落回同一目录"
 assert_true "重复备份未变内容仍保留元数据" test -f "${bak_dir_a2}/.authorized_keys.path"
 assert_eq "$(cat "${bak_dir_a2}/.authorized_keys.path")" "${AK_ALICE}" "复用备份时元数据路径正确"
+rm -f -- "${MOCK_BIN}/date"
 
 # 3e2. 同秒内修改同一文件内容并连续 backup_file 两次，绝不覆盖旧份，且随后未变再备份复用最新一份
 rm -rf -- "${BK_ROOT}"

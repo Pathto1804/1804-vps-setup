@@ -32,7 +32,7 @@ apt update && apt full-upgrade -y
 cat /var/run/reboot-required 2>/dev/null     # 文件存在则 reboot
 ```
 
-`full-upgrade` 仅做小版本与安全升级（不会跨大版本）。脚本版（`00-tui.sh` 菜单 `0` 第 2 步）把更新、装工具与可选 `journald` 100M 上限连着做，最后统一问重启；若选立即重启，脚本会打印重连后可直接复制的续跑命令（重进 `[0]` 按原生状态跳过已完成项）。
+`full-upgrade` 仅做小版本与安全升级（不会跨大版本）。脚本版（`00-tui.sh` 菜单 `0` 第 2 步）把更新、装工具与可选 `journald` 100M 上限连着做，最后统一问重启；若选立即重启，脚本会按运行形态（`raw` 远程拉取或本地副本路径）动态打印重连后可直接复制的续跑命令（重进 `[0]` 先展示 9 步只读状态预览表并按原生状态跳过已完成项）。菜单 `2` 对 `apt-get -s full-upgrade` 待升级计数做进程内轻量缓存，包状态变更后自动失效，并提供项 `8` 手动刷新。
 
 ### 基础工具
 
@@ -116,7 +116,7 @@ sshd -t && sshd -T | grep -Ei 'port|passwordauthentication|kbdinteractiveauthent
 systemctl reload ssh && ss -tlnp | grep sshd
 ```
 
-新开终端测试 `ssh -p <新端口> <用户名>@<host>` 成功且 root 被拒（脚本闸门会纯本地预填 IP，NAT 私网地址保留 `<host>` 并提示；若闸门二答 `n`，脚本提供一键就地回滚 `01-hardening.conf` 并重启 `ssh` 恢复原端口），再于云安全组切换端口并删除旧规则：`ufw delete allow <当前端口>/tcp`；完成后脚本会输出可直接粘贴到本地 `~/.ssh/config` 的连接片段。锁死可通过云 VNC 恢复 `/root/vps-init-backups/<时间戳>/01-hardening.conf` 后 `systemctl reload ssh`（脚本菜单 `5` → `9` 会先 `sshd -t` 校验并视端口自动提示放行）。
+新开终端测试 `ssh -p <新端口> <用户名>@<host>` 成功且 root 被拒（脚本闸门会纯本地预填 IP，NAT 私网地址保留 `<host>` 并提示；若闸门二答 `n`，脚本提供一键就地回滚 `01-hardening.conf` 并重启 `ssh` 恢复原端口），再于云安全组切换端口并删除旧规则：`ufw delete allow <当前端口>/tcp`；完成后脚本会输出可直接粘贴到本地 `~/.ssh/config` 的连接片段。锁死可通过云 VNC 恢复 `/root/vps-init-backups/<时间戳>/01-hardening.conf` 后 `systemctl reload ssh`（脚本菜单 `5` → `9` 已统一委托受控恢复中心，兼容同秒 `.N` 顺延后缀，先 `sshd -t` 校验并视端口自动提示放行）。
 
 ## 7. fail2ban
 
@@ -226,7 +226,7 @@ swapon --show && sysctl net.ipv4.tcp_congestion_control
 timedatectl | grep -E 'NTP|synchronized' && df -h /
 ```
 
-脚本菜单 `9` 终检按三档分层输出（**安全基线红灯阻塞项** / **运维告警与安全审计黄灯项** / **可选优化与人工复核参考 `[-]`**——Swap 与 BBR 归为优化参考，不拖累安全基线；NTP 区分运行且已同步 vs 运行未同步），附加纯本地生成的 `~/.ssh/config` 片段并写入 `/root/vps-init-report.md`；同时在终检与项 `4` 提供纯本地只读安全审计（公网非 SSH 监听端口与 Docker 穿透标记、UID 0/sudo/NOPASSWD 特权账号、自动安全更新近期状态）以及硬件/流量、OOM 排查（无外连）；项 `9` 为备份浏览与白名单受控恢复中心（`jail.local`、`99-1804-sshd.local`、`99-limit.conf`、`99-swappiness.conf`、`gai.conf` 支持校验、备份与失败自动回滚）：
+脚本菜单 `9` 终检按三档分层输出（**安全基线红灯阻塞项** / **运维告警与安全审计黄灯项** / **可选优化与人工复核参考 `[-]`**——Swap 与 BBR 归为优化参考，不拖累安全基线；NTP 区分运行且已同步 vs 运行未同步），附加纯本地生成的 `~/.ssh/config` 片段并经临时文件 `chmod 600` 原子写入 `/root/vps-init-report.md`（覆写前在内存对比旧报告摘要输出「较上次终检变化」）；菜单 `9` 项 `1` 在存在红/黄项时提供模块快捷跳转修复与一键复检闭环；项 `4` 关键服务审计动态纳入已安装的 `docker`/`containerd`/`nginx`/`caddy`/`postgresql`/`mariadb`/`mysql`/`redis-server` 等核心服务与 `apt-daily-upgrade.timer`/NTP 服务；项 `5` 查看服务日志支持 50/200 条、仅错误 `-p err`、时间范围 `--since`（含安全校验自定义输入）及 `-f` 实时追踪（子 shell 重置 `INT` 信号不杀主菜单）；项 `9` 统一受控恢复白名单已扩展至 `01-hardening.conf`、`jail.local`、`99-1804-sshd.local`、`99-limit.conf`、`99-swappiness.conf`、`gai.conf`、`hosts`、`20auto-upgrades`、`51unattended-upgrades-1804`、`99-bbr.conf`、`daemon.json`（兼容同秒 `.N` 顺延后缀，校验/重载失败自动回滚）：
 
 ```bash
 ps -eo pid,user,%mem,%cpu,rss,comm --sort=-%mem | head -n 11

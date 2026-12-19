@@ -14,12 +14,12 @@
 
 ## `0` 标准初始化
 
-无参数、只由主菜单 `0` 调用。按固定顺序执行（每步渲染 `[1/9]`–`[9/9]` 字符进度条区块头，完成时输出紧凑状态回执），逐项读原生状态，**只修改未达标项**；已有状态满足要求时打印"已满足"并跳过写入。没有任何进度标记或私有状态文件，失败后重跑由当前系统状态续接。
+无参数、只由主菜单 `0` 调用。开始前（询问换源与 Snapshot 确认之前）先调用纯只读 `standard_init_preview()` 以紧凑纯 ASCII 盒框展示第 1–9 步当前原生状态与「达标 / 待变更 / 可选」徽章（零写盘、零外网、不增加阻塞确认）。按固定顺序执行（每步渲染 `[1/9]`–`[9/9]` 字符进度条区块头，完成时输出紧凑状态回执），逐项读原生状态，**只修改未达标项**；已有状态满足要求时打印"已满足"并跳过写入。没有任何进度标记或私有状态文件，失败后重跑由当前系统状态续接。
 
 | 步 | 动作 | 停点 |
 |---|---|---|
 | 1 | 一开始询问是否换源；显示环境与当前 SSH 端口 | 必须确认初始 Snapshot、安全组端口、密钥；换源选择在 Snapshot 确认后展示免责声明与命令并询问是否直接执行（默认否，也可手动完成），拒绝 Snapshot 即中止且不改系统 |
-| 2 | `apt-get update`；`apt-get -s full-upgrade` 有事务才 `full-upgrade -y`；补齐 `BASE`（安装前确认）；选装可选工具（支持 `+包名`/`-包名`）；`ua_enable`；可选配置 `journald` `100M` 上限（`base_do_journald_init`）；`maybe_reboot`（重启前打印续跑命令） | 需要重启时询问，选重启即结束并给出续跑命令；拒绝安装必要包则中止后续步骤 |
+| 2 | `apt-get update`；`apt-get -s full-upgrade` 有事务才 `full-upgrade -y`；补齐 `BASE`（安装前确认）；选装可选工具（支持 `+包名`/`-包名`）；`ua_enable`；可选配置 `journald` `100M` 上限（`base_do_journald_init`）；`maybe_reboot`（按 `SCRIPT_RUN_MODE` 动态打印 `raw` 或本地脚本续跑命令） | 需要重启时询问，选重启即结束并给出续跑命令；拒绝安装必要包则中止后续步骤 |
 | 3 | 检查当前时区、NTP 与主机名 `hosts` 映射；默认保持当前时区，选否则在同一流程中重选（常用预设或自定义 IANA 时区）；NTP 未 active 时询问是否调用 `ntp_do_repair`；询问是否保持当前主机名（选否复用 `hostname_do_set`） | 时区须是 `timedatectl list-timezones` 返回的有效值；修改后重新校验时区；NTP 仍未 active 即中止（硬门槛）；当前 RFC 1123 主机名缺 `/etc/hosts` 映射时提示确认（默认 `y`）补写 `127.0.1.1` |
 | 4 | 固定选择器列出可登录用户（`0` 创建新用户，已有用户按字典序从 `1` 开始）→ `adduser --disabled-password` + 复查存在性 + 加入 sudo 组 → 新建用户默认询问并生成 22 位随机强密码 → 既有密码用户复查 / sudo 免密 → 公钥（手动粘贴或 GitHub 拉取，含 `sk-` 硬件密钥） | 使用高危闸门框并纯本地预填连接地址，必须在新终端强制公钥登录并通过 `sudo -v`；有效 `AllowUsers` 仅允许 root 或未包含当前管理员用户时停止，不写 SSH 加固配置 |
 | 5 | 读 sshd 实际端口；22/2222 时给随机建议并要求确认/输入目标端口，已是自定义端口则沿用 → `fw_prepare_for_ssh` → `ssh_harden --key-verified` | 单用户沿用第 4 步密钥验证（跳过重复闸门一），多用户白名单仍过闸门一；闸门二使用高危闸门框与纯本地 IP 预填，拒绝时旧端口规则保留且中止；通过后输出 `~/.ssh/config` 片段 |
@@ -47,6 +47,7 @@
 | `5` 系统安全清理 | `apt-get -s autoremove` 预览孤立包（有则二次确认默认 `n` 后经 `apt_run autoremove -y` 执行）→ 确认经 `apt_run clean` 清理 `/var/cache/apt/archives`（默认 `y`）→ running systemd 且有 `journalctl` 时可选 `--vacuum-time=7d --vacuum-size=100M`（默认 `n`） |
 | `6` journald 日志上限 | 非 systemd 或缺 `journalctl` 降级跳过返回 0；否则提供预设（`100M`/`200M`/`500M`）、自定义（`>=16M` 的 `M`/`G`）或移除 drop-in；先 `backup_file` 并原子替换 `/etc/systemd/journald.conf.d/99-limit.conf`（`644`），重启 `systemd-journald` 并复查（标准初始化第 2 步复用 `base_do_journald_init` 可选一键设 `100M`） |
 | `7` 安装 / 配置 Docker | 只读展示 `docker_state`、`docker_log_rotation_state` 与 `UFW` 状态、免责声明与安全提醒（`docker` 组等价 root 及 `-p` 默认绕过 UFW 暴露公网警示）。提供 4 项：`1` LinuxMirrors 安装/升级（`--close-firewall false`）；`2` LinuxMirrors 仅换加速（`--only-registry`）；`3` Docker 官方 APT 仓库安装/升级（仅限 Debian/Ubuntu，下载 `${DOCKER_DOWNLOAD_BASE}/<id>/gpg` 至 `${DOCKER_KEYRING}`、原子写 `${DOCKER_APT_LIST}`、`apt_run` 安装官方套件并启服务）；`4` 配置容器默认日志轮转上限（预设 `10m×3` / `50m×3` / `100m×5` 或自定义，`jq`/`python3` 安全合并校验 `${DOCKER_DAEMON_JSON}`，拒绝盲覆盖非法旧 JSON；运行中 `reload` 失败回退 `restart`，校验或重载失败自动回滚）。选项 `1`–`3` 执行前后均比对 `fw_state_quick` 与 `sshd_port` |
+| `8` 刷新待升级包计数 | 菜单状态栏通过进程内缓存（`APT_PENDING_CACHE`/`APT_PENDING_CACHED`，不落盘）复用 `apt_pending_count`；`apt_update_index`/`apt_full_upgrade`/`install_missing_base`/`base_do_extra`/`base_do_clean`/`docker_install_official` 成功后自动失效；本项触发即时失效并重新模拟检测 |
 
 **写**：`/etc/apt/apt.conf.d/20auto-upgrades`、`/etc/apt/apt.conf.d/51unattended-upgrades-1804`、`/etc/systemd/journald.conf.d/99-limit.conf`、apt 包集合与缓存（所有实际 APT 写操作统一经带 `DPkg::Lock::Timeout=60` 的 `apt_run`）、可选 systemd journal；项 `7` 选项 `1`/`2` 由 LinuxMirrors 写入 Docker 套件与加速配置，选项 `3` 写入 `/etc/apt/keyrings/docker.asc` 与 `/etc/apt/sources.list.d/docker.list` 并安装官方套件，选项 `4` 受控合并写入 `/etc/docker/daemon.json`。
 **不写**：不装 tcpdump/strace/sysstat，不直接修改 `/etc/systemd/journald.conf`，不使用 `get.docker.com` 便利脚本，不自动将用户加入 `docker` 组。
@@ -100,7 +101,7 @@
 | `6` 应用 SSH 加固 | 沿用当前生效端口；已达标则提示"已满足"，不重写、不重启 |
 | `7` 修改 SSH 端口并加固 | 新端口先确认 ufw 已放行（未放行可先放行），再走同一加固流程；成功通过闸门二后若检测到 fail2ban 已安装且端口不一致，联动询问是否立即同步更新 `99-1804-sshd.local`（保留 `ignoreip` 与累进封禁配置）并重启验证 |
 | `8` 查看生效值与加固文件 | `sshd -T` 关键项（含禁空密、禁 X11 与保活）+ 加固文件 + 全量核心指令 drop-in 覆盖检查（忽略注释行） |
-| `9` 从备份恢复 | 按时间倒序列备份；恢复前再备份；`sshd -t` 失败自动回滚；端口变化时先确认放行再问是否重启 |
+| `9` 从备份恢复 | 列出 `01-hardening.conf`（含同秒 `.[0-9]+` 顺延后缀）备份并预览内容，统一委托菜单 `9` 项 `9` 的 `bk_restore_file` 执行受控恢复（前置 `sshd` 与非空校验、`sshd -t` 失败自动回滚、端口变化 UFW 放行预检与重启确认） |
 
 **`ssh_harden` 顺序**（不可调整）：
 1. 断言 `Include` drop-in 已启用；解析 `HARDEN_ALLOWUSERS`（若有效 `AllowUsers` 已存在 >=2 个合法非 root 用户且用户选择沿用则保留多用户白名单，否则断言 `ADMIN_USER` 真实存在且非 root）。
@@ -159,21 +160,21 @@
 ## `9` 终检与报告 / 排障
 
 只读探针严禁外连公网 API，命令缺失、非 systemd 或无记录时优雅降级返回 0；长只读输出（项 `1`–`5` 与项 `9` 查看/对比）接入自适应 `less -FRX` 分页。子菜单顶部展示有效备份快照份数，提供九项：
-- `1` 运行终检并生成报告（只读检查）；`2` 查看 `/root/vps-init-report.md`；
+- `1` 运行终检并生成报告（经 `verify_do_run_and_remediate` 包装：保持 `run_verify` 本身严格只读非交互并填充 `V_FIX_MODULES`；终检发现红/黄项时提供模块快捷跳转修复与按 `r` 一键复检闭环）；`2` 查看 `/root/vps-init-report.md`；
 - `3` 本机硬件、流量与监听端口概览（`/etc/os-release`、`/proc/{cpuinfo,loadavg,uptime,net/dev}`、ARM64 回退 `lscpu`/`CPU part`、`free`、`df`、`ip -br addr`、`ss -tulnp`）；
-- `4` 服务异常与登录审计排障（`systemctl --failed`、关键服务状态、**公网非 SSH/Docker 端口**、**特权账号与 sudo**、**自动安全更新近期状态**、`last`/`lastb` 与 SSH 认证失败日志）；
-- `5` 按服务名查看近期日志（`v_unit_name` + `journalctl -u <unit> -n 50 --no-pager`）；
+- `4` 服务异常与登录审计排障（`systemctl --failed`、动态关键服务状态含基础服务 + `apt-daily-upgrade.timer`/NTP + 已安装的 `docker`/`containerd`/`nginx`/`caddy`/`postgresql`/`mariadb`/`mysql`/`redis-server`、**公网非 SSH/Docker 端口**、**特权账号与 sudo**、**自动安全更新近期状态**、`last`/`lastb` 与 SSH 认证失败日志）；
+- `5` 按服务名查看日志（`v_unit_name` + 5 种筛选模式：最近 50 条默认 / 最近 200 条 / 仅错误 `-p err -n 100` / 时间范围 `--since` 含安全校验自定义输入 / `-f` 实时追踪在子 shell 重置 `trap - INT`，Ctrl-C 仅退出追踪不杀主 TUI）；
 - `6` 磁盘大目录定位（`v_scan_path` + `ncdu -r -x`，缺失降级 `du -x -h -d 1` Top 20）；
 - `7` 定时任务总览（`systemctl list-timers --all`、root 与当前管理员 `crontab`、`/etc/cron.d/`）；
 - `8` 进程资源 Top 与 OOM 排查（`ps` 内存/CPU Top 10，`journalctl -k -n 500` 检索 OOM 关键字限 20 条，降级 `dmesg`）；
-- `9` 备份浏览与受控恢复中心：按时间倒序列出 `${BK_ROOT}` 下合法 `YYYYmmdd-HHMMSS` 快照及实际备份文件（自动排除隐藏 `.*.path` 元文件）；目标路径优先读取同目录 `.<saved_name>.path` 元数据，缺失时回退静态映射（`authorized_keys` 有元数据时展示精确目标路径与 `chmod 600` 恢复命令，无元数据时提示手工确认所属账号）。支持 Unified Diff 着色对比、完整内容查看及人工恢复命令；其中 **`jail.local`、`99-1804-sshd.local`、`99-limit.conf`、`99-swappiness.conf`、`gai.conf`** 白名单常规文件开放选项 `3` 受控恢复（前置校验 + 临时快照 + `BK_ROOT` 备份 + 原子写盘 + 复查失败自动回滚，并写入系统审计日志）。
+- `9` 备份浏览与受控恢复中心：按时间倒序列出 `${BK_ROOT}` 下合法 `YYYYmmdd-HHMMSS` 快照及实际备份文件（自动排除隐藏 `.*.path` 元文件）；目标路径优先读取同目录 `.<saved_name>.path` 元数据，缺失时回退静态映射（`authorized_keys` 有元数据时展示精确目标路径与 `chmod 600` 恢复命令，无元数据时提示手工确认所属账号）。支持 Unified Diff 着色对比、完整内容查看及人工恢复命令；白名单扩展至 **`01-hardening.conf`、`jail.local`、`99-1804-sshd.local`、`99-limit.conf`、`99-swappiness.conf`、`gai.conf`、`hosts`、`20auto-upgrades`、`51unattended-upgrades-1804`、`99-bbr.conf`、`daemon.json`**（兼容同秒 `.[0-9]+` 顺延后缀，前置静态校验 + 临时快照 + `BK_ROOT` 备份 + 原子写盘 + 复查/重载失败自动回滚，并写入系统审计日志）。
 
 **终检三档分层**：
 - **安全基线（红灯 `[X]`，有则 `rc=1`）**：`passwordauthentication` / `permitrootlogin` / 自适应键盘交互认证（`kbdinteractiveauthentication` 或 `challengeresponseauthentication`）不为 `no`；sshd 端口不可读；ufw 未安装/未启用/未放行当前 SSH 端口；fail2ban 未安装/未运行/活跃配置（`99-1804-sshd.local` 优先回退 `jail.local`）端口未写或与 sshd 不一致；`20auto-upgrades` 未启用；needrestart 未安装。
 - **运维告警与安全审计（黄灯 `[!]`）**：NTP 未激活或已激活但时钟未同步、根分区 ≥90%、存在 `reboot-required`、除 root 外其他 UID 0 账号、发现 Docker 映射公网监听端口（绕过 UFW 风险）。另以 `[-]` 记录非 Docker 公网监听端口与自动更新近期状态。
 - **可选优化与人工复核参考（`[-]`）**：Swap 未启用、BBR 未启用、历史端口需人工核对。
 
-**输出**：三档分层屏幕输出 + 纯本地 `~/.ssh/config` 片段 + `/root/vps-init-report.md`（版本、主机、时间、发行版、系统状态、特权账号与公网端口审计明细、完整 UFW 规则、检查结果、`~/.ssh/config` 片段）。写入失败明确提示。
+**输出**：三档分层屏幕输出 + 纯本地 `~/.ssh/config` 片段 + 覆写前内存对比旧报告输出「较上次终检变化」（基线漂移摘要，无私有状态文件）+ 同目录临时文件 `chmod 600` 原子写入 `/root/vps-init-report.md`（版本、主机、时间、发行版、系统状态、特权账号与公网端口审计明细、完整 UFW 规则、检查结果、`~/.ssh/config` 片段）。写入失败明确提示。
 
 ---
 

@@ -1291,15 +1291,48 @@ diag_failed_units() {
 }
 
 diag_key_services() {
-  local svc st en line lines="" sock_st
+  local svc st en line lines="" sock_st ntp_svc="" seen="" spec opt_svc opt_bin unit_out=""
   _need_systemd_msg || return 0
-  local -a svcs=(ssh ufw fail2ban unattended-upgrades cron)
+  local -a svcs=(ssh)
   sock_st="$(LC_ALL=C systemctl is-active ssh.socket 2>/dev/null | tr -d '\r')" || true
-  [[ "${sock_st%%$'\n'*}" == "active" ]] && svcs=(ssh ssh.socket ufw fail2ban unattended-upgrades cron)
+  [[ "${sock_st%%$'\n'*}" == "active" ]] && svcs+=(ssh.socket)
+  unit_out="$(LC_ALL=C systemctl cat sshd 2>/dev/null | tr -d '\r')" || true
+  if [[ -n "${unit_out}" ]]; then
+    st="$(LC_ALL=C systemctl is-active sshd 2>/dev/null | tr -d '\r')" || true
+    [[ "${st%%$'\n'*}" == "active" ]] && svcs+=(sshd)
+  fi
+  svcs+=(ufw fail2ban unattended-upgrades cron)
+  unit_out="$(LC_ALL=C systemctl cat apt-daily-upgrade.timer 2>/dev/null | tr -d '\r')" || true
+  [[ -n "${unit_out}" ]] && svcs+=(apt-daily-upgrade.timer)
+  ntp_svc="$(ntp_detect_service)"
+  if [[ -n "${ntp_svc}" ]]; then
+    unit_out="$(LC_ALL=C systemctl cat "${ntp_svc}" 2>/dev/null | tr -d '\r')" || true
+    if [[ -n "${unit_out}" ]] || systemctl is-active --quiet "${ntp_svc}" 2>/dev/null; then
+      svcs+=("${ntp_svc}")
+    fi
+  fi
+  for spec in \
+    "docker:docker" \
+    "containerd:containerd" \
+    "nginx:nginx" \
+    "caddy:caddy" \
+    "postgresql:psql" \
+    "mariadb:mariadbd" \
+    "mysql:mysqld" \
+    "redis-server:redis-server"; do
+    opt_svc="${spec%%:*}"
+    opt_bin="${spec#*:}"
+    unit_out="$(LC_ALL=C systemctl cat "${opt_svc}" 2>/dev/null | tr -d '\r')" || true
+    if [[ -n "${unit_out}" ]] || command -v "${opt_bin}" >/dev/null 2>&1; then
+      svcs+=("${opt_svc}")
+    fi
+  done
   for svc in "${svcs[@]}"; do
+    [[ " ${seen} " == *" ${svc} "* ]] && continue
+    seen+=" ${svc}"
     st="$(LC_ALL=C systemctl is-active "${svc}" 2>/dev/null | tr -d '\r')" || true
     en="$(LC_ALL=C systemctl is-enabled "${svc}" 2>/dev/null | tr -d '\r')" || true
-    printf -v line '%-20s active=%-10s enabled=%s' "${svc}" "${st%%$'\n'*}" "${en%%$'\n'*}"
+    printf -v line '%-24s active=%-10s enabled=%s' "${svc}" "${st%%$'\n'*}" "${en%%$'\n'*}"
     lines+="${line}"$'\n'
   done
   printf '%s' "${lines%$'\n'}"
@@ -1583,22 +1616,33 @@ bk_list_files() {
   find "${dir}" -mindepth 1 -maxdepth 1 \( -type f -o -type l \) ! -name '.*.path' 2>/dev/null | LC_ALL=C sort || true
 }
 
+_bk_base_name() {   # _bk_base_name <bak_file>：去掉路径及末尾同秒顺延编号 .[0-9]+
+  local b
+  b="$(basename -- "$1")"
+  if [[ "${b}" =~ ^(.+)\.[0-9]+$ ]]; then
+    printf '%s' "${BASH_REMATCH[1]}"
+  else
+    printf '%s' "${b}"
+  fi
+}
+
 bk_target_path() {
-  local bak_file="$1" base meta_path
+  local bak_file="$1" base canon meta_path
   meta_path="$(_bk_read_meta_path "${bak_file}")"
   if [[ -n "${meta_path}" ]]; then
     printf '%s' "${meta_path}"
     return 0
   fi
   base="$(basename "${bak_file}")"
-  case "${base}" in
+  canon="$(_bk_base_name "${bak_file}")"
+  case "${canon}" in
     01-hardening.conf) printf '%s' "${HARD}" ;;
     sshd_config)       printf '%s' "${SSHD_CFG}" ;;
     jail.local)        printf '%s' "${JAIL}" ;;
     99-1804-sshd.local) printf '%s' "$(f2b_dropin_path)" ;;
     20auto-upgrades)   printf '%s' "${UA_FILE}" ;;
     51unattended-upgrades-1804) printf '%s' "$(ua_clean_file_path)" ;;
-    fstab|fstab.[0-9]*) printf '%s' "${SWAP_FSTAB:-/etc/fstab}" ;;
+    fstab)             printf '%s' "${SWAP_FSTAB:-/etc/fstab}" ;;
     99-swappiness.conf) printf '%s' "${SWAP_SYSCTL_CONF:-/etc/sysctl.d/99-swappiness.conf}" ;;
     99-bbr.conf)       printf '%s' "${BBR_CONF:-/etc/sysctl.d/99-bbr.conf}" ;;
     daemon.json)       printf '%s' "${DOCKER_DAEMON_JSON:-/etc/docker/daemon.json}" ;;
@@ -1618,11 +1662,11 @@ bk_target_path() {
 }
 
 bk_is_restorable() {   # bk_is_restorable <bak_file>：仅白名单常规文件且目标路径可解析时返回 0
-  local bak_file="$1" base live_file
+  local bak_file="$1" canon live_file
   [[ -f "${bak_file}" && ! -L "${bak_file}" ]] || return 1
-  base="$(basename "${bak_file}")"
-  case "${base}" in
-    jail.local|99-1804-sshd.local|99-limit.conf|99-swappiness.conf|gai.conf) ;;
+  canon="$(_bk_base_name "${bak_file}")"
+  case "${canon}" in
+    01-hardening.conf|jail.local|99-1804-sshd.local|99-limit.conf|99-swappiness.conf|gai.conf|hosts|20auto-upgrades|51unattended-upgrades-1804|99-bbr.conf|daemon.json) ;;
     *) return 1 ;;
   esac
   live_file="$(bk_target_path "${bak_file}")"

@@ -567,60 +567,39 @@ fw_do_change_port() {
 }
 
 fw_do_restore() {
-  local -a backs=()
-  local d i=1 prev newport cur
+  local -a backs=() dir_files=()
+  local d f i=1 sel=""
   while IFS= read -r d; do
-    [[ -f "${d}/01-hardening.conf" ]] && backs+=("${d}")
+    [[ -n "${d}" && -d "${d}" ]] || continue
+    mapfile -t dir_files < <(
+      find "${d}" -mindepth 1 -maxdepth 1 -type f \( -name '01-hardening.conf' -o -name '01-hardening.conf.[0-9]*' \) 2>/dev/null \
+        | awk -F/ '{
+            n = $NF; num = 0
+            if (match(n, /\.[0-9]+$/)) num = substr(n, RSTART + 1) + 0
+            printf "%010d\t%s\n", num, $0
+          }' \
+        | LC_ALL=C sort -t$'\t' -k1,1nr \
+        | cut -f2- || true
+    )
+    for f in "${dir_files[@]}"; do
+      [[ -n "${f}" && -f "${f}" ]] && backs+=("${f}")
+    done
   done < <(bk_list_dirs)
   (( ${#backs[@]} > 0 )) || { log "没有 01-hardening.conf 的备份（备份目录：${BK_ROOT}）"; return 0; }
   ui_box_top "从备份恢复 01-hardening.conf"
-  ui_box_line "${C_D}可用备份（新 -> 旧）${C_0}"
-  for d in "${backs[@]}"; do ui_box_item "${i}" "${d}"; i=$((i + 1)); done
+  ui_box_line "${C_D}可用备份（新 -> 旧，统一委托受控恢复中心）${C_0}"
+  for f in "${backs[@]}"; do
+    ui_box_item "${i}" "$(basename -- "$(dirname -- "${f}")")/$(basename -- "${f}")"
+    i=$((i + 1))
+  done
   ui_box_quit "返回"
   ui_box_end
   ask_menu "恢复第几份？" "${#backs[@]}" "返回"
   [[ "${UI_REPLY}" == "0" ]] && return 0
-  d="${backs[UI_REPLY - 1]}"
-  printf '将用 %s/01-hardening.conf 覆盖 %s，内容：\n' "${d}" "${HARD}"
-  cat "${d}/01-hardening.conf"
-  ask_yesno "确认恢复？" n || return 0
-  cur="$(sshd_port)"
-  prev="$(backup_file "${HARD}")" || true
-  cp -a "${d}/01-hardening.conf" "${HARD}" || { audit_log "ssh_restore" "${HARD}" "fail" "copy_failed"; die_action "复制备份文件到 ${HARD} 失败"; return 0; }
-  if ! sshd -t; then
-    warn "恢复后的文件语法校验失败，已还原恢复前的版本"
-    [[ -n "${prev}" ]] && cp -a "${prev}/01-hardening.conf" "${HARD}" || rm -f -- "${HARD}"
-    audit_log "ssh_restore" "${HARD}" "rollback" "sshd_t_failed"
-    return 0
-  fi
-  audit_log "ssh_restore" "${HARD}" "ok" "from=${d}"
-  log "已恢复 ${HARD}"
-
-  newport="$(awk '/^[Pp]ort[[:space:]]/ {p=$2} END{print p}' "${HARD}" | tr -d '\r')" || true
-  if [[ -n "${newport}" ]]; then
-    [[ "${newport}" != "${cur}" ]] && log "备份文件指定端口 ${newport}（原 sshd 生效端口 ${cur:-未知}）"
-    if command -v ufw >/dev/null 2>&1; then
-      fw_refresh
-      if [[ "$(fw_state)" == "active" ]] && ! fw_has_rule "${newport}/tcp"; then
-        warn "ufw 未放行 ${newport}/tcp，现在重启 sshd 会锁死"
-        if ask_yesno "先放行 ${newport}/tcp 再继续？" y; then
-          fw_ensure_port "${newport}" "端口" || { warn "未重启 sshd"; return 0; }
-        else
-          warn "已中止，未重启 sshd；该文件将在下次 sshd 重启时生效（届时务必先放行端口）"; return 0
-        fi
-      elif [[ "$(fw_state)" != "active" ]]; then
-        warn "ufw 未启用：若现在重启 sshd，请确保云安全组或其他防火墙已放行 ${newport}/tcp"
-      fi
-    else
-      warn "未安装 ufw：若现在重启 sshd，请确保云安全组或其他防火墙已放行 ${newport}/tcp"
-    fi
-  fi
-  if ask_yesno "现在重启 ssh 让恢复的配置生效？" n; then
-    systemctl restart ssh || { die_action "ssh 重启失败；备份在 ${BK_ROOT}/"; return 0; }
-    warn "本会话不要断开：立刻新开终端验证登录，通过前别关旧窗口"
-  else
-    log "未重启，恢复的配置将在下次 sshd 重启时生效"
-  fi
+  sel="${backs[UI_REPLY - 1]}"
+  printf '将用 %s 覆盖 %s，内容预览：\n' "${sel}" "${HARD}"
+  cat "${sel}"
+  bk_restore_file "${sel}"
 }
 
 fw_menu() {

@@ -12,8 +12,27 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 case "${BASH_SOURCE[0]:-}" in
-  ""|/dev/fd/*|/proc/self/fd/*|/proc/[0-9]*/fd/*) SCRIPT_NAME="00-tui.sh" ;;
-  *) SCRIPT_NAME="$(basename "${BASH_SOURCE[0]}")" ;;
+  ""|/dev/fd/*|/proc/self/fd/*|/proc/[0-9]*/fd/*)
+    SCRIPT_NAME="00-tui.sh"
+    SCRIPT_RUN_MODE="raw"
+    SCRIPT_RUN_PATH=""
+    ;;
+  *)
+    SCRIPT_NAME="$(basename "${BASH_SOURCE[0]}")"
+    if [[ -f "${BASH_SOURCE[0]}" && -r "${BASH_SOURCE[0]}" ]]; then
+      SCRIPT_RUN_MODE="local"
+      _src_dir="$(cd "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)" || _src_dir=""
+      if [[ -n "${_src_dir}" ]]; then
+        SCRIPT_RUN_PATH="${_src_dir}/${SCRIPT_NAME}"
+      else
+        SCRIPT_RUN_PATH="${BASH_SOURCE[0]}"
+      fi
+      unset _src_dir
+    else
+      SCRIPT_RUN_MODE="raw"
+      SCRIPT_RUN_PATH=""
+    fi
+    ;;
 esac
 BK_ROOT="/root/vps-init-backups"
 # 备份按目标文件维度保留份数（超出删最旧；bk_prune 只匹配 YYYYmmdd-HHMMSS 目录）
@@ -1757,15 +1776,48 @@ diag_failed_units() {
 }
 
 diag_key_services() {
-  local svc st en line lines="" sock_st
+  local svc st en line lines="" sock_st ntp_svc="" seen="" spec opt_svc opt_bin unit_out=""
   _need_systemd_msg || return 0
-  local -a svcs=(ssh ufw fail2ban unattended-upgrades cron)
+  local -a svcs=(ssh)
   sock_st="$(LC_ALL=C systemctl is-active ssh.socket 2>/dev/null | tr -d '\r')" || true
-  [[ "${sock_st%%$'\n'*}" == "active" ]] && svcs=(ssh ssh.socket ufw fail2ban unattended-upgrades cron)
+  [[ "${sock_st%%$'\n'*}" == "active" ]] && svcs+=(ssh.socket)
+  unit_out="$(LC_ALL=C systemctl cat sshd 2>/dev/null | tr -d '\r')" || true
+  if [[ -n "${unit_out}" ]]; then
+    st="$(LC_ALL=C systemctl is-active sshd 2>/dev/null | tr -d '\r')" || true
+    [[ "${st%%$'\n'*}" == "active" ]] && svcs+=(sshd)
+  fi
+  svcs+=(ufw fail2ban unattended-upgrades cron)
+  unit_out="$(LC_ALL=C systemctl cat apt-daily-upgrade.timer 2>/dev/null | tr -d '\r')" || true
+  [[ -n "${unit_out}" ]] && svcs+=(apt-daily-upgrade.timer)
+  ntp_svc="$(ntp_detect_service)"
+  if [[ -n "${ntp_svc}" ]]; then
+    unit_out="$(LC_ALL=C systemctl cat "${ntp_svc}" 2>/dev/null | tr -d '\r')" || true
+    if [[ -n "${unit_out}" ]] || systemctl is-active --quiet "${ntp_svc}" 2>/dev/null; then
+      svcs+=("${ntp_svc}")
+    fi
+  fi
+  for spec in \
+    "docker:docker" \
+    "containerd:containerd" \
+    "nginx:nginx" \
+    "caddy:caddy" \
+    "postgresql:psql" \
+    "mariadb:mariadbd" \
+    "mysql:mysqld" \
+    "redis-server:redis-server"; do
+    opt_svc="${spec%%:*}"
+    opt_bin="${spec#*:}"
+    unit_out="$(LC_ALL=C systemctl cat "${opt_svc}" 2>/dev/null | tr -d '\r')" || true
+    if [[ -n "${unit_out}" ]] || command -v "${opt_bin}" >/dev/null 2>&1; then
+      svcs+=("${opt_svc}")
+    fi
+  done
   for svc in "${svcs[@]}"; do
+    [[ " ${seen} " == *" ${svc} "* ]] && continue
+    seen+=" ${svc}"
     st="$(LC_ALL=C systemctl is-active "${svc}" 2>/dev/null | tr -d '\r')" || true
     en="$(LC_ALL=C systemctl is-enabled "${svc}" 2>/dev/null | tr -d '\r')" || true
-    printf -v line '%-20s active=%-10s enabled=%s' "${svc}" "${st%%$'\n'*}" "${en%%$'\n'*}"
+    printf -v line '%-24s active=%-10s enabled=%s' "${svc}" "${st%%$'\n'*}" "${en%%$'\n'*}"
     lines+="${line}"$'\n'
   done
   printf '%s' "${lines%$'\n'}"
@@ -2049,22 +2101,33 @@ bk_list_files() {
   find "${dir}" -mindepth 1 -maxdepth 1 \( -type f -o -type l \) ! -name '.*.path' 2>/dev/null | LC_ALL=C sort || true
 }
 
+_bk_base_name() {   # _bk_base_name <bak_file>：去掉路径及末尾同秒顺延编号 .[0-9]+
+  local b
+  b="$(basename -- "$1")"
+  if [[ "${b}" =~ ^(.+)\.[0-9]+$ ]]; then
+    printf '%s' "${BASH_REMATCH[1]}"
+  else
+    printf '%s' "${b}"
+  fi
+}
+
 bk_target_path() {
-  local bak_file="$1" base meta_path
+  local bak_file="$1" base canon meta_path
   meta_path="$(_bk_read_meta_path "${bak_file}")"
   if [[ -n "${meta_path}" ]]; then
     printf '%s' "${meta_path}"
     return 0
   fi
   base="$(basename "${bak_file}")"
-  case "${base}" in
+  canon="$(_bk_base_name "${bak_file}")"
+  case "${canon}" in
     01-hardening.conf) printf '%s' "${HARD}" ;;
     sshd_config)       printf '%s' "${SSHD_CFG}" ;;
     jail.local)        printf '%s' "${JAIL}" ;;
     99-1804-sshd.local) printf '%s' "$(f2b_dropin_path)" ;;
     20auto-upgrades)   printf '%s' "${UA_FILE}" ;;
     51unattended-upgrades-1804) printf '%s' "$(ua_clean_file_path)" ;;
-    fstab|fstab.[0-9]*) printf '%s' "${SWAP_FSTAB:-/etc/fstab}" ;;
+    fstab)             printf '%s' "${SWAP_FSTAB:-/etc/fstab}" ;;
     99-swappiness.conf) printf '%s' "${SWAP_SYSCTL_CONF:-/etc/sysctl.d/99-swappiness.conf}" ;;
     99-bbr.conf)       printf '%s' "${BBR_CONF:-/etc/sysctl.d/99-bbr.conf}" ;;
     daemon.json)       printf '%s' "${DOCKER_DAEMON_JSON:-/etc/docker/daemon.json}" ;;
@@ -2084,11 +2147,11 @@ bk_target_path() {
 }
 
 bk_is_restorable() {   # bk_is_restorable <bak_file>：仅白名单常规文件且目标路径可解析时返回 0
-  local bak_file="$1" base live_file
+  local bak_file="$1" canon live_file
   [[ -f "${bak_file}" && ! -L "${bak_file}" ]] || return 1
-  base="$(basename "${bak_file}")"
-  case "${base}" in
-    jail.local|99-1804-sshd.local|99-limit.conf|99-swappiness.conf|gai.conf) ;;
+  canon="$(_bk_base_name "${bak_file}")"
+  case "${canon}" in
+    01-hardening.conf|jail.local|99-1804-sshd.local|99-limit.conf|99-swappiness.conf|gai.conf|hosts|20auto-upgrades|51unattended-upgrades-1804|99-bbr.conf|daemon.json) ;;
     *) return 1 ;;
   esac
   live_file="$(bk_target_path "${bak_file}")"
@@ -2431,6 +2494,30 @@ exec_linuxmirrors_script() {   # exec_linuxmirrors_script <标签> <URL> [额外
 }
 # ============ 模块 2：系统更新与基础工具 ============
 APT_UPDATED=0
+# 进程内轻量缓存待升级包计数（绝不落盘；写包操作或手动刷新后失效）
+APT_PENDING_CACHE=""
+APT_PENDING_CACHED=0
+
+apt_pending_invalidate() {
+  APT_PENDING_CACHE=""
+  APT_PENDING_CACHED=0
+}
+
+apt_pending_cached() {
+  if (( ! APT_PENDING_CACHED )) || [[ ! "${APT_PENDING_CACHE}" =~ ^[0-9]+$ ]]; then
+    APT_PENDING_CACHE="$(apt_pending_count)"
+    APT_PENDING_CACHED=1
+  fi
+  printf '%s' "${APT_PENDING_CACHE}"
+}
+
+apt_update_index() {
+  log "apt-get update"
+  apt_run update || { die_action "apt-get update 失败（检查网络与软件源）"; return 1; }
+  APT_UPDATED=1
+  apt_pending_invalidate
+  return 0
+}
 
 apt_list_has_index() {
   compgen -G "/var/lib/apt/lists/*_Packages*" >/dev/null 2>&1 \
@@ -2463,6 +2550,7 @@ install_missing_base() {
   log "安装缺失包：${miss}"
   # shellcheck disable=SC2086
   apt_install_pkgs ${miss} || { die_action "安装失败：${miss}（检查网络/源后重试）"; return 1; }
+  apt_pending_invalidate
 }
 
 ua_configure_cleanup() {
@@ -2504,7 +2592,13 @@ maybe_reboot() {
   warn "检测到需要重启（通常为内核更新）"
   if ask_yesno "现在重启吗？重启后重新登录并继续" y; then
     log "即将重启。重连后请以 root 执行以下命令续跑（进入主菜单 [0] 会按原生状态自动跳过已完成步骤）："
-    printf '  sudo -i\n  bash <(curl -fsSL %s)\n' "${SCRIPT_RAW_URL}"
+    if [[ "${SCRIPT_RUN_MODE:-raw}" == "local" && -n "${SCRIPT_RUN_PATH:-}" ]]; then
+      printf '  sudo -i\n  bash %q\n' "${SCRIPT_RUN_PATH}"
+      printf '  （备用 raw 命令：bash <(curl -fsSL %s)）\n' "${SCRIPT_RAW_URL}"
+    else
+      printf '  sudo -i\n  bash <(curl -fsSL %s)\n' "${SCRIPT_RAW_URL}"
+      printf '  （若使用镜像加速或指定 tag 版本，请沿用原拉取命令）\n'
+    fi
     systemctl reboot || { die_action "重启命令失败，请手动执行 reboot"; return 0; }
     exit 0
   fi
@@ -2517,6 +2611,7 @@ apt_full_upgrade() {
   [[ "${n}" -eq 0 ]] && { log "无待升级/移除项（已满足）"; return 0; }
   log "待处理事务 ${n} 项，执行 full-upgrade"
   apt_run full-upgrade -y || { die_action "full-upgrade 失败（检查磁盘空间与软件源）"; return 1; }
+  apt_pending_invalidate
 }
 
 base_do_update() {
@@ -2576,6 +2671,7 @@ base_do_extra() {
   read -ra miss_arr <<< "${miss}"
   log "安装：${miss}"
   apt_install_pkgs "${miss_arr[@]}" || { die_action "安装失败：${miss}（检查网络/源后重试）"; return 1; }
+  apt_pending_invalidate
 }
 
 base_do_clean() {
@@ -2593,6 +2689,7 @@ base_do_clean() {
       printf '待移除孤立包：%s\n' "${remv_pkgs}"
       if ask_yesno "确认移除以上孤立包（apt-get autoremove -y）？" n; then
         apt_run autoremove -y || { die_action "apt-get autoremove 失败"; return 1; }
+        apt_pending_invalidate
         log "已完成孤立包清理"
       else
         log "已跳过孤立包清理"
@@ -2604,6 +2701,7 @@ base_do_clean() {
   printf '软件包缓存目录（%s）占用：%s\n' "${APT_CACHE_DIR}" "${cache_size:-未知}"
   if ask_yesno "确认清理 apt 软件包缓存（apt-get clean）？" y; then
     apt_run clean || { die_action "apt-get clean 失败"; return 1; }
+    apt_pending_invalidate
     log "已清理 apt 软件包缓存"
   else
     log "已跳过 apt 缓存清理"
@@ -2860,6 +2958,7 @@ docker_install_official() {
     die_action "通过 Docker 官方源安装套件失败（检查网络/仓库配置）"
     return 1
   fi
+  apt_pending_invalidate
 
   if command -v systemctl >/dev/null 2>&1 && systemd_present; then
     systemctl enable --now docker >/dev/null 2>&1 || warn "systemctl enable --now docker 失败，请手动检查：systemctl status docker"
@@ -3090,7 +3189,8 @@ base_do_docker() {
 base_menu() {
   local n miss all_miss extra_state ok_m="+" no_m="-" st_pend st_miss st_ua st_reb j_lim j_use st_jrn p
   while :; do
-    n="$(apt_pending_count)"
+    apt_pending_cached >/dev/null
+    n="${APT_PENDING_CACHE}"
     # shellcheck disable=SC2086
     all_miss=" $(missing_pkgs ${BASE} ${TOOLS_EXTRA_DEFAULT}) "
     miss=""; extra_state=""
@@ -3134,9 +3234,10 @@ base_menu() {
     ui_box_item 5 "系统安全清理"
     ui_box_item 6 "配置 systemd-journald 日志上限"
     ui_box_item 7 "安装 / 配置 Docker（官方源 / LinuxMirrors / 日志轮转）"
+    ui_box_item 8 "刷新待升级包计数（重新模拟检测）"
     ui_box_quit
     ui_box_end
-    ask_menu "选择操作" 7
+    ask_menu "选择操作" 8
     case "${UI_REPLY}" in
       0) return 0 ;;
       1) act base_do_update ;;
@@ -3146,6 +3247,7 @@ base_menu() {
       5) act base_do_clean ;;
       6) act base_do_journald_limit || true ;;
       7) act base_do_docker || true ;;
+      8) apt_pending_invalidate; apt_pending_cached >/dev/null; log "已刷新待升级包计数：${APT_PENDING_CACHE} 项" ;;
     esac
     page_wait "按回车返回系统更新菜单…"
   done
@@ -4534,60 +4636,39 @@ fw_do_change_port() {
 }
 
 fw_do_restore() {
-  local -a backs=()
-  local d i=1 prev newport cur
+  local -a backs=() dir_files=()
+  local d f i=1 sel=""
   while IFS= read -r d; do
-    [[ -f "${d}/01-hardening.conf" ]] && backs+=("${d}")
+    [[ -n "${d}" && -d "${d}" ]] || continue
+    mapfile -t dir_files < <(
+      find "${d}" -mindepth 1 -maxdepth 1 -type f \( -name '01-hardening.conf' -o -name '01-hardening.conf.[0-9]*' \) 2>/dev/null \
+        | awk -F/ '{
+            n = $NF; num = 0
+            if (match(n, /\.[0-9]+$/)) num = substr(n, RSTART + 1) + 0
+            printf "%010d\t%s\n", num, $0
+          }' \
+        | LC_ALL=C sort -t$'\t' -k1,1nr \
+        | cut -f2- || true
+    )
+    for f in "${dir_files[@]}"; do
+      [[ -n "${f}" && -f "${f}" ]] && backs+=("${f}")
+    done
   done < <(bk_list_dirs)
   (( ${#backs[@]} > 0 )) || { log "没有 01-hardening.conf 的备份（备份目录：${BK_ROOT}）"; return 0; }
   ui_box_top "从备份恢复 01-hardening.conf"
-  ui_box_line "${C_D}可用备份（新 -> 旧）${C_0}"
-  for d in "${backs[@]}"; do ui_box_item "${i}" "${d}"; i=$((i + 1)); done
+  ui_box_line "${C_D}可用备份（新 -> 旧，统一委托受控恢复中心）${C_0}"
+  for f in "${backs[@]}"; do
+    ui_box_item "${i}" "$(basename -- "$(dirname -- "${f}")")/$(basename -- "${f}")"
+    i=$((i + 1))
+  done
   ui_box_quit "返回"
   ui_box_end
   ask_menu "恢复第几份？" "${#backs[@]}" "返回"
   [[ "${UI_REPLY}" == "0" ]] && return 0
-  d="${backs[UI_REPLY - 1]}"
-  printf '将用 %s/01-hardening.conf 覆盖 %s，内容：\n' "${d}" "${HARD}"
-  cat "${d}/01-hardening.conf"
-  ask_yesno "确认恢复？" n || return 0
-  cur="$(sshd_port)"
-  prev="$(backup_file "${HARD}")" || true
-  cp -a "${d}/01-hardening.conf" "${HARD}" || { audit_log "ssh_restore" "${HARD}" "fail" "copy_failed"; die_action "复制备份文件到 ${HARD} 失败"; return 0; }
-  if ! sshd -t; then
-    warn "恢复后的文件语法校验失败，已还原恢复前的版本"
-    [[ -n "${prev}" ]] && cp -a "${prev}/01-hardening.conf" "${HARD}" || rm -f -- "${HARD}"
-    audit_log "ssh_restore" "${HARD}" "rollback" "sshd_t_failed"
-    return 0
-  fi
-  audit_log "ssh_restore" "${HARD}" "ok" "from=${d}"
-  log "已恢复 ${HARD}"
-
-  newport="$(awk '/^[Pp]ort[[:space:]]/ {p=$2} END{print p}' "${HARD}" | tr -d '\r')" || true
-  if [[ -n "${newport}" ]]; then
-    [[ "${newport}" != "${cur}" ]] && log "备份文件指定端口 ${newport}（原 sshd 生效端口 ${cur:-未知}）"
-    if command -v ufw >/dev/null 2>&1; then
-      fw_refresh
-      if [[ "$(fw_state)" == "active" ]] && ! fw_has_rule "${newport}/tcp"; then
-        warn "ufw 未放行 ${newport}/tcp，现在重启 sshd 会锁死"
-        if ask_yesno "先放行 ${newport}/tcp 再继续？" y; then
-          fw_ensure_port "${newport}" "端口" || { warn "未重启 sshd"; return 0; }
-        else
-          warn "已中止，未重启 sshd；该文件将在下次 sshd 重启时生效（届时务必先放行端口）"; return 0
-        fi
-      elif [[ "$(fw_state)" != "active" ]]; then
-        warn "ufw 未启用：若现在重启 sshd，请确保云安全组或其他防火墙已放行 ${newport}/tcp"
-      fi
-    else
-      warn "未安装 ufw：若现在重启 sshd，请确保云安全组或其他防火墙已放行 ${newport}/tcp"
-    fi
-  fi
-  if ask_yesno "现在重启 ssh 让恢复的配置生效？" n; then
-    systemctl restart ssh || { die_action "ssh 重启失败；备份在 ${BK_ROOT}/"; return 0; }
-    warn "本会话不要断开：立刻新开终端验证登录，通过前别关旧窗口"
-  else
-    log "未重启，恢复的配置将在下次 sshd 重启时生效"
-  fi
+  sel="${backs[UI_REPLY - 1]}"
+  printf '将用 %s 覆盖 %s，内容预览：\n' "${sel}" "${HARD}"
+  cat "${sel}"
+  bk_restore_file "${sel}"
 }
 
 fw_menu() {
@@ -5837,17 +5918,110 @@ V_YEL=0
 V_OK=0
 V_INFO=0
 declare -a V_LINES=()
+declare -a V_FIX_MODULES=()
 chk_ok()    { V_OK=$((V_OK+1));     V_LINES+=("[OK] $*");  printf '  %s[OK]%s %s\n' "${C_G}" "${C_0}" "$*"; }
 chk_bad()   { V_RED=$((V_RED+1));   V_LINES+=("[X] $*");   printf '  %s[X]%s %s\n' "${C_R}" "${C_0}" "$*"; }
 chk_warn()  { V_YEL=$((V_YEL+1));   V_LINES+=("[!] $*");   printf '  %s[!]%s %s\n' "${C_Y}" "${C_0}" "$*"; }
 chk_info()  { V_INFO=$((V_INFO+1)); V_LINES+=("[-] $*");   printf '  %s[-]%s %s\n' "${C_D}" "${C_0}" "$*"; }
 
+_v_add_fix_module() {   # _v_add_fix_module <模块号> <说明>：按模块号去重登记建议修复模块
+  local mnum="$1" label="$2" entry
+  for entry in "${V_FIX_MODULES[@]}"; do
+    [[ "${entry%%:*}" == "${mnum}" ]] && return 0
+  done
+  V_FIX_MODULES+=("${mnum}:${label}")
+}
+
+_v_collect_fix_from_text() {
+  local text="$1" line
+  V_FIX_MODULES=()
+  while IFS= read -r line; do
+    _ui_strip_ansi "${line}"
+    line="${_UI_PLAIN}"
+    case "${line}" in
+      *"[X] "*|*"[!] "*)
+        case "${line}" in
+          *"unattended-upgrades"*|*"needrestart"*|*"根分区使用率"*|*"reboot-required"*)
+            _v_add_fix_module 2 "系统更新/自动更新/needrestart/磁盘或重启" ;;
+          *"NTP "*)
+            _v_add_fix_module 3 "NTP 时间同步" ;;
+          *"sshd "*|*"passwordauthentication"*|*"kbdinteractiveauthentication"*|*"challengeresponseauthentication"*|*"permitrootlogin"*|*"ufw "*)
+            _v_add_fix_module 5 "UFW 与 SSH 加固" ;;
+          *"fail2ban"*|*"jail "*|*"99-1804-sshd.local"*|*"jail.local"*)
+            _v_add_fix_module 6 "fail2ban 防护" ;;
+        esac
+        ;;
+    esac
+  done <<< "${text}"
+}
+
+_v_read_report_baseline() {   # 读取旧报告中的检查结果摘要与 [OK]/[X]/[!]/[-] 条目至内存（零私有状态文件）
+  local rep_file="$1" in_res=0 line
+  _V_PREV_EXISTED=0
+  _V_PREV_SUMMARY=""
+  _V_PREV_ITEMS=()
+  [[ -f "${rep_file}" && -r "${rep_file}" ]] || return 0
+  _V_PREV_EXISTED=1
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    line="${line%$'\r'}"
+    if [[ "${line}" == "## 检查结果（"* ]]; then
+      _V_PREV_SUMMARY="${line}"
+      in_res=1
+      continue
+    fi
+    if (( in_res )); then
+      [[ "${line}" == "## "* ]] && break
+      case "${line}" in
+        "[OK] "*|"[X] "*|"[!] "*|"[-] "*) _V_PREV_ITEMS+=("${line}") ;;
+      esac
+    fi
+  done < "${rep_file}"
+}
+
+_v_print_baseline_diff() {
+  local -a cur_items=() added=() removed=()
+  local line item found
+  (( _V_PREV_EXISTED )) || return 0
+  for line in "${V_LINES[@]}"; do
+    case "${line}" in
+      "[OK] "*|"[X] "*|"[!] "*|"[-] "*) cur_items+=("${line}") ;;
+    esac
+  done
+  for item in "${cur_items[@]}"; do
+    found=0
+    for line in "${_V_PREV_ITEMS[@]}"; do
+      if [[ "${line}" == "${item}" ]]; then found=1; break; fi
+    done
+    (( found )) || added+=("${item}")
+  done
+  for item in "${_V_PREV_ITEMS[@]}"; do
+    found=0
+    for line in "${cur_items[@]}"; do
+      if [[ "${line}" == "${item}" ]]; then found=1; break; fi
+    done
+    (( found )) || removed+=("${item}")
+  done
+  printf '\n%s[较上次终检变化]%s\n' "${C_B}" "${C_0}"
+  [[ -n "${_V_PREV_SUMMARY}" ]] && printf '  %s上次摘要：%s%s\n' "${C_D}" "${_V_PREV_SUMMARY#\#\# }" "${C_0}"
+  if (( ${#added[@]} == 0 && ${#removed[@]} == 0 )); then
+    printf '  与上次终检结果一致，无基线漂移\n'
+    return 0
+  fi
+  for item in "${removed[@]}"; do
+    printf '  %s- %s%s\n' "${C_D}" "${item}" "${C_0}"
+  done
+  for item in "${added[@]}"; do
+    printf '  %s+ %s%s\n' "${C_Y}" "${item}" "${C_0}"
+  done
+}
+
 _run_verify_body() {
   # 只读：全部结论来自当前系统状态，不从任何缓存推断历史端口/历史选择
   local eff actual pwd_auth kbd_key kbd_auth root_login allow_users jail_raw cc disk_usage
   local extra_uid0="" priv_summary="" pub_ports="" ua_recent="" ssh_hint_user="" cfg_snippet=""
-  local fw_is_active=0
-  V_RED=0; V_YEL=0; V_OK=0; V_INFO=0; V_LINES=()
+  local fw_is_active=0 _V_PREV_EXISTED=0 _V_PREV_SUMMARY=""
+  local -a _V_PREV_ITEMS=()
+  V_RED=0; V_YEL=0; V_OK=0; V_INFO=0; V_LINES=(); V_FIX_MODULES=()
 
   log "1804 VPS Setup 终检"
 
@@ -5858,37 +6032,37 @@ _run_verify_body() {
   eff="$(ssh_eff)"
   actual="$(sshd_port "${eff}")"
   if ! command -v sshd >/dev/null 2>&1; then
-    chk_bad "未找到 sshd，无法校验端口/认证策略"
+    chk_bad "未找到 sshd，无法校验端口/认证策略"; _v_add_fix_module 5 "UFW 与 SSH 加固"
   elif [[ -z "${actual}" ]]; then
-    chk_bad "sshd 实际端口无法读取（sshd -T 失败）"
+    chk_bad "sshd 实际端口无法读取（sshd -T 失败）"; _v_add_fix_module 5 "UFW 与 SSH 加固"
   else
     pwd_auth="$(eff_val "${eff}" passwordauthentication)"
     kbd_key="$(sshd_kbd_key "${eff}")"
     kbd_auth="$(eff_val "${eff}" "${kbd_key}")"
     root_login="$(eff_val "${eff}" permitrootlogin)"
     chk_ok "sshd 实际端口 = ${actual}"
-    if [[ "${pwd_auth}" == "no" ]]; then chk_ok "passwordauthentication = no"; else chk_bad "passwordauthentication = ${pwd_auth:-未知}（须为 no）"; fi
-    if [[ "${kbd_auth}" == "no" ]]; then chk_ok "${kbd_key} = no"; else chk_bad "${kbd_key} = ${kbd_auth:-未知}（须为 no）"; fi
-    if [[ "${root_login}" == "no" ]]; then chk_ok "permitrootlogin = no"; else chk_bad "permitrootlogin = ${root_login:-未知}（须为 no）"; fi
+    if [[ "${pwd_auth}" == "no" ]]; then chk_ok "passwordauthentication = no"; else chk_bad "passwordauthentication = ${pwd_auth:-未知}（须为 no）"; _v_add_fix_module 5 "UFW 与 SSH 加固"; fi
+    if [[ "${kbd_auth}" == "no" ]]; then chk_ok "${kbd_key} = no"; else chk_bad "${kbd_key} = ${kbd_auth:-未知}（须为 no）"; _v_add_fix_module 5 "UFW 与 SSH 加固"; fi
+    if [[ "${root_login}" == "no" ]]; then chk_ok "permitrootlogin = no"; else chk_bad "permitrootlogin = ${root_login:-未知}（须为 no）"; _v_add_fix_module 5 "UFW 与 SSH 加固"; fi
   fi
 
   fw_refresh
   if ! command -v ufw >/dev/null 2>&1; then
-    chk_bad "ufw 未安装"
+    chk_bad "ufw 未安装"; _v_add_fix_module 5 "UFW 与 SSH 加固"
   elif [[ "$(fw_state)" != "active" ]]; then
-    chk_bad "ufw 未启用"
+    chk_bad "ufw 未启用"; _v_add_fix_module 5 "UFW 与 SSH 加固"
   else
     fw_is_active=1
     chk_ok "ufw 已启用（规则 $(fw_rule_count) 条）"
     if [[ -n "${actual}" ]] && fw_has_rule "${actual}/tcp"; then
       chk_ok "ufw 已放行当前 SSH 端口 ${actual}/tcp"
     else
-      chk_bad "ufw 未放行当前 SSH 端口 ${actual:-?}/tcp"
+      chk_bad "ufw 未放行当前 SSH 端口 ${actual:-?}/tcp"; _v_add_fix_module 5 "UFW 与 SSH 加固"
     fi
   fi
 
   if ! command -v fail2ban-client >/dev/null 2>&1; then
-    chk_bad "fail2ban 未安装"
+    chk_bad "fail2ban 未安装"; _v_add_fix_module 6 "fail2ban 防护"
   elif systemctl is-active --quiet fail2ban && fail2ban-client status sshd >/dev/null 2>&1; then
     chk_ok "fail2ban sshd jail 运行中"
     local jail_conf jail_label
@@ -5898,24 +6072,28 @@ _run_verify_body() {
     jail_raw="${jail_raw//[[:space:]]/}"
     if [[ -z "${jail_conf}" || -z "${actual}" ]]; then
       chk_warn "无法确认 jail 端口与 sshd 一致（缺 ${jail_label} 或 jail.local，或读不到 sshd 端口），请人工核对 $(f2b_dropin_path) 或 ${JAIL}"
+      _v_add_fix_module 6 "fail2ban 防护"
     elif [[ "${jail_raw:-22}" == "${actual}" ]]; then
       chk_ok "${jail_label} 端口与 sshd 一致（${actual}）"
     elif [[ -z "${jail_raw}" ]]; then
       chk_bad "${jail_label} 未写 port：fail2ban 盯默认端口 22，而 sshd 在 ${actual}——该端口的爆破拦不住"
+      _v_add_fix_module 6 "fail2ban 防护"
     elif [[ "${jail_raw}" =~ ^[0-9]+$ ]]; then
       chk_bad "${jail_label} 端口 ${jail_raw} != sshd 实际端口 ${actual}：fail2ban 封的是 ${jail_raw} 的流量"
+      _v_add_fix_module 6 "fail2ban 防护"
     else
       chk_warn "${jail_label} 的 port 写法（${jail_raw}）非纯数字，无法判定是否覆盖 ${actual}"
+      _v_add_fix_module 6 "fail2ban 防护"
     fi
   else
-    chk_bad "fail2ban 未运行或 sshd jail 未启用"
+    chk_bad "fail2ban 未运行或 sshd jail 未启用"; _v_add_fix_module 6 "fail2ban 防护"
   fi
 
-  if ua_enabled; then chk_ok "unattended-upgrades 已启用"; else chk_bad "unattended-upgrades 未正确配置（检查 ${UA_FILE}）"; fi
+  if ua_enabled; then chk_ok "unattended-upgrades 已启用"; else chk_bad "unattended-upgrades 未正确配置（检查 ${UA_FILE}）"; _v_add_fix_module 2 "系统更新/自动更新/needrestart/磁盘或重启"; fi
   if command -v needrestart >/dev/null 2>&1; then
     chk_ok "needrestart 已安装（升级后会提示重启受影响服务）"
   else
-    chk_bad "needrestart 未安装（自动更新后服务不重启，libc/openssl 补丁不生效）"
+    chk_bad "needrestart 未安装（自动更新后服务不重启，libc/openssl 补丁不生效）"; _v_add_fix_module 2 "系统更新/自动更新/needrestart/磁盘或重启"
   fi
 
   # ---- 第 2 层：运维告警与安全审计（黄灯告警项） ----
@@ -5926,17 +6104,17 @@ _run_verify_body() {
   if ntp_active && ntp_synced; then
     chk_ok "NTP 服务运行且时钟已同步"
   elif ntp_active; then
-    chk_warn "NTP 服务运行但时钟未同步"
+    chk_warn "NTP 服务运行但时钟未同步"; _v_add_fix_module 3 "NTP 时间同步"
   else
-    chk_warn "NTP 未激活"
+    chk_warn "NTP 未激活"; _v_add_fix_module 3 "NTP 时间同步"
   fi
   disk_usage="$(df -P / 2>/dev/null | awk 'NR==2{gsub(/%/,""); print $5}' || true)"
   if [[ "${disk_usage}" =~ ^[0-9]+$ ]] && (( disk_usage < 90 )); then
     chk_ok "根分区使用率 ${disk_usage}%"
   else
-    chk_warn "根分区使用率 ${disk_usage:-?}%（>=90% 或无法读取）"
+    chk_warn "根分区使用率 ${disk_usage:-?}%（>=90% 或无法读取）"; _v_add_fix_module 2 "系统更新/自动更新/needrestart/磁盘或重启"
   fi
-  if [[ -f /var/run/reboot-required ]]; then chk_warn "存在 reboot-required，建议重启"; else chk_ok "无需重启"; fi
+  if [[ -f /var/run/reboot-required ]]; then chk_warn "存在 reboot-required，建议重启"; _v_add_fix_module 2 "系统更新/自动更新/needrestart/磁盘或重启"; else chk_ok "无需重启"; fi
 
   extra_uid0="$(diag_extra_uid0_users)"
   priv_summary="$(diag_privileged_accounts)"
@@ -5991,14 +6169,20 @@ _run_verify_body() {
   printf '\n%s[本地 SSH 客户端配置建议（~/.ssh/config）]%s\n' "${C_B}" "${C_0}"
   _print_indented_block "${cfg_snippet}"
 
-  # ---- 报告：只由实时检查结果生成 ----
-  local hostn date_str os_name fw_rules
+  # ---- 报告：覆写前读取旧报告基线（内存比对，零私有状态文件），同目录临时文件 chmod 600 原子替换 ----
+  local hostn date_str os_name fw_rules rep_dir rep_tmp="" rep_wrote=0
+  _v_read_report_baseline "${REPORT}"
   hostn="$(hostname)"
   date_str="$(date '+%Y-%m-%d %H:%M:%S')"
   os_name="$(grep PRETTY_NAME /etc/os-release 2>/dev/null | cut -d'"' -f2)" || true
   [[ "$(fw_state)" == "active" ]] && fw_rules="${FW_RAW}" || fw_rules="${FW_ADDED}"
-  {
-    cat <<EOF
+  rep_dir="$(dirname -- "${REPORT}")"
+  if mkdir -p -- "${rep_dir}" 2>/dev/null; then
+    rep_tmp="$(mktemp "${REPORT}.tmp.XXXXXX" 2>/dev/null)" || rep_tmp=""
+  fi
+  if [[ -n "${rep_tmp}" ]]; then
+    {
+      cat <<EOF
 # 1804 VPS Setup 终检报告
 
 - 脚本版本： v${APP_VERSION}
@@ -6040,8 +6224,8 @@ ${fw_rules}
 ## 检查结果（通过 ${V_OK} / 红灯 ${V_RED} / 运维告警 ${V_YEL} / 优化参考 ${V_INFO}）
 
 EOF
-    (( ${#V_LINES[@]} > 0 )) && printf '%s\n' "${V_LINES[@]}"
-    cat <<EOF
+      (( ${#V_LINES[@]} > 0 )) && printf '%s\n' "${V_LINES[@]}"
+      cat <<EOF
 
 ## 本地 SSH 客户端配置建议（~/.ssh/config）
 
@@ -6049,11 +6233,21 @@ EOF
 ${cfg_snippet}
 \`\`\`
 EOF
-    true
-  } > "${REPORT}" || true
+      true
+    } > "${rep_tmp}" || true
+    if [[ -s "${rep_tmp}" ]] && chmod 600 "${rep_tmp}" 2>/dev/null && mv -f -- "${rep_tmp}" "${REPORT}" 2>/dev/null; then
+      rep_tmp=""
+      rep_wrote=1
+    else
+      rm -f -- "${rep_tmp}" 2>/dev/null || true
+      rep_tmp=""
+    fi
+  fi
+
+  _v_print_baseline_diff
 
   printf '\n'
-  [[ -s "${REPORT}" ]] && log "报告已写入 ${REPORT}" \
+  (( rep_wrote )) && [[ -s "${REPORT}" ]] && log "报告已写入 ${REPORT}（权限 0600）" \
     || warn "报告写入失败（${REPORT}）：检查 /root 是否可写；检查结果仍在上方屏幕输出中"
   if (( V_RED > 0 )); then
     warn "存在 ${V_RED} 项红灯（通过 ${V_OK} / 红灯 ${V_RED} / 运维告警 ${V_YEL} / 优化参考 ${V_INFO}）：安全基线未达成"
@@ -6069,10 +6263,64 @@ run_verify() {
   if _ui_can_page; then
     local out="" rc=0
     out="$(_run_verify_body 2>&1)" || rc=$?
+    _v_collect_fix_from_text "${out}"
     ui_page_text "${out}"
     return "${rc}"
   fi
   _run_verify_body
+}
+
+_v_show_fix_box() {
+  local heading="$1" entry i=1
+  ui_box_top "终检快捷修复引导"
+  ui_box_line "${C_D}${heading}${C_0}"
+  for entry in "${V_FIX_MODULES[@]}"; do
+    ui_box_item "${i}" "跳转模块 [${entry%%:*}] ${entry#*:}"
+    i=$((i + 1))
+  done
+  ui_box_item "r" "立即重新运行终检"
+  ui_box_quit "返回终检菜单"
+  ui_box_end
+}
+
+verify_do_run_and_remediate() {
+  local choice entry mnum
+  local -a mod_nums=()
+  while :; do
+    run_verify || true
+    if (( ${#V_FIX_MODULES[@]} == 0 )); then
+      return 0
+    fi
+    mod_nums=()
+    for entry in "${V_FIX_MODULES[@]}"; do
+      mod_nums+=("${entry%%:*}")
+    done
+    printf '\n'
+    _v_show_fix_box "检测到红灯或可修复黄灯项，可直接跳转对应模块修复后按 r 复检："
+    while :; do
+      read -rp "选择修复项 [1-${#mod_nums[@]}/r/0]（回车=返回终检菜单）: " choice || die "输入中断"
+      choice="${choice:-0}"
+      case "${choice}" in
+        0) return 0 ;;
+        r|R) break ;;
+        *)
+          if [[ "${choice}" =~ ^[0-9]+$ ]] && (( 10#${choice} >= 1 && 10#${choice} <= ${#mod_nums[@]} )); then
+            mnum="${mod_nums[10#${choice} - 1]}"
+            case "${mnum}" in
+              2) act base_menu || true ;;
+              3) act timezone_menu || true ;;
+              5) act fw_menu || true ;;
+              6) act f2b_menu || true ;;
+            esac
+            printf '\n'
+            _v_show_fix_box "已从模块 [${mnum}] 返回；可继续跳转修复或按 r 立即重新运行终检："
+            continue
+          fi
+          warn "无效输入：请输入 1-${#mod_nums[@]}、r 或 0"
+          ;;
+      esac
+    done
+  done
 }
 
 _print_indented_block() {
@@ -6143,25 +6391,94 @@ run_service_audit() {
 }
 
 run_unit_journal() {
-  local unit out="" rc=0 body=""
+  local unit mode tchoice since_val="" out="" rc=0 body="" cmd_label=""
+  local -a jargs=()
   ui_box_top "按服务名查看近期日志（journalctl，只读）"
   ui_box_end
   if ! command -v journalctl >/dev/null 2>&1 || ! systemd_present; then
     warn "未检测到运行中的 systemd 或 journalctl，无法查看服务日志"; return 0
   fi
-  printf '  常见服务：ssh、ufw、fail2ban、unattended-upgrades、cron\n'
+  printf '  常见服务：ssh、ufw、fail2ban、unattended-upgrades、cron、docker\n'
   unit="$(ask_input_opt "输入服务单元名（如 ssh、fail2ban、nginx）" v_unit_name "取消")" || { die_action "输入中断"; return 1; }
   [[ -n "${unit}" ]] || { log "已取消查看日志"; return 0; }
-  out="$(LC_ALL=C journalctl -u "${unit}" -n 50 --no-pager 2>&1)" || rc=$?
+
+  ui_box_top "日志筛选模式 · ${unit}"
+  ui_box_item 1 "最近 50 条（默认）"
+  ui_box_item 2 "最近 200 条"
+  ui_box_item 3 "仅错误及以上级别（-p err -n 100）"
+  ui_box_item 4 "按时间范围筛选（--since）"
+  ui_box_item 5 "实时追踪日志（-f，按 Ctrl-C 退出追踪返回 TUI）"
+  ui_box_quit "取消"
+  ui_box_end
+  while :; do
+    read -rp "选择筛选模式 [0-5]（回车=默认 1）: " mode || die "输入中断"
+    mode="${mode:-1}"
+    case "${mode}" in
+      0) log "已取消查看日志"; return 0 ;;
+      1) jargs=(-u "${unit}" -n 50 --no-pager); cmd_label="journalctl -u ${unit} -n 50 --no-pager"; break ;;
+      2) jargs=(-u "${unit}" -n 200 --no-pager); cmd_label="journalctl -u ${unit} -n 200 --no-pager"; break ;;
+      3) jargs=(-u "${unit}" -p err -n 100 --no-pager); cmd_label="journalctl -u ${unit} -p err -n 100 --no-pager"; break ;;
+      4)
+        ui_box_top "选择时间范围 · ${unit}"
+        ui_box_item 1 "最近 1 小时（1 hour ago）"
+        ui_box_item 2 "最近 24 小时（24 hours ago）"
+        ui_box_item 3 "最近 7 天（7 days ago）"
+        ui_box_item 4 "自定义 --since（如 '2026-12-01 00:00:00' 或 '2 hours ago'）"
+        ui_box_quit "取消"
+        ui_box_end
+        ask_menu "选择时间范围" 4 "取消"
+        tchoice="${UI_REPLY}"
+        case "${tchoice}" in
+          0) log "已取消查看日志"; return 0 ;;
+          1) since_val="1 hour ago" ;;
+          2) since_val="24 hours ago" ;;
+          3) since_val="7 days ago" ;;
+          4)
+            while :; do
+              read -rp "输入 --since 时间表达式（回车=取消）: " since_val || die "输入中断"
+              [[ -n "${since_val}" ]] || { log "已取消查看日志"; return 0; }
+              if (( ${#since_val} > 64 )) || [[ "${since_val}" == *[[:cntrl:]]* || "${since_val}" == -* ]]; then
+                warn "时间表达式非法（禁止控制字符、前导 - 或超长 64 字符）"
+                continue
+              fi
+              break
+            done
+            ;;
+        esac
+        jargs=(-u "${unit}" --since "${since_val}" --no-pager)
+        cmd_label="journalctl -u ${unit} --since '${since_val}' --no-pager"
+        break
+        ;;
+      5)
+        log "开始实时追踪 ${unit} 日志（按 Ctrl-C 退出追踪并返回菜单）"
+        # 父 shell 设 no-op（而非 SIG_IGN）以接住前台进程组 SIGINT，同时允许子 shell 用 trap - INT 恢复默认终止 journalctl
+        trap ':' INT
+        (
+          trap - INT
+          LC_ALL=C journalctl -u "${unit}" -f
+        ) || rc=$?
+        trap 'ui_abort' INT
+        if (( rc == 130 )); then
+          log "已退出实时日志追踪（${unit}）"
+        elif (( rc != 0 )); then
+          warn "journalctl 实时追踪 ${unit} 返回异常（exit ${rc}）"
+        fi
+        return 0
+        ;;
+      *) warn "无效输入：请输入 0-5" ;;
+    esac
+  done
+
+  out="$(LC_ALL=C journalctl "${jargs[@]}" 2>&1)" || rc=$?
   out="${out//$'\r'/}"
   if (( rc != 0 )); then
-    _diag_sec "journalctl -u ${unit} -n 50 --no-pager"
+    _diag_sec "${cmd_label}"
     warn "journalctl 查询 ${unit} 返回异常（exit ${rc}）"
     [[ -n "${out}" ]] && ui_page_text "$(_print_indented_block "${out}")"
     return 0
   fi
   body="$(
-    _diag_sec "journalctl -u ${unit} -n 50 --no-pager"
+    _diag_sec "${cmd_label}"
     [[ -n "${out}" ]] && _print_indented_block "${out}" || printf '  无日志记录（%s）\n' "${unit}"
   )"
   ui_page_text "${body}"
@@ -6211,10 +6528,10 @@ run_proc_oom() {
 }
 
 bk_restore_hint() {
-  local bak_file="$1" live_file="$2" base
-  base="$(basename "${bak_file}")"
+  local bak_file="$1" live_file="$2" canon
+  canon="$(_bk_base_name "${bak_file}")"
   printf '\n'
-  if [[ "${base}" == "authorized_keys" || "${base}" == authorized_keys.[0-9]* ]]; then
+  if [[ "${canon}" == "authorized_keys" ]]; then
     if [[ -n "${live_file}" ]]; then
       printf '  %s人工恢复命令（该文件仅提供只读对比，不自动写盘）：%s\n' "${C_D}" "${C_0}"
       printf '    cp -a %q %q && chmod 600 %q\n' "${bak_file}" "${live_file}" "${live_file}"
@@ -6235,14 +6552,14 @@ bk_restore_hint() {
     printf '  %s人工恢复命令（该文件仅提供只读对比，不自动写盘）：%s\n' "${C_D}" "${C_0}"
   fi
   printf '    cp -a %q %q\n' "${bak_file}" "${live_file}"
-  case "${base}" in
+  case "${canon}" in
     01-hardening.conf)
       printf '  后续校验：sshd -t && systemctl reload ssh（或使用主菜单 5 -> 9 恢复）\n'
       ;;
     jail.local|99-1804-sshd.local)
       printf '  后续校验：fail2ban-client -t && systemctl restart fail2ban\n'
       ;;
-    fstab|fstab.[0-9]*)
+    fstab)
       printf '  后续校验：findmnt --verify\n'
       ;;
     99-swappiness.conf|99-bbr.conf)
@@ -6361,6 +6678,61 @@ _bk_validate_journald_limit() {
   v_journal_size "${lim}" >/dev/null 2>&1
 }
 
+_bk_validate_hosts() {
+  local f="$1"
+  [[ -s "${f}" ]] || return 1
+  if LC_ALL=C grep -qP '[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]' "${f}" 2>/dev/null; then
+    return 1
+  fi
+  if ! LC_ALL=C awk '
+    {
+      if ($0 ~ /[\001-\010\013\014\016-\037\177]/) { bad = 1; exit 1 }
+      sub(/\r$/, "")
+      sub(/#.*$/, "")
+      if ($0 ~ /^[[:space:]]*$/) next
+      if (($1 == "127.0.0.1" || $1 == "::1") && NF >= 2) loop_ok = 1
+    }
+    END { exit (loop_ok && !bad ? 0 : 1) }
+  ' "${f}" 2>/dev/null; then
+    return 1
+  fi
+  return 0
+}
+
+_bk_validate_apt_conf() {
+  local f="$1"
+  [[ -s "${f}" ]] || return 1
+  awk '
+    {
+      sub(/\r$/, "")
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "")
+      if ($0 == "" || $0 ~ /^#/ || $0 ~ /^\/\//) next
+      if ($0 ~ /^(APT|Unattended-Upgrade)::.+;[[:space:]]*$/) { ok = 1; next }
+      bad = 1; exit 1
+    }
+    END { exit (ok && !bad ? 0 : 1) }
+  ' "${f}" 2>/dev/null
+}
+
+_bk_validate_bbr_conf() {
+  local f="$1"
+  [[ -s "${f}" ]] || return 1
+  awk '
+    {
+      sub(/\r$/, "")
+      sub(/#.*$/, "")
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "")
+      if ($0 == "") next
+      if ($0 ~ /^net\.core\.default_qdisc[[:space:]]*=[[:space:]]*[A-Za-z0-9_-]+$/ ||
+          $0 ~ /^net\.ipv4\.tcp_congestion_control[[:space:]]*=[[:space:]]*[A-Za-z0-9_-]+$/) {
+        ok = 1; next
+      }
+      bad = 1; exit 1
+    }
+    END { exit (ok && !bad ? 0 : 1) }
+  ' "${f}" 2>/dev/null
+}
+
 _bk_write_restored() {
   local bak_file="$1" live_file="$2" dir tmp=""
   dir="$(dirname "${live_file}")"
@@ -6389,16 +6761,22 @@ _bk_rollback_live() {
 }
 
 bk_restore_file() {   # bk_restore_file <bak_file>：白名单受控恢复（前置校验 + 备份 + 原子写 + 校验失败自动回滚）
-  local bak_file="$1" base live_file expected_lim="" existed=0 snap_tmp="" ok=0 i
+  local bak_file="$1" base canon live_file expected_lim="" existed=0 snap_tmp="" ok=0 i cur_ssh="" newport="" docker_running=0
   if ! bk_is_restorable "${bak_file}"; then
     die_action "该文件不在受控恢复白名单内或非有效常规文件：${bak_file}"
     return 1
   fi
   base="$(basename "${bak_file}")"
+  canon="$(_bk_base_name "${bak_file}")"
   live_file="$(bk_target_path "${bak_file}")"
 
   # ---- 前置检查与静态校验（未写盘、未弹窗确认前拦截） ----
-  case "${base}" in
+  case "${canon}" in
+    01-hardening.conf)
+      command -v sshd >/dev/null 2>&1 || { die_action "未检测到 sshd，无法受控恢复 ${base}"; return 1; }
+      [[ -s "${bak_file}" ]] || { die_action "备份文件 ${base} 为空，拒绝恢复"; return 1; }
+      cur_ssh="$(sshd_port)"
+      ;;
     jail.local|99-1804-sshd.local)
       f2b_installed || { die_action "未检测到 fail2ban-client，无法受控恢复 ${base}"; return 1; }
       ;;
@@ -6417,6 +6795,23 @@ bk_restore_file() {   # bk_restore_file <bak_file>：白名单受控恢复（前
     gai.conf)
       _bk_validate_gai_conf "${bak_file}" \
         || { die_action "备份文件 ${base} 静态校验失败（含非法指令）"; return 1; }
+      ;;
+    hosts)
+      _bk_validate_hosts "${bak_file}" \
+        || { die_action "备份文件 ${base} 静态校验失败（须非空、无控制字符且含有效 127.0.0.1/::1 回环条目）"; return 1; }
+      ;;
+    20auto-upgrades|51unattended-upgrades-1804)
+      _bk_validate_apt_conf "${bak_file}" \
+        || { die_action "备份文件 ${base} 静态校验失败（须为以分号结尾的合法 APT:: / Unattended-Upgrade:: 语句）"; return 1; }
+      ;;
+    99-bbr.conf)
+      command -v sysctl >/dev/null 2>&1 || { die_action "未检测到 sysctl，无法受控恢复 ${base}"; return 1; }
+      _bk_validate_bbr_conf "${bak_file}" \
+        || { die_action "备份文件 ${base} 静态校验失败（仅允许标准 default_qdisc / tcp_congestion_control 行）"; return 1; }
+      ;;
+    daemon.json)
+      [[ -s "${bak_file}" ]] && _docker_validate_json_file "${bak_file}" \
+        || { die_action "备份文件 ${base} 静态校验失败（须为非空合法 JSON 对象）"; return 1; }
       ;;
   esac
 
@@ -6447,7 +6842,46 @@ bk_restore_file() {   # bk_restore_file <bak_file>：白名单受控恢复（前
   fi
 
   # ---- 应用与后置复查，失败自动回滚 ----
-  case "${base}" in
+  case "${canon}" in
+    01-hardening.conf)
+      if ! sshd -t >/dev/null 2>&1; then
+        _bk_rollback_live "${live_file}" "${existed}" "${snap_tmp}"
+        [[ -n "${snap_tmp}" ]] && rm -f -- "${snap_tmp}"
+        audit_log "bk_restore" "${live_file}" "rollback" "sshd_t_failed"
+        die_action "恢复后的 ${live_file} 语法校验（sshd -t）失败，已自动回滚"
+        return 1
+      fi
+      [[ -n "${snap_tmp}" ]] && rm -f -- "${snap_tmp}"
+      audit_log "bk_restore" "${live_file}" "ok" "from=${bak_file}"
+      log "已受控恢复 ${live_file} 并通过 sshd -t 校验"
+
+      newport="$(awk '/^[Pp]ort[[:space:]]/ {p=$2} END{print p}' "${live_file}" | tr -d '\r')" || true
+      if [[ -n "${newport}" ]]; then
+        [[ "${newport}" != "${cur_ssh}" ]] && log "备份文件指定端口 ${newport}（原 sshd 生效端口 ${cur_ssh:-未知}）"
+        if command -v ufw >/dev/null 2>&1; then
+          fw_refresh
+          if [[ "$(fw_state)" == "active" ]] && ! fw_has_rule "${newport}/tcp"; then
+            warn "ufw 未放行 ${newport}/tcp，现在重启 sshd 会锁死"
+            if ask_yesno "先放行 ${newport}/tcp 再继续？" y; then
+              fw_ensure_port "${newport}" "端口" || { warn "未重启 sshd"; return 0; }
+            else
+              warn "已中止，未重启 sshd；该文件将在下次 sshd 重启时生效（届时务必先放行端口）"; return 0
+            fi
+          elif [[ "$(fw_state)" != "active" ]]; then
+            warn "ufw 未启用：若现在重启 sshd，请确保云安全组或其他防火墙已放行 ${newport}/tcp"
+          fi
+        else
+          warn "未安装 ufw：若现在重启 sshd，请确保云安全组或其他防火墙已放行 ${newport}/tcp"
+        fi
+      fi
+      if ask_yesno "现在重启 ssh 让恢复的配置生效？" n; then
+        systemctl restart ssh || { die_action "ssh 重启失败；备份在 ${BK_ROOT}/"; return 1; }
+        warn "本会话不要断开：立刻新开终端验证登录，通过前别关旧窗口"
+      else
+        log "未重启，恢复的配置将在下次 sshd 重启时生效"
+      fi
+      return 0
+      ;;
     jail.local|99-1804-sshd.local)
       if fail2ban-client -t >/dev/null 2>&1 && systemctl restart fail2ban >/dev/null 2>&1; then
         for i in $(seq 1 10); do
@@ -6499,6 +6933,66 @@ bk_restore_file() {   # bk_restore_file <bak_file>：白名单受控恢复（前
         [[ -n "${snap_tmp}" ]] && rm -f -- "${snap_tmp}"
         audit_log "bk_restore" "${live_file}" "rollback" "gai_check_failed"
         die_action "gai.conf 复查校验失败，已自动回滚 ${live_file}"
+        return 1
+      fi
+      ;;
+    hosts)
+      if [[ -r "${live_file}" ]] && _bk_validate_hosts "${live_file}"; then
+        ok=1
+      fi
+      if (( ! ok )); then
+        _bk_rollback_live "${live_file}" "${existed}" "${snap_tmp}"
+        [[ -n "${snap_tmp}" ]] && rm -f -- "${snap_tmp}"
+        audit_log "bk_restore" "${live_file}" "rollback" "hosts_check_failed"
+        die_action "hosts 复查校验失败，已自动回滚 ${live_file}"
+        return 1
+      fi
+      ;;
+    20auto-upgrades|51unattended-upgrades-1804)
+      if [[ -r "${live_file}" ]] && _bk_validate_apt_conf "${live_file}"; then
+        ok=1
+      fi
+      if (( ! ok )); then
+        _bk_rollback_live "${live_file}" "${existed}" "${snap_tmp}"
+        [[ -n "${snap_tmp}" ]] && rm -f -- "${snap_tmp}"
+        audit_log "bk_restore" "${live_file}" "rollback" "apt_conf_check_failed"
+        die_action "${canon} 复查校验失败，已自动回滚 ${live_file}"
+        return 1
+      fi
+      ;;
+    99-bbr.conf)
+      if sysctl -p "${live_file}" >/dev/null 2>&1; then
+        ok=1
+      fi
+      if (( ! ok )); then
+        _bk_rollback_live "${live_file}" "${existed}" "${snap_tmp}"
+        (( existed )) && { sysctl -p "${live_file}" >/dev/null 2>&1 || true; }
+        [[ -n "${snap_tmp}" ]] && rm -f -- "${snap_tmp}"
+        audit_log "bk_restore" "${live_file}" "rollback" "bbr_sysctl_failed"
+        die_action "sysctl -p ${live_file} 应用失败，已自动回滚 ${live_file}"
+        return 1
+      fi
+      ;;
+    daemon.json)
+      if _docker_validate_json_file "${live_file}"; then
+        ok=1
+        if command -v systemctl >/dev/null 2>&1 && systemd_present && systemctl is-active --quiet docker 2>/dev/null; then
+          docker_running=1
+        fi
+        if (( docker_running )); then
+          if ! systemctl reload docker >/dev/null 2>&1; then
+            warn "systemctl reload docker 失败，尝试回退 systemctl restart docker"
+            if ! systemctl restart docker >/dev/null 2>&1; then
+              ok=0
+            fi
+          fi
+        fi
+      fi
+      if (( ! ok )); then
+        _bk_rollback_live "${live_file}" "${existed}" "${snap_tmp}"
+        [[ -n "${snap_tmp}" ]] && rm -f -- "${snap_tmp}"
+        audit_log "bk_restore" "${live_file}" "rollback" "docker_daemon_json_failed"
+        die_action "daemon.json 校验或 Docker 重载/重启失败，已自动回滚 ${live_file}"
         return 1
       fi
       ;;
@@ -6607,7 +7101,7 @@ verify_menu() {
     ask_menu "选择操作" 9
     case "${UI_REPLY}" in
       0) return 0 ;;
-      1) act run_verify || true ;;
+      1) act verify_do_run_and_remediate || true ;;
       2) [[ -f "${REPORT}" ]] && ui_pager < "${REPORT}" || warn "报告尚未生成" ;;
       3) act run_sysinfo || true ;;
       4) act run_service_audit || true ;;
@@ -6867,12 +7361,113 @@ flow_abort() {   # 中止剩余步骤（不跳过闸门、不做后续写入）
   return 1
 }
 
+standard_init_preview() {   # 纯只读：零写盘、零外网，展示第 1-9 步当前状态与「达标 / 待变更 / 可选」徽章
+  local eff os_p sshp miss ua_s j_lim b2_st tz h_name ntp_s h_ok=0 b3_st
+  local adm_disp keys b4_st fw_s pwd_a root_a kbd_k kbd_a b5_st
+  local j_port b6_st b7_st cc b8_st b9_st
+  eff="$(ssh_eff)"
+  auto_detect_admin "${eff}"
+  os_p="$(sys_os_pretty)"
+  sshp="$(sshd_port "${eff}")"
+  # shellcheck disable=SC2086
+  miss="$(missing_pkgs ${BASE})"
+  ua_s="未启用"
+  ua_enabled && ua_s="已启用"
+  j_lim="$(journald_limit_val)"
+  if [[ -z "${miss}" ]] && ua_enabled && [[ -n "${j_lim}" ]]; then
+    b2_st="$(ui_badge ok "达标")"
+  elif [[ -z "${miss}" ]] && ua_enabled; then
+    b2_st="$(ui_badge ok "达标")（journald 未限制，可选）"
+  else
+    b2_st="$(ui_badge warn "待变更")（${miss:+缺必要包 }自动更新:${ua_s}${j_lim:+ journald:${j_lim}}）"
+  fi
+
+  tz="$(cur_tz)"
+  h_name="$(sys_hostname)"
+  if [[ -n "${h_name}" && "${h_name}" != "不可用" ]] && hosts_has_hostname "${h_name}"; then h_ok=1; fi
+  if ntp_active && ntp_synced; then
+    ntp_s="active/已同步"
+  elif ntp_active; then
+    ntp_s="active/未同步"
+  else
+    ntp_s="未 active"
+  fi
+  if [[ "${tz}" != "未知" && -n "${tz}" ]] && ntp_active && (( h_ok )); then
+    b3_st="$(ui_badge ok "达标")（${tz}，NTP ${ntp_s}，${h_name}）"
+  else
+    b3_st="$(ui_badge warn "待变更")（${tz:-未知}，NTP ${ntp_s}，hosts:$( (( h_ok )) && printf '已映射' || printf '未映射' )）"
+  fi
+
+  if [[ -n "${ADMIN_USER}" ]] && user_exists "${ADMIN_USER}"; then
+    adm_disp="${ADMIN_USER}"
+    keys="$(user_ak_count "${ADMIN_USER}")"
+    if (( keys > 0 )); then b4_st="$(ui_badge ok "达标")（${adm_disp}，公钥 ${keys} 把）"
+    else b4_st="$(ui_badge warn "待变更")（${adm_disp}，公钥 0 把）"; fi
+  else
+    b4_st="$(ui_badge warn "待变更")（未确定管理员/待配置公钥）"
+  fi
+
+  fw_refresh
+  fw_s="$(fw_state)"
+  pwd_a="$(eff_val "${eff}" passwordauthentication)"
+  root_a="$(eff_val "${eff}" permitrootlogin)"
+  kbd_k="$(sshd_kbd_key "${eff}")"
+  kbd_a="$(eff_val "${eff}" "${kbd_k}")"
+  if [[ "${fw_s}" == "active" && -n "${sshp}" && "${pwd_a}" == "no" && "${root_a}" == "no" && "${kbd_a}" == "no" ]] && fw_has_rule "${sshp}/tcp"; then
+    b5_st="$(ui_badge ok "达标")（UFW active，SSH ${sshp} 已加固）"
+  else
+    b5_st="$(ui_badge warn "待变更")（UFW ${fw_s}，SSH ${sshp:-未知} 密:${pwd_a} root:${root_a}）"
+  fi
+
+  if f2b_installed && systemctl is-active --quiet fail2ban 2>/dev/null && fail2ban-client status sshd >/dev/null 2>&1; then
+    j_port="$(jail_val port)"
+    j_port="${j_port//[[:space:]]/}"
+    if [[ -n "${sshp}" && "${j_port:-22}" == "${sshp}" ]]; then
+      b6_st="$(ui_badge ok "达标")（运行中，端口 ${sshp} 一致）"
+    else
+      b6_st="$(ui_badge warn "待变更")（运行中，jail:${j_port:-默认22} vs sshd:${sshp:-未知}）"
+    fi
+  else
+    b6_st="$(ui_badge warn "待变更")（未安装或 sshd jail 未运行）"
+  fi
+
+  if swap_active; then
+    b7_st="$(ui_badge ok "达标")（$(swap_summary)）"
+  else
+    b7_st="$(ui_badge none "可选")（当前未启用）"
+  fi
+
+  cc="$(bbr_cc)"
+  if [[ "${cc}" == "bbr" ]]; then
+    b8_st="$(ui_badge ok "达标")（bbr）"
+  elif bbr_kernel_supported; then
+    b8_st="$(ui_badge none "可选")（当前 ${cc:-未知}，内核支持）"
+  else
+    b8_st="$(ui_badge none "可选")（当前 ${cc:-未知}，内核不支持）"
+  fi
+
+  b9_st="$(ui_badge none "可选")（自动更新:${ua_s}，Docker:$(docker_state)，终检）"
+
+  ui_box_top "标准初始化前置预览（只读，零写入）"
+  ui_box_kv "1 环境确认" "$(ui_badge none "待确认")（${os_p}，SSH ${sshp:-未知}）" 14
+  ui_box_kv "2 更新与工具" "${b2_st}" 14
+  ui_box_kv "3 时区/NTP"   "${b3_st}" 14
+  ui_box_kv "4 用户与密钥" "${b4_st}" 14
+  ui_box_kv "5 UFW 与 SSH" "${b5_st}" 14
+  ui_box_kv "6 fail2ban"   "${b6_st}" 14
+  ui_box_kv "7 Swap"       "${b7_st}" 14
+  ui_box_kv "8 原生 BBR"   "${b8_st}" 14
+  ui_box_kv "9 复核与终检" "${b9_st}" 14
+  ui_box_end
+}
+
 do_standard_init() {
   local cur target tz change_sources=0 size_mb cur_host sudo_st cur_eff cur_au created_user=0
   scr_clear
   ui_box_top "标准初始化" "按步骤引导：系统更新 → 时区/NTP → 用户/密钥 → UFW/SSH → fail2ban → Swap → BBR → 终检"
   ui_box_line "${C_D}每一步只修改未达标项；任何安全检查失败都会中止剩余步骤。${C_0}"
   ui_box_end
+  standard_init_preview
   ask_yesno "标准初始化开始前是否换源（将在 Snapshot 确认后展示命令并询问执行）？" n && change_sources=1
 
   # ---- 步骤 1：环境概览 + Snapshot 闸门 ----

@@ -1,5 +1,29 @@
 # ============ 模块 2：系统更新与基础工具 ============
 APT_UPDATED=0
+# 进程内轻量缓存待升级包计数（绝不落盘；写包操作或手动刷新后失效）
+APT_PENDING_CACHE=""
+APT_PENDING_CACHED=0
+
+apt_pending_invalidate() {
+  APT_PENDING_CACHE=""
+  APT_PENDING_CACHED=0
+}
+
+apt_pending_cached() {
+  if (( ! APT_PENDING_CACHED )) || [[ ! "${APT_PENDING_CACHE}" =~ ^[0-9]+$ ]]; then
+    APT_PENDING_CACHE="$(apt_pending_count)"
+    APT_PENDING_CACHED=1
+  fi
+  printf '%s' "${APT_PENDING_CACHE}"
+}
+
+apt_update_index() {
+  log "apt-get update"
+  apt_run update || { die_action "apt-get update 失败（检查网络与软件源）"; return 1; }
+  APT_UPDATED=1
+  apt_pending_invalidate
+  return 0
+}
 
 apt_list_has_index() {
   compgen -G "/var/lib/apt/lists/*_Packages*" >/dev/null 2>&1 \
@@ -32,6 +56,7 @@ install_missing_base() {
   log "安装缺失包：${miss}"
   # shellcheck disable=SC2086
   apt_install_pkgs ${miss} || { die_action "安装失败：${miss}（检查网络/源后重试）"; return 1; }
+  apt_pending_invalidate
 }
 
 ua_configure_cleanup() {
@@ -73,7 +98,13 @@ maybe_reboot() {
   warn "检测到需要重启（通常为内核更新）"
   if ask_yesno "现在重启吗？重启后重新登录并继续" y; then
     log "即将重启。重连后请以 root 执行以下命令续跑（进入主菜单 [0] 会按原生状态自动跳过已完成步骤）："
-    printf '  sudo -i\n  bash <(curl -fsSL %s)\n' "${SCRIPT_RAW_URL}"
+    if [[ "${SCRIPT_RUN_MODE:-raw}" == "local" && -n "${SCRIPT_RUN_PATH:-}" ]]; then
+      printf '  sudo -i\n  bash %q\n' "${SCRIPT_RUN_PATH}"
+      printf '  （备用 raw 命令：bash <(curl -fsSL %s)）\n' "${SCRIPT_RAW_URL}"
+    else
+      printf '  sudo -i\n  bash <(curl -fsSL %s)\n' "${SCRIPT_RAW_URL}"
+      printf '  （若使用镜像加速或指定 tag 版本，请沿用原拉取命令）\n'
+    fi
     systemctl reboot || { die_action "重启命令失败，请手动执行 reboot"; return 0; }
     exit 0
   fi
@@ -86,6 +117,7 @@ apt_full_upgrade() {
   [[ "${n}" -eq 0 ]] && { log "无待升级/移除项（已满足）"; return 0; }
   log "待处理事务 ${n} 项，执行 full-upgrade"
   apt_run full-upgrade -y || { die_action "full-upgrade 失败（检查磁盘空间与软件源）"; return 1; }
+  apt_pending_invalidate
 }
 
 base_do_update() {
@@ -145,6 +177,7 @@ base_do_extra() {
   read -ra miss_arr <<< "${miss}"
   log "安装：${miss}"
   apt_install_pkgs "${miss_arr[@]}" || { die_action "安装失败：${miss}（检查网络/源后重试）"; return 1; }
+  apt_pending_invalidate
 }
 
 base_do_clean() {
@@ -162,6 +195,7 @@ base_do_clean() {
       printf '待移除孤立包：%s\n' "${remv_pkgs}"
       if ask_yesno "确认移除以上孤立包（apt-get autoremove -y）？" n; then
         apt_run autoremove -y || { die_action "apt-get autoremove 失败"; return 1; }
+        apt_pending_invalidate
         log "已完成孤立包清理"
       else
         log "已跳过孤立包清理"
@@ -173,6 +207,7 @@ base_do_clean() {
   printf '软件包缓存目录（%s）占用：%s\n' "${APT_CACHE_DIR}" "${cache_size:-未知}"
   if ask_yesno "确认清理 apt 软件包缓存（apt-get clean）？" y; then
     apt_run clean || { die_action "apt-get clean 失败"; return 1; }
+    apt_pending_invalidate
     log "已清理 apt 软件包缓存"
   else
     log "已跳过 apt 缓存清理"
@@ -429,6 +464,7 @@ docker_install_official() {
     die_action "通过 Docker 官方源安装套件失败（检查网络/仓库配置）"
     return 1
   fi
+  apt_pending_invalidate
 
   if command -v systemctl >/dev/null 2>&1 && systemd_present; then
     systemctl enable --now docker >/dev/null 2>&1 || warn "systemctl enable --now docker 失败，请手动检查：systemctl status docker"
@@ -659,7 +695,8 @@ base_do_docker() {
 base_menu() {
   local n miss all_miss extra_state ok_m="+" no_m="-" st_pend st_miss st_ua st_reb j_lim j_use st_jrn p
   while :; do
-    n="$(apt_pending_count)"
+    apt_pending_cached >/dev/null
+    n="${APT_PENDING_CACHE}"
     # shellcheck disable=SC2086
     all_miss=" $(missing_pkgs ${BASE} ${TOOLS_EXTRA_DEFAULT}) "
     miss=""; extra_state=""
@@ -703,9 +740,10 @@ base_menu() {
     ui_box_item 5 "系统安全清理"
     ui_box_item 6 "配置 systemd-journald 日志上限"
     ui_box_item 7 "安装 / 配置 Docker（官方源 / LinuxMirrors / 日志轮转）"
+    ui_box_item 8 "刷新待升级包计数（重新模拟检测）"
     ui_box_quit
     ui_box_end
-    ask_menu "选择操作" 7
+    ask_menu "选择操作" 8
     case "${UI_REPLY}" in
       0) return 0 ;;
       1) act base_do_update ;;
@@ -715,6 +753,7 @@ base_menu() {
       5) act base_do_clean ;;
       6) act base_do_journald_limit || true ;;
       7) act base_do_docker || true ;;
+      8) apt_pending_invalidate; apt_pending_cached >/dev/null; log "已刷新待升级包计数：${APT_PENDING_CACHE} 项" ;;
     esac
     page_wait "按回车返回系统更新菜单…"
   done
