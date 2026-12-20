@@ -11,16 +11,19 @@ setup_test_env() {
   mkdir -p "${MOCK_BIN}"
   export ORIG_PATH="${PATH}"
   export PATH="${MOCK_BIN}:${PATH}"
+  trap teardown_test_env EXIT
 }
 
 teardown_test_env() {
+  local rc=$?
   if [[ -n "${ORIG_PATH:-}" ]]; then
     export PATH="${ORIG_PATH}"
   fi
   if [[ -n "${TEST_TMP:-}" && -d "${TEST_TMP}" ]]; then
-    rm -rf -- "${TEST_TMP}"
+    rm -rf -- "${TEST_TMP}" || true
   fi
   TEST_TMP=""
+  return "${rc}"
 }
 
 # 将入口脚本去掉末尾 main "$@" 后加载进当前 bash 进程，供单元测试调用内部函数

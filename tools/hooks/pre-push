@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Git pre-push hook for 1804-vps-setup:
 # 1. Intercept accidental direct pushes to main (prefer PR workflow).
-# 2. Skip heavy tests for docs/CI-only pushes (unless PRE_PUSH_FULL=1).
+# 2. Skip heavy tests for docs-only pushes (keep in sync with .github/workflows/ci.yml; override with PRE_PUSH_FULL=1).
 # 3. Auto-detect Windows shellcheck-py and prefer WSL bash for fast test execution.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -44,6 +44,8 @@ if [[ "${has_non_delete_push}" -eq 0 ]]; then
   exit 0
 fi
 
+DOCS_ONLY_RE='^(README\.md|AGENTS\.md|LICENSE|\.gitignore|\.gitattributes)$|^(docs|comfyui-docs)/'
+
 if [[ "${PRE_PUSH_FULL:-0}" == "1" ]]; then
   needs_full=1
 elif [[ "${needs_full}" -eq 0 ]]; then
@@ -55,7 +57,7 @@ elif [[ "${needs_full}" -eq 0 ]]; then
     fi
     while IFS= read -r path; do
       [[ -z "${path}" ]] && continue
-      if [[ "${path}" =~ ^(00-tui\.sh|comfyui-tui\.sh|tunnel-tui\.sh|src/|tools/|tests/) ]]; then
+      if [[ ! "${path}" =~ ${DOCS_ONLY_RE} ]]; then
         needs_full=1
         break 2
       fi
