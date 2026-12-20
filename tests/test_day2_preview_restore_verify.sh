@@ -512,4 +512,4 @@ assert_contains_all "${CAP_OUT}" "基线漂移对比" \
 # 确保没有创建任何项目私有状态文件
 assert_true "无私有状态文件残留" test ! -e "${TEST_TMP}/.vps-init.conf" -a ! -e "${TEST_TMP}/root/.vps-init.conf"
 
-finish_test_file "test_phase5_day2"
+finish_test_file "test_day2_preview_restore_verify"

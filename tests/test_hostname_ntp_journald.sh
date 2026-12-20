@@ -309,4 +309,4 @@ deg_jrn_out="$(act base_do_journald_limit 2>&1)"
 assert_eq "$?" "0" "非 systemd 下 base_do_journald_limit 优雅返回 0"
 assert_contains "${deg_jrn_out}" "跳过 journald 日志上限配置" "非 systemd 下明确提示跳过"
 
-finish_test_file "test_ops_closures_b"
+finish_test_file "test_hostname_ntp_journald"

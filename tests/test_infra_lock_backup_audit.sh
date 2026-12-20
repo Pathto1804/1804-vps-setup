@@ -314,4 +314,4 @@ export PATH="${NARROW_NO_LOGGER}"
 assert_rc 0 audit_log "degrade_test" "/etc/foo" "ok" "missing_logger"
 export PATH="${ORIG_AUDIT_PATH}"
 
-finish_test_file "test_phase1_infra"
+finish_test_file "test_infra_lock_backup_audit"

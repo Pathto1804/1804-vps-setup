@@ -530,4 +530,4 @@ assert_eq "$(sys_cpu_model)" "Neoverse-N1" "ARM64 无 model name 时回退 lscpu
 make_mock_bin lscpu 'printf "Architecture: aarch64\nModel name: -\n"'
 assert_eq "$(sys_cpu_model)" "ARM (part 0xd0c)" "lscpu Model name 为 - 时回退 CPU part 摘要"
 
-finish_test_file "test_stage_c"
+finish_test_file "test_verify_report_and_ssh_config"

@@ -480,4 +480,4 @@ assert_contains_all "${CAP_OUT}" "base_do_docker 收尾警示" "绕过 UFW" "127
 init_body="$(sed -n '/^do_standard_init()/,/^}/p' "${REPO_ROOT}/00-tui.sh")"
 assert_contains "${init_body}" "绕过 UFW" "do_standard_init 第 9 步引导语含穿透 UFW 警示"
 
-finish_test_file "test_stage_b"
+finish_test_file "test_base_extra_reboot_journald"

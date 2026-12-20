@@ -350,4 +350,4 @@ assert_eq "$(bk_target_path "${TEST_TMP}/nonexistent/daemon.json")" "${DOCKER_DA
 assert_contains "$(bk_restore_hint "${TEST_TMP}/bak/99-bbr.conf" "${BBR_CONF}")" "sysctl -p" "99-bbr.conf 恢复提示含 sysctl -p"
 assert_contains "$(bk_restore_hint "${TEST_TMP}/bak/daemon.json" "${DOCKER_DAEMON_JSON}")" "systemctl reload docker" "daemon.json 恢复提示含 reload docker"
 
-finish_test_file "test_phase4_bbr_docker"
+finish_test_file "test_bbr_dns_docker_official"

@@ -297,4 +297,4 @@ run_cap act base_do_docker <<< $'1\ny\n'
 assert_eq "${CAP_RC}" "1" "第三方脚本意外关闭 UFW 时 base_do_docker 应返回 1"
 assert_contains_all "${CAP_OUT}" "UFW 被关闭告警" "安全告警" "ufw allow 23456/tcp"
 
-finish_test_file "test_ops_extras"
+finish_test_file "test_base_cleanup_gai_docker"

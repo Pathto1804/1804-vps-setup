@@ -134,4 +134,4 @@ assert_rc 0 v_ssh_port "22222"
 assert_rc 1 v_ports_list "80,08080"
 assert_rc 0 v_ports_list "80,8080"
 
-finish_test_file "test_00_tui_legacy"
+finish_test_file "test_legacy_compat"
