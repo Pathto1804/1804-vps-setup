@@ -296,11 +296,11 @@ assert_rc 0 env MOCK_LESS_RC=141 bash -c '
   printf "early quit\n" | UI_TEST_PAGER=1 TERM=xterm-256color ui_pager
 ' _ "${TEST_TMP}/00-tui.sh.lib.sh"
 
-# 非 TTY（UI_TEST_PAGER=0）直接输出且不调用 less
+# 默认（未设置 UI_PAGER=1 / UI_TEST_PAGER=1）直接输出且不调用 less
 rm -f -- "${LESS_LOG}"
-direct_out="$(UI_TEST_PAGER=0 TERM="xterm-256color" ui_page_text "direct text")"
-assert_eq "${direct_out}" "direct text" "非 TTY 时 ui_page_text 直接输出"
-assert_true "非 TTY 时不应调用 less" test ! -e "${LESS_LOG}"
+direct_out="$(UI_PAGER=0 UI_TEST_PAGER=0 TERM="xterm-256color" ui_page_text "direct text")"
+assert_eq "${direct_out}" "direct text" "默认未开启 UI_PAGER 时 ui_page_text 直接输出"
+assert_true "默认未开启 UI_PAGER 时不应调用 less" test ! -e "${LESS_LOG}"
 
 # 无 less 时即使 UI_TEST_PAGER=1 也优雅降级直接输出
 NARROW_PAGER_BIN="${TEST_TMP}/narrow_pager_bin"

@@ -200,6 +200,7 @@ pw_root_out="$(act user_do_password_menu <<< $'2\n2\n' 2>&1)" || rc=$?
 assert_eq "${rc}" "0" "root 生成随机密码返回 0"
 assert_rc 0 grep -qF "chpasswd root:len=22" "${CALLS_LOG}"
 assert_rc 0 grep -qF "/etc/shadow" <<<"${pw_root_out}"
+assert_contains_all "${pw_root_out}" "随机密码盒框" "+--[ 一次性随机密码 · root ]" "目标账号" "登录密码" "[OK] 密码已生效（passwd -S 已确认）" "[!] 仅显示这一次"
 
 # 4b. 为 root 手动改密（选 2=root，再选 1=手动 passwd）
 : > "${CALLS_LOG}"

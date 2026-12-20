@@ -1670,7 +1670,7 @@ do_standard_init() {
     user_do_initial_password "${ADMIN_USER}" || { flow_abort "用户 ${ADMIN_USER} 已创建，但随机密码设置失败；可回主菜单 4 项 2 重试后重跑"; return 1; }
   fi
   if [[ "$(pw_state "${ADMIN_USER}")" == "P" ]]; then
-    log "登录密码已设置（已满足）"
+    (( created_user )) || log "登录密码已设置（已满足）"
   else
     warn "用户 ${ADMIN_USER} 尚无可用密码"
     if ask_yesno "现在设置登录密码？" y; then
