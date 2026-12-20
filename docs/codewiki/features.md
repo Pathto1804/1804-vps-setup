@@ -75,7 +75,7 @@
 | 项 | 行为 | 写什么 |
 |---|---|---|
 | `1` 切换 / 新建用户 | 复用 `select_admin_user --allow-new`；已有用户直接切换；新建时 `adduser --disabled-password` + 复查 `user_exists`，随后询问是否加入 `sudo` 组（默认 `y`），再询问是否生成并设置 22 位随机强密码（默认 `y`，`chpasswd` 后复查 `passwd -S = P`，拒绝则不设密并提示可去项 2），失败则 `die_action` 并恢复原目标 | 系统账户、`sudo` 组、系统密码 |
-| `2` 设置或修改密码（含 root / 锁定） | 提示 `/etc/shadow` 仅存单向哈希、无法反查明文；可选目标为当前管理用户或 `root`；支持手动 `passwd`、22 位随机密码（仅显示一次，`unset` 不留存）、`passwd -l` 锁定与 `passwd -u` 解锁，写后均复查 `passwd -S`（标准初始化第 4 步仍沿用直接对 `ADMIN_USER` 设密的 `user_do_password`） | 系统密码（`/etc/shadow`） |
+| `2` 设置或修改密码（含 root / 锁定） | 提示 `/etc/shadow` 仅存单向哈希、无法反查明文；可选目标为当前管理用户或 `root`；支持手动 `passwd`、22 位随机密码（先 `chpasswd` 并复查 `passwd -S = P` 生效后再以独立纯 ASCII 盒框突出展示密码并 `unset` 不留存，交互终端暂停等待确认保存）、`passwd -l` 锁定与 `passwd -u` 解锁，写后均复查 `passwd -S`（标准初始化第 4 步仍沿用直接对 `ADMIN_USER` 设密的 `user_do_password`） | 系统密码（`/etc/shadow`） |
 | `3` sudo 权限与免密管理 | 子菜单支持两项：① 加入 / 移出 `sudo` 组（**硬拦截**：禁止将 `AllowUsers` 中唯一的非 root 管理员移出 `sudo` 组）；② `NOPASSWD` 免密开关（用 `sudo -l -U` 判断有效权限，`unknown` 拒绝；开启时先在 `${SUDOERS_D_DIR}/.<用户>.tmp.*` 写临时文件并 `chmod 0440`/`chown root:root`（仅 `EUID==0` 强制 `chown`），经 `visudo -cf` 预检通过后备份并原子 `mv`，再经 `visudo -c` 与 `sudo_state` 复核，失败回滚/删除并记 `audit_log`；关闭只删本项目管理的文件并重查） | `sudo` 组 / `/etc/sudoers.d/<用户>` |
 | `4` 追加公钥 | 子菜单支持 ① 手动粘贴（逐行过 `v_pubkey`，支持 `ssh-`/`ecdsa-` 及 `sk-ssh-`/`sk-ecdsa-` 硬件密钥，非法行跳过，自动与已有公钥及批内重复去重，全重复不改文件）或 ② 从 GitHub 拉取（`v_github_user` 校验后请求 `${GITHUB_KEYS_BASE_URL}/<user>.keys`，优先 `ssh-keygen -lf` 展示指纹，核对确认后去重追加） | `authorized_keys` |
 | `5` 删除公钥 | 列表与删除前确认均优先通过 `ssh-keygen -lf` 展示 SHA256 指纹、类型与注释（失败降级截断文本）；**防锁死硬拦截**：当已禁密码且当前管理员为 `AllowUsers` 唯一非 root 管理员、选中有效公钥且删除后有效公钥归零时拒绝删除；按行号删除原始行，其余行原样保留 | `authorized_keys` |
@@ -159,7 +159,7 @@
 
 ## `9` 终检与报告 / 排障
 
-只读探针严禁外连公网 API，命令缺失、非 systemd 或无记录时优雅降级返回 0；长只读输出（项 `1`–`5` 与项 `9` 查看/对比）接入自适应 `less -FRX` 分页。子菜单顶部展示有效备份快照份数，提供九项：
+只读探针严禁外连公网 API，命令缺失、非 systemd 或无记录时优雅降级返回 0；长只读输出（项 `1`–`5` 与项 `9` 查看/对比）默认直接输出以兼容终端原生滚屏，仅显式设置 `UI_PAGER=1` 时启用 `less -FRX` 分页。子菜单顶部展示有效备份快照份数，提供九项：
 - `1` 运行终检并生成报告（经 `verify_do_run_and_remediate` 包装：保持 `run_verify` 本身严格只读非交互并填充 `V_FIX_MODULES`；终检发现红/黄项时提供模块快捷跳转修复与按 `r` 一键复检闭环）；`2` 查看 `/root/vps-init-report.md`；
 - `3` 本机硬件、流量与监听端口概览（`/etc/os-release`、`/proc/{cpuinfo,loadavg,uptime,net/dev}`、ARM64 回退 `lscpu`/`CPU part`、`free`、`df`、`ip -br addr`、`ss -tulnp`）；
 - `4` 服务异常与登录审计排障（`systemctl --failed`、动态关键服务状态含基础服务 + `apt-daily-upgrade.timer`/NTP + 已安装的 `docker`/`containerd`/`nginx`/`caddy`/`postgresql`/`mariadb`/`mysql`/`redis-server`、**公网非 SSH/Docker 端口**、**特权账号与 sudo**、**自动安全更新近期状态**、`last`/`lastb` 与 SSH 认证失败日志）；

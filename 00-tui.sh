@@ -447,9 +447,16 @@ ui_color_diff() {
   done
 }
 
-# 自适应分页输出：仅交互终端（或 UI_TEST_PAGER=1）+ 有效 TERM + 存在 less 时启用
+# 可选分页输出：默认直接输出以兼容终端原生滚屏（避免进入 less 后逐行回车或停在 (END)）；
+# 仅显式设置 UI_PAGER=1（交互终端）或 UI_TEST_PAGER=1 + 有效 TERM + 存在 less 时启用
 _ui_can_page() {
-  [[ ( -t 1 && -t 0 ) || "${UI_TEST_PAGER:-0}" == "1" ]] || return 1
+  if [[ "${UI_TEST_PAGER:-0}" == "1" ]]; then
+    :
+  elif [[ "${UI_PAGER:-0}" == "1" && -t 1 && -t 0 ]]; then
+    :
+  else
+    return 1
+  fi
   case "${TERM:-}" in ''|dumb|unknown) return 1 ;; esac
   command -v less >/dev/null 2>&1
 }
@@ -3293,12 +3300,24 @@ _user_pw_random() {
   local target="$1" pw out rc=0
   pw="$(gen_random_pw)"
   (( ${#pw} >= 20 )) || { die_action "生成随机密码失败（长度 ${#pw}），未改动账户"; return 1; }
-  printf '%s生成的密码（仅显示这一次，请立即保存到密码管理器）：%s%s%s\n' "${C_Y}" "${C_B}" "${pw}" "${C_0}"
   out="$(printf '%s:%s\n' "${target}" "${pw}" | chpasswd 2>&1)" || rc=$?
+  (( rc == 0 )) || { unset pw; die_action "设置密码失败（chpasswd 退出码 ${rc}）：${out:-无输出}"; return 1; }
+  [[ "$(pw_state "${target}")" == "P" ]] || { unset pw; die_action "chpasswd 返回 0，但 passwd -S 仍显示非可用密码；请手动执行 passwd ${target}"; return 1; }
+  printf '\n'
+  ui_box_top "一次性随机密码 · ${target}"
+  ui_box_kv "目标账号" "${target}"
+  ui_box_line ""
+  ui_box_kv "登录密码" "${C_Y}${C_B}${pw}${C_0}"
+  ui_box_line ""
+  ui_box_line "$(ui_badge ok "密码已生效（passwd -S 已确认）")"
+  ui_box_line "$(ui_badge warn "仅显示这一次，系统无法反查明文，请立即保存到密码管理器。")"
+  ui_box_end
+  printf '\n'
   unset pw
-  (( rc == 0 )) || { die_action "设置密码失败（chpasswd 退出码 ${rc}）：${out:-无输出}"; return 1; }
-  [[ "$(pw_state "${target}")" == "P" ]] || { die_action "chpasswd 返回 0，但 passwd -S 仍显示非可用密码；请手动执行 passwd ${target}"; return 1; }
-  printf '%s密码已设置（passwd -S 已确认）%s\n' "${C_G}" "${C_0}"
+  if [[ -t 0 && -t 1 ]]; then
+    scr_pause "确认已保存上述密码后按回车继续…"
+    printf '\n'
+  fi
 }
 
 _user_pw_lock_op() {
@@ -7598,7 +7617,7 @@ do_standard_init() {
     user_do_initial_password "${ADMIN_USER}" || { flow_abort "用户 ${ADMIN_USER} 已创建，但随机密码设置失败；可回主菜单 4 项 2 重试后重跑"; return 1; }
   fi
   if [[ "$(pw_state "${ADMIN_USER}")" == "P" ]]; then
-    log "登录密码已设置（已满足）"
+    (( created_user )) || log "登录密码已设置（已满足）"
   else
     warn "用户 ${ADMIN_USER} 尚无可用密码"
     if ask_yesno "现在设置登录密码？" y; then

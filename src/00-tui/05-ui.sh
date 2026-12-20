@@ -263,9 +263,16 @@ ui_color_diff() {
   done
 }
 
-# 自适应分页输出：仅交互终端（或 UI_TEST_PAGER=1）+ 有效 TERM + 存在 less 时启用
+# 可选分页输出：默认直接输出以兼容终端原生滚屏（避免进入 less 后逐行回车或停在 (END)）；
+# 仅显式设置 UI_PAGER=1（交互终端）或 UI_TEST_PAGER=1 + 有效 TERM + 存在 less 时启用
 _ui_can_page() {
-  [[ ( -t 1 && -t 0 ) || "${UI_TEST_PAGER:-0}" == "1" ]] || return 1
+  if [[ "${UI_TEST_PAGER:-0}" == "1" ]]; then
+    :
+  elif [[ "${UI_PAGER:-0}" == "1" && -t 1 && -t 0 ]]; then
+    :
+  else
+    return 1
+  fi
   case "${TERM:-}" in ''|dumb|unknown) return 1 ;; esac
   command -v less >/dev/null 2>&1
 }
