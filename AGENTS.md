@@ -27,7 +27,7 @@ bash tests/run.sh                                        # 本地隔离打桩与
 - **三条铁律（按防火墙模式分级落实）**：UFW 先于 sshd；密钥先于禁密码；改 sshd 后旧会话不关。当检测到 UFW 为 `active` 时，强制执行目标端口与迁移期旧端口放行自检；当 UFW 未安装或 `inactive`（如老机器使用云安全组、`nftables`、`iptables`）时，改为明确警告并要求用户显式确认外部防火墙已放行后才允许继续 `ssh_harden` / 改端口，配合双闸门落实防锁死。
 - **兼容既有配置**：管理员解析与 SSH 加固应能识别或尊重老机器已存在的合法配置（如多用户 `AllowUsers`），不强制把已有环境覆盖为单用户模板。
 - **动作隔离**：菜单动作统一经 `act` 调用（临时关闭 `-e` 与 ERR trap），动作内每个危险步骤显式 `|| die_action` / `if !` 判错。`die` 只用于启动前置检查与输入中断。新增动作必须照此办理，否则一次失败会拖死整个 TUI。
-- **防锁死设计**：强制 TTY（拒绝无人值守/cloud-init）；UFW 启用前自检目标端口在规则里；迁移期临时放行旧端口（不假设 22，厂商随机端口兼容），闸门二确认后才删除；所有写配置前 `backup_file` 到 `/root/vps-init-backups/`，无自动回滚（两处例外见 `docs/codewiki/architecture.md`）。
+- **防锁死设计**：强制 TTY（拒绝无人值守/cloud-init）；UFW 启用前自检目标端口在规则里；迁移期临时放行旧端口（不假设 22，厂商随机端口兼容），闸门二确认后才删除；所有写配置前 `backup_file` 到 `/root/vps-init-backups/`，无自动回滚（6 类受控自动回滚例外见 `docs/codewiki/architecture.md`）。
 - **Swap 段保留原风格**：自有 `swap_*` helper 与 `set -uo pipefail`（不开 `-e`），由 `run_swap_menu()` 在子 shell 中运行，选项与 trap 不外泄。
 - **原生两行 BBR 与出站优先级**：按 `docs/adr/0007-native-bbr-and-docker-official.md`，菜单 `8` 已移除未审计第三方 BBR 站点引流，改为在内核支持时提供受控开关，仅向 `/etc/sysctl.d/99-bbr.conf` 写入或移除两条标准参数（`net.core.default_qdisc = fq`、`net.ipv4.tcp_congestion_control = bbr`），绝不内置任何非标 TCP 调优参数集；另提供 `/etc/gai.conf` 的 `precedence ::ffff:0:0/96 100` 切换及纯本地只读 DNS/出站优先级验证。
 
@@ -44,7 +44,7 @@ bash tests/run.sh                                        # 本地隔离打桩与
 - `README.md`：唯一操作手册（用户视角），改脚本行为时同步菜单描述与包清单
 - `docs/tutorial.md`：手动教程，与脚本行为保持等价（脚本改了它也要跟）
 - `docs/codewiki/`：基础脚本维护者知识库（`business.md` / `architecture.md` / `features.md` / `development.md` / `terms.md`）。
-- `comfyui-docs/`：ComfyUI 脚本文档（README、两份指南）与 `codewiki/`；共享术语只在 `docs/codewiki/terms.md` 定义，本目录只写专属术语。`CONTEXT.md` 已退役，其术语表迁入 `docs/codewiki/terms.md`。
+- `comfyui-docs/`：ComfyUI 脚本文档（README、部署指南）与 `codewiki/`；共享术语只在 `docs/codewiki/terms.md` 定义，本目录只写专属术语。`CONTEXT.md` 已退役，其术语表迁入 `docs/codewiki/terms.md`。
 - `tools/sync_check.sh`：三入口与构建产物一致性自检，检查：
   1. **入口存在**——`00-tui.sh`、`comfyui-tui.sh`、`tunnel-tui.sh` 必须在；7 个已退役步骤脚本不得复活，根目录不得出现其他 `NN-*.sh` 步骤脚本
   2. **关键行与版本一致性**——`00-tui.sh` 与 `comfyui-tui.sh` 必须含 `shopt -s inherit_errexit`；三个入口的 `APP_VERSION` 必须格式合法且完全一致
