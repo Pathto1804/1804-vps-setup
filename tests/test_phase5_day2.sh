@@ -369,6 +369,8 @@ assert_contains "${ufw_refuse_out}" "未重启 sshd" "UFW 未放行且用户拒�
 assert_rc 1 grep -qF "restart ssh" "${DOCKER_CTL_LOG}"
 
 # 5c. fw_do_restore 统一委托 bk_restore_file（列出 .2 与基础文件并预览）
+# 5a/5b 经 backup_file 生成了更新的备份目录，清理后确保“新->旧”第一项仍是本快照的 .2
+find "${BK_ROOT}" -mindepth 1 -maxdepth 1 -type d ! -name "$(basename -- "${SNAP}")" -exec rm -rf -- {} +
 fwr_out="$(COLUMNS=80 act fw_do_restore <<< $'1\nn\n' 2>&1)"
 assert_contains_all "${fwr_out}" "fw_do_restore 委托收口" \
   "01-hardening.conf.2" "统一委托受控恢复中心" "内容预览" "Port 24567" "已取消受控恢复"
