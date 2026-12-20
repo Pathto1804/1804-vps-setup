@@ -299,7 +299,7 @@ f2b_menu() {
       f2b_desc="$(ui_badge_eq "${st:-未知}" "active" "active" warn "${st:-未知}")"
       raw="$(f2b_status_raw)"
       if [[ -n "${raw}" ]]; then
-        banned="$(printf '%s\n' "${raw}" | awk '/Currently banned:/{c=$NF} END{print c+0}')"
+        banned="$(printf '%s\n' "${raw}" | awk '/Currently banned:/{c=$NF} END{print c+0}' || true)"
         jail_desc="$(ui_badge ok "运行中（封禁 ${banned} 个）")"
       else
         jail_desc="$(ui_badge warn "未启用")"

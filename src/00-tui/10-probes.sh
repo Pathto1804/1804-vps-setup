@@ -329,7 +329,6 @@ ss_listen_ports() {   # 监听端口的本地地址列（如 0.0.0.0:2222）
 _ufw_out()           { local out; out="$(LC_ALL=C ufw "$@" 2>/dev/null)" || true; printf '%s' "${out}"; }
 fw_status_numbered() { _ufw_out status numbered; }
 fw_status_verbose()  { _ufw_out status verbose; }
-fw_added()           { _ufw_out show added; }
 FW_RAW="" FW_VERB="" FW_ADDED=""
 fw_refresh() {
   if ! command -v ufw >/dev/null 2>&1; then FW_RAW=""; FW_VERB=""; FW_ADDED=""; return 0; fi

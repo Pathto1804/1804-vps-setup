@@ -8,7 +8,7 @@ pip_config_write() {
   fi
   [[ "${cur}" == "${PIP_MIRROR}" ]] && { log "pip 已指向阿里云镜像（已满足）"; return 0; }
   if [[ -e "${f}" ]]; then
-    backup_file "${f}" >/dev/null || true
+    backup_file "${f}" >/dev/null || { die_action "备份 ${f} 失败"; return 1; }
     ask_yesno "覆盖现有 pip 配置 ${f}（将备份）？" y || { warn "保留现有 pip 配置"; return 0; }
   fi
   mkdir -p "$(dirname "${f}")" || { die_action "创建 pip 配置目录失败"; return 1; }

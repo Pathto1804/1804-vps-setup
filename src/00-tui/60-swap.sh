@@ -256,7 +256,7 @@ swap_do_status() {
     ui_box_line "${C_D}无${C_0}"
   fi
   ui_box_sec "根分区空间"
-  line="$(df -h / | sed -n '2p')"
+  line="$(df -h / | sed -n '2p' || true)"
   [[ -n "${line}" ]] && ui_box_line "${line}" || ui_box_line "${C_D}不可用${C_0}"
   ui_box_end
 }

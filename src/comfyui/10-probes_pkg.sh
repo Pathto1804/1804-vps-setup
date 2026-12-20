@@ -120,7 +120,6 @@ port_listening() {
 
 fw_installed() { command -v ufw >/dev/null 2>&1; }
 fw_raw()       { LC_ALL=C ufw status 2>/dev/null || true; }
-fw_added()     { LC_ALL=C ufw show added 2>/dev/null || true; }
 fw_active()    { [[ "$(fw_raw)" == Status:\ active* ]]; }
 fw_has_port_from_raw() {
   local out="$1"

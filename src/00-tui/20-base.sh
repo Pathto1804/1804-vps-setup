@@ -17,14 +17,6 @@ apt_pending_cached() {
   printf '%s' "${APT_PENDING_CACHE}"
 }
 
-apt_update_index() {
-  log "apt-get update"
-  apt_run update || { die_action "apt-get update 失败（检查网络与软件源）"; return 1; }
-  APT_UPDATED=1
-  apt_pending_invalidate
-  return 0
-}
-
 apt_list_has_index() {
   compgen -G "/var/lib/apt/lists/*_Packages*" >/dev/null 2>&1 \
     || compgen -G "/var/lib/apt/lists/*_InRelease" >/dev/null 2>&1 \
@@ -767,9 +759,15 @@ base_menu() {
       5) act base_do_clean ;;
       6) act base_do_journald_limit || true ;;
       7) act base_do_docker || true ;;
-      8) apt_pending_invalidate; apt_pending_cached >/dev/null; log "已刷新待升级包计数：${APT_PENDING_CACHE} 项" ;;
+      8) act _base_refresh_pending || true ;;
     esac
     page_wait "按回车返回系统更新菜单…"
   done
+}
+
+_base_refresh_pending() {
+  apt_pending_invalidate
+  apt_pending_cached >/dev/null || { die_action "刷新待升级包计数失败"; return 1; }
+  log "已刷新待升级包计数：${APT_PENDING_CACHE} 项"
 }
 

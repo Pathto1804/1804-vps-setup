@@ -1188,7 +1188,7 @@ verify_menu() {
     case "${UI_REPLY}" in
       0) return 0 ;;
       1) act verify_do_run_and_remediate || true ;;
-      2) [[ -f "${REPORT}" ]] && ui_pager < "${REPORT}" || warn "报告尚未生成" ;;
+      2) act _verify_show_report || true ;;
       3) act run_sysinfo || true ;;
       4) act run_service_audit || true ;;
       5) act run_unit_journal || true ;;
@@ -1216,9 +1216,9 @@ apt_backup_sources() {
   return 0
 }
 
-mirror_execute_linuxmirrors() {
-  apt_backup_sources
-  exec_linuxmirrors_script "换源" "${LINUXMIRRORS_URL}"
+_verify_show_report() {
+  [[ -f "${REPORT}" ]] || { warn "报告尚未生成"; return 0; }
+  ui_pager < "${REPORT}"
 }
 
 mirror_info_menu() {
@@ -1797,7 +1797,7 @@ do_standard_init() {
   else
     size_mb="$(swap_recommend_mb)"
     printf '  当前内存： %s；swap 未启用\n  将创建：   /swapfile %sM，写入 fstab 持久化，并设 vm.swappiness=10\n' \
-      "$(LC_ALL=C free -h 2>/dev/null | awk '/^Mem:/{print $2}')" "${size_mb}"
+      "$(LC_ALL=C free -h 2>/dev/null | awk '/^Mem:/{print $2}' || true)" "${size_mb}"
     if ask_yesno "按以上默认自动创建 swap？" y; then
       if ! run_swap_auto "${size_mb}"; then
         swap_active && warn "swap 已启用，但自动流程未全部完成（见上方说明）；可回菜单 7 复查 swappiness" \
