@@ -71,6 +71,7 @@ v_ip() {
   printf 'IP 格式不合法（须为有效 IPv4 如 1.2.3.4 或 IPv6 如 2001:db8::1）\n' >&2
   return 1
 }
+v_ip_opt() { [[ -z "$1" ]] && return 0; v_ip "$1"; }
 v_ip_or_cidr() {
   local entry="$1" addr mask
   [[ -n "${entry}" ]] || { printf '地址不能为空\n' >&2; return 1; }
@@ -98,6 +99,16 @@ v_ip_or_cidr() {
   return 1
 }
 v_ip_or_cidr_opt() { [[ -z "$1" ]] && return 0; v_ip_or_cidr "$1"; }
+v_ufw_comment_opt() {
+  local c="$1"
+  [[ -z "${c}" ]] && return 0
+  (( ${#c} <= 64 )) || { printf '备注长度不能超过 64 个字符\n' >&2; return 1; }
+  if [[ "${c}" == *"'"* || "${c}" == *'"'* || "${c}" == *'\'* || "${c}" == *[[:cntrl:]]* ]]; then
+    printf '备注禁止包含引号、反斜杠或控制字符\n' >&2
+    return 1
+  fi
+  return 0
+}
 v_pubkey() {
   local line
   while IFS= read -r line; do
@@ -346,8 +357,15 @@ fw_has_rule() {   # fw_has_rule <端口/协议>：ufw 启用时读 verbose，未
     awk -v s="$1" '$1 == s && ($2 == "ALLOW" || $2 == "LIMIT") && $3 != "OUT" && $3 != "FWD" { f=1 } END { exit !f }' <<<"${FW_VERB}"
   else
     local port="${1%%/*}" proto="${1##*/}"
-    grep -qE "^ufw (allow|limit) (${1}|from .* to any port ${port} proto ${proto})\$" <<<"${FW_ADDED}"
+    grep -qE "^ufw (allow|limit) (${1}|from .* to any port ${port} proto ${proto})([[:space:]]+comment[[:space:]]+.*)?\$" <<<"${FW_ADDED}"
   fi
+}
+_ufw_rule_matches_ssh_port() {   # _ufw_rule_matches_ssh_port <rule_line> <sshp>
+  local rule="$1" sshp="$2"
+  [[ -n "${rule}" && "${sshp}" =~ ^[0-9]+$ ]] || return 1
+  [[ "${rule}" =~ ^${sshp}(/tcp)?([[:space:]]|\(v6\)|$) ]] || return 1
+  [[ "${rule}" =~ [[:space:]](ALLOW|LIMIT)[[:space:]] ]] || return 1
+  ! [[ "${rule}" =~ [[:space:]](ALLOW|LIMIT)[[:space:]]+(OUT|FWD)([[:space:]]|$) ]]
 }
 fw_rule_line() {
   local s; s="$(sed -n "s/^\[[[:space:]]*$1\][[:space:]]*//p" <<<"${FW_RAW}")"
@@ -644,30 +662,33 @@ ak_path()  { user_ak_path "${ADMIN_USER}"; }
 ak_count() { user_ak_count "${ADMIN_USER}"; }
 
 _ak_abort() {
+  local ak_target="${2:-${AK_TMP%.*}}"
   rm -f -- "${AK_TMP}"
   AK_TMP=""
+  audit_log "authorized_keys_write" "${ak_target}" "fail" "reason=$1"
   die_action "$1"
   return 1
 }
 
 ak_write_lines() {   # 用 AK_LINES 原子替换 authorized_keys（保留属主与 700/600 权限）
   local u="${ADMIN_USER}" h gid ak tmp
-  user_exists "${u}" || { die_action "用户 ${u} 不存在，无法写 authorized_keys"; return 1; }
+  user_exists "${u}" || { audit_log "authorized_keys_write" "${u}" "fail" "user_missing"; die_action "用户 ${u} 不存在，无法写 authorized_keys"; return 1; }
   h="$(user_home "${u}")" || true
-  [[ -n "${h}" && -d "${h}" ]] || { die_action "无法解析 ${u} 的主目录"; return 1; }
+  [[ -n "${h}" && -d "${h}" ]] || { audit_log "authorized_keys_write" "${u}" "fail" "home_missing"; die_action "无法解析 ${u} 的主目录"; return 1; }
   gid="$(user_gid "${u}")"
   ak="${h}/.ssh/authorized_keys"
-  { mkdir -p "${h}/.ssh" && chmod 700 "${h}/.ssh"; } || { die_action "无法准备 ${h}/.ssh（检查目录属主与权限）"; return 1; }
+  { mkdir -p "${h}/.ssh" && chmod 700 "${h}/.ssh"; } || { audit_log "authorized_keys_write" "${ak}" "fail" "ssh_dir_failed"; die_action "无法准备 ${h}/.ssh（检查目录属主与权限）"; return 1; }
   tmp="${ak}.tmp.$$"; AK_TMP="${tmp}"
-  install -m 600 -o "${u}" -g "${gid}" /dev/null "${tmp}" || { _ak_abort "无法在 ${h}/.ssh 创建临时文件（检查属主与权限）"; return 1; }
+  install -m 600 -o "${u}" -g "${gid}" /dev/null "${tmp}" || { _ak_abort "无法在 ${h}/.ssh 创建临时文件（检查属主与权限）" "${ak}"; return 1; }
   if (( ${#AK_LINES[@]} > 0 )); then
-    printf '%s\n' "${AK_LINES[@]}" > "${tmp}" || { _ak_abort "写入临时公钥文件失败"; return 1; }
+    printf '%s\n' "${AK_LINES[@]}" > "${tmp}" || { _ak_abort "写入临时公钥文件失败" "${ak}"; return 1; }
   fi
-  { chown "${u}:${gid}" "${tmp}" && chmod 600 "${tmp}" && mv -f "${tmp}" "${ak}"; } || { _ak_abort "替换 ${ak} 失败（临时文件已清理）"; return 1; }
+  { chown "${u}:${gid}" "${tmp}" && chmod 600 "${tmp}" && mv -f "${tmp}" "${ak}"; } || { _ak_abort "替换 ${ak} 失败（临时文件已清理）" "${ak}"; return 1; }
   AK_TMP=""
   chown "${u}:${gid}" "${h}/.ssh" "${ak}" 2>/dev/null || true
   chmod 700 "${h}/.ssh"
   chmod 600 "${ak}"
+  audit_log "authorized_keys_write" "${ak}" "ok" "user=${u}"
 }
 
 # ============ 状态探测：fail2ban ============
@@ -688,7 +709,50 @@ _ini_val() {   # _ini_val <文件> <[节]> <键>：不用 exit 以防 SIGPIPE
   printf '%s' "${v}"
 }
 
-jail_val() { _ini_val "${JAIL}" "[sshd]" "$1"; }
+_ini_has_section() {   # _ini_has_section <文件> <[节]>
+  local f="$1" sec="$2"
+  [[ -f "${f}" ]] || return 1
+  awk -v s="${sec}" '
+    /^[[:space:]]*\[/ { t=$0; gsub(/^[[:space:]]+|[[:space:]]+$/,"",t); if (t==s) { found=1; exit 0 } }
+    END { exit (found ? 0 : 1) }
+  ' "${f}" 2>/dev/null
+}
+
+f2b_dropin_path() {
+  if [[ -n "${JAIL_DROPIN:-}" ]]; then
+    printf '%s' "${JAIL_DROPIN}"
+  else
+    printf '%s/jail.d/99-1804-sshd.local' "$(dirname -- "${JAIL}")"
+  fi
+}
+
+f2b_active_conf_file() {   # 优先返回 drop-in，其次回退老机器 jail.local
+  local dp
+  dp="$(f2b_dropin_path)"
+  if [[ -f "${dp}" ]]; then
+    printf '%s' "${dp}"
+  elif [[ -f "${JAIL}" ]]; then
+    printf '%s' "${JAIL}"
+  fi
+}
+
+f2b_has_legacy_sshd() {   # drop-in 尚不存在且老机器 jail.local 含 [sshd] 段时返回 0
+  local dp
+  dp="$(f2b_dropin_path)"
+  [[ ! -f "${dp}" ]] && _ini_has_section "${JAIL}" "[sshd]"
+}
+
+jail_val() {   # 优先读取 drop-in [sshd]，缺失时回退老机器 jail.local [sshd]
+  local dp v=""
+  dp="$(f2b_dropin_path)"
+  if [[ -f "${dp}" ]]; then
+    v="$(_ini_val "${dp}" "[sshd]" "$1")"
+  fi
+  if [[ -z "${v}" && -f "${JAIL}" ]]; then
+    v="$(_ini_val "${JAIL}" "[sshd]" "$1")"
+  fi
+  printf '%s' "${v}"
+}
 
 f2b_status_raw() {   # `fail2ban-client status sshd` 原始输出；未就绪输出空串
   local out
@@ -696,13 +760,46 @@ f2b_status_raw() {   # `fail2ban-client status sshd` 原始输出；未就绪输
   printf '%s' "${out}"
 }
 
-f2b_param() {   # f2b_param <键> <默认值>：jail.local 有值优先，否则用默认
+f2b_banned_ips() {   # 从 f2b_status_raw 提取 Banned IP list 全部 IP（每行一个）
+  local raw list tok
+  raw="$(f2b_status_raw)"
+  [[ -n "${raw}" ]] || return 0
+  list="$(awk -F'Banned IP list:' 'NF>=2{sub(/\r$/,"",$2); print $2}' <<<"${raw}" | tr '\r' ' ')" || true
+  for tok in ${list}; do
+    [[ -n "${tok}" ]] && printf '%s\n' "${tok}"
+  done
+}
+
+f2b_banaction() {   # 优先查询 fail2ban 运行态 actions/banaction，回退配置，最后兜底
+  local out="" val=""
+  if f2b_installed; then
+    out="$(fail2ban-client get sshd actions 2>/dev/null | tr -d '\r')" || true
+    if [[ -n "${out}" && "${out}" != *"Status for the jail:"* && "${out}" != *"ERROR"* && "${out}" != *"Sorry"* && "${out}" != *"Total banned:"* && "${out}" != *"Currently failed:"* ]]; then
+      val="$(awk '
+        /following actions:/ { sub(/.*following actions:[[:space:]]*/, ""); if ($0 != "") out = (out == "" ? $0 : out ", " $0); next }
+        /^[[:space:]]*$/ { next }
+        { gsub(/^[[:space:]]+|[[:space:]]+$/, ""); out = (out == "" ? $0 : out ", " $0) }
+        END { print out }
+      ' <<<"${out}")" || true
+      if [[ -n "${val}" ]]; then printf '%s' "${val}"; return 0; fi
+    fi
+    out="$(fail2ban-client get sshd banaction 2>/dev/null | tr -d '\r')" || true
+    if [[ -n "${out}" && "${out}" != *"Status for the jail:"* && "${out}" != *"ERROR"* && "${out}" != *"Sorry"* && "${out}" != *"Total banned:"* && "${out}" != *"Currently failed:"* ]]; then
+      val="$(awk 'NF{line=$0} END{gsub(/^[[:space:]]+|[[:space:]]+$/,"",line); print line}' <<<"${out}")" || true
+      if [[ -n "${val}" ]]; then printf '%s' "${val}"; return 0; fi
+    fi
+  fi
+  val="$(jail_val banaction)"
+  if [[ -n "${val}" ]]; then printf '%s' "${val}"; else printf '默认（未显式指定）'; fi
+}
+
+f2b_param() {   # f2b_param <键> <默认值>：优先 drop-in/jail.local，否则用默认
   local v
   v="$(jail_val "$1")"
   if [[ -n "${v}" ]]; then printf '%s' "${v}"; else printf '%s' "$2"; fi
 }
 
-f2b_ignoreip_tokens() {   # 从 jail.local [sshd] 提取 ignoreip 条目（每行一个）
+f2b_ignoreip_tokens() {   # 从 [sshd] 提取 ignoreip 条目（每行一个）
   local raw tok
   raw="$(jail_val ignoreip)"
   raw="${raw//,/ }"
@@ -716,8 +813,26 @@ _sysctl_val() { local v; v="$(sysctl -n "$1" 2>/dev/null | tr -d '\r')" || true;
 swap_active()    { [[ -n "$(swapon --show 2>/dev/null)" ]]; }
 swap_summary()   { local s; s="$(LC_ALL=C free -h 2>/dev/null | awk '/^Swap:/{print $2}')" || true; [[ -z "${s}" || "${s}" == "0B" || "${s}" == "0" ]] && printf '未启用' || printf '%s' "${s}"; }
 swappiness_now() { _sysctl_val vm.swappiness; }
+RESOLV_CONF="${RESOLV_CONF:-/etc/resolv.conf}"
 bbr_cc()         { _sysctl_val net.ipv4.tcp_congestion_control; }
 bbr_qdisc()      { _sysctl_val net.core.default_qdisc; }
+bbr_kernel_supported() {   # bbr_kernel_supported [--load]：只读探测；传 --load 时尝试 modprobe tcp_bbr 并复查
+  local load_mod=0 avail=""
+  [[ "${1:-}" == "--load" ]] && load_mod=1
+  avail="$(sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null | tr -d '\r')" || true
+  [[ " ${avail} " == *" bbr "* ]] && return 0
+  if command -v modprobe >/dev/null 2>&1; then
+    if (( load_mod )); then
+      if modprobe tcp_bbr >/dev/null 2>&1 || modprobe -n tcp_bbr >/dev/null 2>&1; then
+        avail="$(sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null | tr -d '\r')" || true
+        [[ " ${avail} " == *" bbr "* ]] && return 0
+      fi
+    else
+      modprobe -n tcp_bbr >/dev/null 2>&1 && return 0
+    fi
+  fi
+  return 1
+}
 gai_ipv4_preferred() {
   [[ -f "${GAI_CONF}" ]] || return 1
   awk '{ sub(/#.*/,""); if ($1=="precedence" && $2=="::ffff:0:0/96" && $3=="100") f=1 } END { exit !f }' "${GAI_CONF}" 2>/dev/null
@@ -730,10 +845,152 @@ ua_enabled() {
   return 0
 }
 ua_state() { if ua_enabled; then printf '已启用'; else printf '未启用'; fi; }
+ua_clean_file_path() {
+  if [[ -n "${UA_CLEAN_FILE:-}" ]]; then
+    printf '%s' "${UA_CLEAN_FILE}"
+  else
+    printf '%s/51unattended-upgrades-1804' "$(dirname -- "${UA_FILE}")"
+  fi
+}
+_ua_file_has_cleanup() {
+  local f="$1"
+  [[ -f "${f}" ]] || return 1
+  grep -qE '^[[:space:]]*Unattended-Upgrade::Remove-Unused-Kernel-Packages[[:space:]]+"true";' "${f}" || return 1
+  grep -qE '^[[:space:]]*Unattended-Upgrade::Remove-Unused-Dependencies[[:space:]]+"true";' "${f}" || return 1
+  return 0
+}
+ua_cleanup_enabled() {
+  local cf base50
+  cf="$(ua_clean_file_path)"
+  _ua_file_has_cleanup "${cf}" && return 0
+  base50="$(dirname -- "${UA_FILE}")/50unattended-upgrades"
+  _ua_file_has_cleanup "${base50}" && return 0
+  return 1
+}
+APT_SOURCES_DIR="${APT_SOURCES_DIR:-/etc/apt}"
+apt_source_files() {
+  local f
+  [[ -f "${APT_SOURCES_DIR}/sources.list" ]] && printf '%s\n' "${APT_SOURCES_DIR}/sources.list"
+  if [[ -d "${APT_SOURCES_DIR}/sources.list.d" ]]; then
+    for f in "${APT_SOURCES_DIR}/sources.list.d"/*.list "${APT_SOURCES_DIR}/sources.list.d"/*.sources; do
+      [[ -f "${f}" ]] && printf '%s\n' "${f}"
+    done
+  fi
+}
+apt_active_sources_summary() {
+  local f url seen=""
+  local -a urls=()
+  while IFS= read -r f; do
+    [[ -n "${f}" && -r "${f}" ]] || continue
+    if [[ "${f}" == *.sources ]]; then
+      while IFS= read -r url; do
+        [[ -n "${url}" ]] || continue
+        if [[ "${seen}" != *"|${url}|"* ]]; then seen+="|${url}|"; urls+=("${url}"); fi
+      done < <(awk '
+        BEGIN { RS = "" }
+        {
+          n = split($0, lines, /\n/)
+          enabled = 1
+          delete stanza_urls
+          uc = 0
+          for (li = 1; li <= n; li++) {
+            line = lines[li]
+            sub(/\r$/, "", line)
+            sub(/#.*$/, "", line)
+            if (tolower(line) ~ /^[[:space:]]*enabled[[:space:]]*:[[:space:]]*no[[:space:]]*$/) {
+              enabled = 0
+            } else if (tolower(line) ~ /^[[:space:]]*uris[[:space:]]*:/) {
+              sub(/^[[:space:]]*[^:]+:[[:space:]]*/, "", line)
+              m = split(line, parts, /[[:space:]]+/)
+              for (pi = 1; pi <= m; pi++) if (parts[pi] != "") stanza_urls[++uc] = parts[pi]
+            }
+          }
+          if (enabled) for (pi = 1; pi <= uc; pi++) print stanza_urls[pi]
+        }
+      ' "${f}" 2>/dev/null || true)
+    else
+      while IFS= read -r url; do
+        [[ -n "${url}" ]] || continue
+        if [[ "${seen}" != *"|${url}|"* ]]; then seen+="|${url}|"; urls+=("${url}"); fi
+      done < <(awk '
+        { sub(/\r$/, ""); sub(/#.*$/, "") }
+        $1 == "deb" || $1 == "deb-src" {
+          for (i = 2; i <= NF; i++) {
+            if ($i ~ /^\[/) {
+              while (i <= NF && $i !~ /\]$/) i++
+              continue
+            }
+            if ($i != "") { print $i; break }
+          }
+        }
+      ' "${f}" 2>/dev/null || true)
+    fi
+  done < <(apt_source_files)
+  (( ${#urls[@]} > 0 )) && printf '%s\n' "${urls[@]}"
+  return 0
+}
+apt_sources_connectivity_summary() {
+  local first_url="" u=""
+  while IFS= read -r u; do
+    if [[ "${u}" == http://* || "${u}" == https://* ]]; then
+      first_url="${u}"
+      break
+    fi
+  done < <(apt_active_sources_summary)
+  if [[ -z "${first_url}" ]]; then
+    printf '不可用（未检测到 http/https 源）'
+    return 0
+  fi
+  if ! command -v curl >/dev/null 2>&1; then
+    printf '不可用（缺少 curl）'
+    return 0
+  fi
+  if curl -fsSI --connect-timeout 2 --max-time 3 "${first_url}" >/dev/null 2>&1; then
+    printf '可访问（%s）' "${first_url}"
+  else
+    printf '超时或不可达（%s）' "${first_url}"
+  fi
+  return 0
+}
+CLOUD_CFG_DIR="${CLOUD_CFG_DIR:-/etc/cloud}"
+cloud_init_overwrites_hostname() {
+  local main_cfg="${CLOUD_CFG_DIR}/cloud.cfg" f val="" last_val=""
+  local -a cfg_files=() dropins=()
+  [[ -f "${main_cfg}" ]] || return 1
+  cfg_files+=("${main_cfg}")
+  if [[ -d "${CLOUD_CFG_DIR}/cloud.cfg.d" ]]; then
+    mapfile -t dropins < <(find "${CLOUD_CFG_DIR}/cloud.cfg.d" -maxdepth 1 -type f -name '*.cfg' 2>/dev/null | LC_ALL=C sort || true)
+    (( ${#dropins[@]} > 0 )) && cfg_files+=("${dropins[@]}")
+  fi
+  for f in "${cfg_files[@]}"; do
+    [[ -r "${f}" ]] || continue
+    val="$(awk '
+      { sub(/\r$/, ""); sub(/#.*$/, "") }
+      /^[[:space:]]*preserve_hostname[[:space:]]*:/ {
+        sub(/^[[:space:]]*preserve_hostname[[:space:]]*:[[:space:]]*/, "")
+        gsub(/^["'\'']|["'\'']$/, "")
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "")
+        v = tolower($0)
+      }
+      END { print v }
+    ' "${f}" 2>/dev/null)" || true
+    [[ -n "${val}" ]] && last_val="${val}"
+  done
+  [[ "${last_val}" == "true" ]] && return 1
+  return 0
+}
 ntp_active() {
   local out
   out="$(LC_ALL=C timedatectl 2>/dev/null)" || true
   grep -q 'NTP service: active' <<<"${out}"
+}
+ntp_synced() {
+  local out
+  out="$(LC_ALL=C timedatectl 2>/dev/null)" || true
+  grep -qE '(System clock|NTP) synchronized: yes' <<<"${out}"
+}
+sys_clock_now() {
+  date '+%Y-%m-%d %H:%M:%S %Z' 2>/dev/null || printf '不可用'
 }
 ntp_detect_service() {
   local svc
@@ -787,6 +1044,76 @@ apt_pending_count() {
 }
 
 # ============ 状态探测：Docker ============
+DOCKER_KEYRING="${DOCKER_KEYRING:-/etc/apt/keyrings/docker.asc}"
+DOCKER_APT_LIST="${DOCKER_APT_LIST:-/etc/apt/sources.list.d/docker.list}"
+DOCKER_DAEMON_JSON="${DOCKER_DAEMON_JSON:-/etc/docker/daemon.json}"
+DOCKER_DOWNLOAD_BASE="${DOCKER_DOWNLOAD_BASE:-https://download.docker.com/linux}"
+
+_os_release_val() {   # _os_release_val <KEY>：从 OS_RELEASE_FILE 读取键值（兼容打桩测试）
+  local key="$1" f="${OS_RELEASE_FILE:-/etc/os-release}" v=""
+  [[ -r "${f}" ]] || { printf ''; return 0; }
+  v="$(awk -F= -v k="${key}" '$1==k{val=substr($0,length(k)+2)} END{print val}' "${f}" 2>/dev/null | tr -d '\r')" || true
+  v="${v#\"}"; v="${v%\"}"
+  v="${v#\'}"; v="${v%\'}"
+  printf '%s' "${v}"
+}
+
+docker_log_rotation_state() {   # 只读解析 ${DOCKER_DAEMON_JSON} 中的 log-driver / max-size / max-file
+  local parsed="" drv="" ms="" mf="" trimmed=""
+  local -a parts=()
+  [[ -f "${DOCKER_DAEMON_JSON}" ]] || { printf '未配置（默认不限制）'; return 0; }
+  if command -v jq >/dev/null 2>&1; then
+    if ! jq -e 'type == "object"' "${DOCKER_DAEMON_JSON}" >/dev/null 2>&1; then
+      printf '配置文件 JSON 语法非法'
+      return 0
+    fi
+    parsed="$(jq -r '(.["log-driver"] // ""), (if (.["log-opts"] | type) == "object" then (.["log-opts"]["max-size"] // "") else "" end), (if (.["log-opts"] | type) == "object" then (.["log-opts"]["max-file"] // "") else "" end)' "${DOCKER_DAEMON_JSON}" 2>/dev/null | tr -d '\r')" || true
+    mapfile -t parts <<< "${parsed}"
+    drv="${parts[0]:-}"; ms="${parts[1]:-}"; mf="${parts[2]:-}"
+  elif command -v python3 >/dev/null 2>&1; then
+    if ! parsed="$(python3 -c '
+import json, sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict):
+        sys.exit(2)
+except Exception:
+    sys.exit(1)
+opts = data.get("log-opts")
+if not isinstance(opts, dict):
+    opts = {}
+drv = "" if data.get("log-driver") is None else str(data.get("log-driver"))
+ms = "" if opts.get("max-size") is None else str(opts.get("max-size"))
+mf = "" if opts.get("max-file") is None else str(opts.get("max-file"))
+print(drv)
+print(ms)
+print(mf)
+' "${DOCKER_DAEMON_JSON}" 2>/dev/null | tr -d '\r')"; then
+      printf '配置文件 JSON 语法非法'
+      return 0
+    fi
+    mapfile -t parts <<< "${parsed}"
+    drv="${parts[0]:-}"; ms="${parts[1]:-}"; mf="${parts[2]:-}"
+  else
+    trimmed="$(tr -d '[:space:]' < "${DOCKER_DAEMON_JSON}" 2>/dev/null || true)"
+    if [[ -z "${trimmed}" || "${trimmed}" == "{}" ]]; then
+      printf '未配置（默认不限制）'
+    else
+      printf '已存在（需 jq/python3 解析）'
+    fi
+    return 0
+  fi
+
+  if [[ -n "${ms}" || -n "${mf}" ]]; then
+    printf '%s（max-size=%s, max-file=%s）' "${drv:-json-file}" "${ms:-未设}" "${mf:-未设}"
+  elif [[ -n "${drv}" ]]; then
+    printf '%s（未限制大小/份数）' "${drv}"
+  else
+    printf '未配置（默认不限制）'
+  fi
+}
+
 docker_state() {
   local ver="" svc="" st_txt
   command -v docker >/dev/null 2>&1 || { printf '未安装'; return 0; }
@@ -945,6 +1272,7 @@ sys_listen_ports() {
 
 # ============ 状态探测：只读排障（菜单 9） ============
 CRON_D_DIR="${CRON_D_DIR:-/etc/cron.d}"
+SYSTEMD_UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
 
 _need_systemd_msg() {
   command -v systemctl >/dev/null 2>&1 && systemd_present && return 0
@@ -963,15 +1291,48 @@ diag_failed_units() {
 }
 
 diag_key_services() {
-  local svc st en line lines="" sock_st
+  local svc st en line lines="" sock_st ntp_svc="" seen="" spec opt_svc opt_bin unit_out=""
   _need_systemd_msg || return 0
-  local -a svcs=(ssh ufw fail2ban unattended-upgrades cron)
+  local -a svcs=(ssh)
   sock_st="$(LC_ALL=C systemctl is-active ssh.socket 2>/dev/null | tr -d '\r')" || true
-  [[ "${sock_st%%$'\n'*}" == "active" ]] && svcs=(ssh ssh.socket ufw fail2ban unattended-upgrades cron)
+  [[ "${sock_st%%$'\n'*}" == "active" ]] && svcs+=(ssh.socket)
+  unit_out="$(LC_ALL=C systemctl cat sshd 2>/dev/null | tr -d '\r')" || true
+  if [[ -n "${unit_out}" ]]; then
+    st="$(LC_ALL=C systemctl is-active sshd 2>/dev/null | tr -d '\r')" || true
+    [[ "${st%%$'\n'*}" == "active" ]] && svcs+=(sshd)
+  fi
+  svcs+=(ufw fail2ban unattended-upgrades cron)
+  unit_out="$(LC_ALL=C systemctl cat apt-daily-upgrade.timer 2>/dev/null | tr -d '\r')" || true
+  [[ -n "${unit_out}" ]] && svcs+=(apt-daily-upgrade.timer)
+  ntp_svc="$(ntp_detect_service)"
+  if [[ -n "${ntp_svc}" ]]; then
+    unit_out="$(LC_ALL=C systemctl cat "${ntp_svc}" 2>/dev/null | tr -d '\r')" || true
+    if [[ -n "${unit_out}" ]] || systemctl is-active --quiet "${ntp_svc}" 2>/dev/null; then
+      svcs+=("${ntp_svc}")
+    fi
+  fi
+  for spec in \
+    "docker:docker" \
+    "containerd:containerd" \
+    "nginx:nginx" \
+    "caddy:caddy" \
+    "postgresql:psql" \
+    "mariadb:mariadbd" \
+    "mysql:mysqld" \
+    "redis-server:redis-server"; do
+    opt_svc="${spec%%:*}"
+    opt_bin="${spec#*:}"
+    unit_out="$(LC_ALL=C systemctl cat "${opt_svc}" 2>/dev/null | tr -d '\r')" || true
+    if [[ -n "${unit_out}" ]] || command -v "${opt_bin}" >/dev/null 2>&1; then
+      svcs+=("${opt_svc}")
+    fi
+  done
   for svc in "${svcs[@]}"; do
+    [[ " ${seen} " == *" ${svc} "* ]] && continue
+    seen+=" ${svc}"
     st="$(LC_ALL=C systemctl is-active "${svc}" 2>/dev/null | tr -d '\r')" || true
     en="$(LC_ALL=C systemctl is-enabled "${svc}" 2>/dev/null | tr -d '\r')" || true
-    printf -v line '%-20s active=%-10s enabled=%s' "${svc}" "${st%%$'\n'*}" "${en%%$'\n'*}"
+    printf -v line '%-24s active=%-10s enabled=%s' "${svc}" "${st%%$'\n'*}" "${en%%$'\n'*}"
     lines+="${line}"$'\n'
   done
   printf '%s' "${lines%$'\n'}"
@@ -1252,19 +1613,39 @@ bk_list_dirs() { _bk_dirs -r; }
 bk_list_files() {
   local dir="$1"
   [[ -d "${dir}" ]] || return 0
-  find "${dir}" -mindepth 1 -maxdepth 1 \( -type f -o -type l \) 2>/dev/null | LC_ALL=C sort || true
+  find "${dir}" -mindepth 1 -maxdepth 1 \( -type f -o -type l \) ! -name '.*.path' 2>/dev/null | LC_ALL=C sort || true
+}
+
+_bk_base_name() {   # _bk_base_name <bak_file>：去掉路径及末尾同秒顺延编号 .[0-9]+
+  local b
+  b="$(basename -- "$1")"
+  if [[ "${b}" =~ ^(.+)\.[0-9]+$ ]]; then
+    printf '%s' "${BASH_REMATCH[1]}"
+  else
+    printf '%s' "${b}"
+  fi
 }
 
 bk_target_path() {
-  local bak_file="$1" base
+  local bak_file="$1" base canon meta_path
+  meta_path="$(_bk_read_meta_path "${bak_file}")"
+  if [[ -n "${meta_path}" ]]; then
+    printf '%s' "${meta_path}"
+    return 0
+  fi
   base="$(basename "${bak_file}")"
-  case "${base}" in
+  canon="$(_bk_base_name "${bak_file}")"
+  case "${canon}" in
     01-hardening.conf) printf '%s' "${HARD}" ;;
     sshd_config)       printf '%s' "${SSHD_CFG}" ;;
     jail.local)        printf '%s' "${JAIL}" ;;
+    99-1804-sshd.local) printf '%s' "$(f2b_dropin_path)" ;;
     20auto-upgrades)   printf '%s' "${UA_FILE}" ;;
-    fstab|fstab.[0-9]*) printf '%s' "${SWAP_FSTAB:-/etc/fstab}" ;;
+    51unattended-upgrades-1804) printf '%s' "$(ua_clean_file_path)" ;;
+    fstab)             printf '%s' "${SWAP_FSTAB:-/etc/fstab}" ;;
     99-swappiness.conf) printf '%s' "${SWAP_SYSCTL_CONF:-/etc/sysctl.d/99-swappiness.conf}" ;;
+    99-bbr.conf)       printf '%s' "${BBR_CONF:-/etc/sysctl.d/99-bbr.conf}" ;;
+    daemon.json)       printf '%s' "${DOCKER_DAEMON_JSON:-/etc/docker/daemon.json}" ;;
     gai.conf)          printf '%s' "${GAI_CONF:-/etc/gai.conf}" ;;
     localtime)         printf '%s' "${LOCALTIME_FILE:-/etc/localtime}" ;;
     hosts)             printf '%s' "${HOSTS_FILE:-/etc/hosts}" ;;
@@ -1280,12 +1661,12 @@ bk_target_path() {
   esac
 }
 
-bk_is_restorable() {   # bk_is_restorable <bak_file>：仅白名单 4 类常规文件且目标路径可解析时返回 0
-  local bak_file="$1" base live_file
+bk_is_restorable() {   # bk_is_restorable <bak_file>：仅白名单常规文件且目标路径可解析时返回 0
+  local bak_file="$1" canon live_file
   [[ -f "${bak_file}" && ! -L "${bak_file}" ]] || return 1
-  base="$(basename "${bak_file}")"
-  case "${base}" in
-    jail.local|99-limit.conf|99-swappiness.conf|gai.conf) ;;
+  canon="$(_bk_base_name "${bak_file}")"
+  case "${canon}" in
+    01-hardening.conf|jail.local|99-1804-sshd.local|99-limit.conf|99-swappiness.conf|gai.conf|hosts|20auto-upgrades|51unattended-upgrades-1804|99-bbr.conf|daemon.json) ;;
     *) return 1 ;;
   esac
   live_file="$(bk_target_path "${bak_file}")"

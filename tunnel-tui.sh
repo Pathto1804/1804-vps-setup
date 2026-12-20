@@ -15,7 +15,7 @@ case "${BASH_SOURCE[0]}" in
   /dev/fd/*|/proc/*/fd/*) SCRIPT_NAME="tunnel-tui.sh" ;;
   *) SCRIPT_NAME="$(basename "${BASH_SOURCE[0]}")" ;;
 esac
-APP_VERSION="0.1.0"
+APP_VERSION="0.2.0"
 OS_LABEL=""
 
 # 本次进程内的状态；不落盘

@@ -105,7 +105,7 @@ esac; exit 0'
 make_mock_bin sshd '
 [[ "${1:-}" == "-t" ]] && exit 0
 if [[ "${1:-}" == "-T" ]]; then
-  port=22 root_l=yes pwd_a=yes kbd_a=yes pub_a=yes max_t=6 au=""
+  port=22 root_l=yes pwd_a=yes kbd_a=yes pub_a=yes emp_p=yes x11_f=yes cai=0 cacm=3 max_t=6 au=""
   kbd_key="kbdinteractiveauthentication"
   [[ -n "${MOCK_OLD_OPENSSH:-}" ]] && kbd_key="challengeresponseauthentication"
   if [[ -f "${HARD}" ]]; then
@@ -117,6 +117,10 @@ if [[ "${1:-}" == "-T" ]]; then
         KbdInteractiveAuthentication\ *) kbd_a="${line#KbdInteractiveAuthentication }" ;;
         ChallengeResponseAuthentication\ *) kbd_a="${line#ChallengeResponseAuthentication }" ;;
         PubkeyAuthentication\ *) pub_a="${line#PubkeyAuthentication }" ;;
+        PermitEmptyPasswords\ *) emp_p="${line#PermitEmptyPasswords }" ;;
+        X11Forwarding\ *) x11_f="${line#X11Forwarding }" ;;
+        ClientAliveInterval\ *) cai="${line#ClientAliveInterval }" ;;
+        ClientAliveCountMax\ *) cacm="${line#ClientAliveCountMax }" ;;
         AllowUsers\ *) au="${line#AllowUsers }" ;;
         MaxAuthTries\ *) max_t="${line#MaxAuthTries }" ;;
       esac
@@ -129,11 +133,15 @@ if [[ "${1:-}" == "-T" ]]; then
         kbdinteractiveauthentication=*) kbd_a="${ov#kbdinteractiveauthentication=}" ;;
         challengeresponseauthentication=*) kbd_a="${ov#challengeresponseauthentication=}" ;;
         permitrootlogin=*) root_l="${ov#permitrootlogin=}" ;;
+        permitemptypasswords=*) emp_p="${ov#permitemptypasswords=}" ;;
+        x11forwarding=*) x11_f="${ov#x11forwarding=}" ;;
+        clientaliveinterval=*) cai="${ov#clientaliveinterval=}" ;;
+        clientalivecountmax=*) cacm="${ov#clientalivecountmax=}" ;;
       esac
     done < "${SSHD_OVERRIDE_FILE}"
   fi
-  printf "port %s\npermitrootlogin %s\npasswordauthentication %s\n%s %s\npubkeyauthentication %s\nmaxauthtries %s\n" \
-    "${port}" "${root_l}" "${pwd_a}" "${kbd_key}" "${kbd_a}" "${pub_a}" "${max_t}"
+  printf "port %s\npermitrootlogin %s\npasswordauthentication %s\n%s %s\npubkeyauthentication %s\npermitemptypasswords %s\nx11forwarding %s\nclientaliveinterval %s\nclientalivecountmax %s\nmaxauthtries %s\n" \
+    "${port}" "${root_l}" "${pwd_a}" "${kbd_key}" "${kbd_a}" "${pub_a}" "${emp_p}" "${x11_f}" "${cai}" "${cacm}" "${max_t}"
   [[ -n "${au}" ]] && printf "allowusers %s\n" "${au}" || true
 fi'
 make_mock_bin systemctl '
@@ -338,12 +346,12 @@ printf 'vps-b\n' > "${CUR_HOST_FILE}"
 printf '127.0.0.1 localhost\n127.0.1.1 vps-b\n' > "${HOSTS_FILE}"
 rm -f -- "${HARD}"
 printf '22\n' > "${SS_LISTEN_FILE}"
-# 输入：换源=n | Snapshot=y | 可选工具=none | journald(已100M跳过) | 保持时区=y
+# 输入：换源=n | Snapshot=y | 可选工具=none | 旧内核清理=y | journald(已100M跳过) | 保持时区=y
 #       修复NTP=y | ntp_do_repair确认chrony=y
 #       保持主机名=n | 新主机名=new-vps | 确认改名=y
 #       选用户=1(alice) | 第4步闸门确认=n（中止即可验证第4步输出）
 ADMIN_USER=""
-SSH_CONNECTION="198.51.100.1 54321 203.0.113.55 22" run_cap act do_standard_init <<< $'n\ny\nnone\ny\ny\ny\nn\nnew-vps\ny\n1\nn\n'
+SSH_CONNECTION="198.51.100.1 54321 203.0.113.55 22" run_cap act do_standard_init <<< $'n\ny\nnone\ny\ny\ny\ny\nn\nnew-vps\ny\n1\nn\n'
 assert_eq "${CAP_RC}" "1" "第 4 步拒绝闸门中止返回 1"
 assert_contains "${CAP_OUT}" "服务：chrony" "第 3 步应调用内置 ntp_do_repair 启用 chrony"
 assert_eq "$(cat "${CUR_HOST_FILE}")" "new-vps" "第 3 步选 n 后应修改主机名为 new-vps"
@@ -354,9 +362,9 @@ unset SSH_CONNECTION
 # 5b. NTP 修复失败 -> 暂停复检仍未 active -> flow_abort
 printf 'no\n' > "${NTP_ACTIVE_FILE}"
 printf '0\n' > "${NTP_REPAIR_WORKS}"
-# 输入：换源=n | Snapshot=y | 可选工具=none | journald(跳过) | 保持时区=y | 修复NTP=y | 确认启用chrony=y | pause回车=""
+# 输入：换源=n | Snapshot=y | 可选工具=none | 旧内核清理=y | journald(跳过) | 保持时区=y | 修复NTP=y | 确认启用chrony=y | pause回车=""
 ADMIN_USER=""
-run_cap act do_standard_init <<< $'n\ny\nnone\ny\ny\ny\n\n'
+run_cap act do_standard_init <<< $'n\ny\nnone\ny\ny\ny\ny\ny\n\n'
 assert_eq "${CAP_RC}" "1" "NTP 修复后仍未 active 应中止"
 assert_contains "${CAP_OUT}" "NTP 仍未 active" "应输出 NTP 未 active 中止信息"
 printf 'yes\n' > "${NTP_ACTIVE_FILE}"
@@ -372,14 +380,14 @@ assert_eq "$(jail_val findtime)" "600" "--quick 默认 findtime=600"
 assert_eq "$(jail_val maxretry)" "3" "--quick 默认 maxretry=3"
 
 # 6b. --quick 选 n 进入自定义输入
-run_cap act f2b_apply --quick <<< $'n\n7200\n300\n5\n'
+run_cap act f2b_apply --quick <<< $'n\n7200\n300\n5\nn\n'
 assert_eq "${CAP_RC}" "0" "f2b_apply --quick 选 n 自定义返回 0"
 assert_eq "$(jail_val bantime)" "7200" "--quick 自定义 bantime=7200"
 assert_eq "$(jail_val findtime)" "300" "--quick 自定义 findtime=300"
 assert_eq "$(jail_val maxretry)" "5" "--quick 自定义 maxretry=5"
 
 # 6c. 不传 --quick 保持原有直接逐项输入
-run_cap act f2b_apply <<< $'3600\n120\n4\n'
+run_cap act f2b_apply <<< $'3600\n120\n4\nn\n'
 assert_eq "${CAP_RC}" "0" "f2b_apply 无参数直接逐项输入返回 0"
 assert_eq "$(jail_val bantime)" "3600" "无参数 bantime=3600"
 assert_eq "$(jail_val findtime)" "120" "无参数 findtime=120"

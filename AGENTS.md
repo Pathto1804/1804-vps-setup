@@ -4,7 +4,7 @@
 
 ## 项目是什么
 
-面向 Debian/Ubuntu 个人 VPS 的交互式运维工具集，包含三个独立、单文件自包含的用户交付入口：根目录的 `00-tui.sh`（基础安全初始化与独立运维工具箱）、`comfyui-tui.sh`（ComfyUI 部署与运维）与 `tunnel-tui.sh`（本地电脑运行的 SSH 隧道辅助 TUI）。**约定：提到“本项目的运维脚本”或简写 `tui.sh` 时，均指 `00-tui.sh`（仓库无独立 `tui.sh` 文件）。** 基础入口 raw 拉取 `bash <(curl -fsSL .../00-tui.sh)` 后启动即进主菜单，既支持新机按 `0` 走完标准初始化，也支持已配置过部分功能的“老机器”单独进入 `1`–`9` 任一模块独立执行，不受其他功能是否执行过的限制；ComfyUI 入口 raw 拉取 `.../comfyui-tui.sh`；本地隧道入口 raw 拉取 `.../tunnel-tui.sh`（需 Bash 3.2+，不要求 root）。**对外不恢复多脚本分发**——7 个旧步骤脚本（01/04/05/07/08/09/12）已退役不得复活。当前架构以 `docs/adr/0003-single-tui-native-state.md`、`docs/adr/0004-comfyui-entry.md`、`docs/adr/0005-modular-source-build.md` 与 `docs/adr/0006-local-tunnel-entry.md` 为基线。**平台优先级：`00-tui.sh` Debian 一等（真机验收基线 Debian 12 bookworm），Ubuntu 20.04+ 兼容但未逐版本验证；`comfyui-tui.sh` Ubuntu 22.04/24.04 一等，Debian 12/13 仅 NVIDIA 官方源路径兼容；`tunnel-tui.sh` 面向本地 Linux / macOS（Bash 3.2+）/ WSL / Windows Git Bash**——涉及发行版差异的改动优先在 Debian 上验证，Ubuntu 专属分支（如 `ssh.socket`）保留但需显式标注。
+面向 Debian/Ubuntu 个人 VPS 的交互式运维工具集，包含三个独立、单文件自包含的用户交付入口：根目录的 `00-tui.sh`（基础安全初始化与独立运维工具箱）、`comfyui-tui.sh`（ComfyUI 部署与运维）与 `tunnel-tui.sh`（本地电脑运行的 SSH 隧道辅助 TUI）。**约定：提到“本项目的运维脚本”或简写 `tui.sh` 时，均指 `00-tui.sh`（仓库无独立 `tui.sh` 文件）。** 基础入口 raw 拉取 `bash <(curl -fsSL .../00-tui.sh)` 后启动即进主菜单，既支持新机按 `0` 走完标准初始化，也支持已配置过部分功能的“老机器”单独进入 `1`–`9` 任一模块独立执行，不受其他功能是否执行过的限制；ComfyUI 入口 raw 拉取 `.../comfyui-tui.sh`；本地隧道入口 raw 拉取 `.../tunnel-tui.sh`（需 Bash 3.2+，不要求 root）。**对外不恢复多脚本分发**——7 个旧步骤脚本（01/04/05/07/08/09/12）已退役不得复活。当前架构以 `docs/adr/0003-single-tui-native-state.md`、`docs/adr/0004-comfyui-entry.md`、`docs/adr/0005-modular-source-build.md`、`docs/adr/0006-local-tunnel-entry.md` 与 `docs/adr/0007-native-bbr-and-docker-official.md` 为基线。**平台优先级：`00-tui.sh` Debian 一等（真机验收基线 Debian 12 bookworm），Ubuntu 20.04+ 兼容但未逐版本验证；`comfyui-tui.sh` Ubuntu 22.04/24.04 一等，Debian 12/13 仅 NVIDIA 官方源路径兼容；`tunnel-tui.sh` 面向本地 Linux / macOS（Bash 3.2+）/ WSL / Windows Git Bash**——涉及发行版差异的改动优先在 Debian 上验证，Ubuntu 专属分支（如 `ssh.socket`）保留但需显式标注。
 
 ## 常用命令
 
@@ -29,7 +29,7 @@ bash tests/run.sh                                        # 本地隔离打桩与
 - **动作隔离**：菜单动作统一经 `act` 调用（临时关闭 `-e` 与 ERR trap），动作内每个危险步骤显式 `|| die_action` / `if !` 判错。`die` 只用于启动前置检查与输入中断。新增动作必须照此办理，否则一次失败会拖死整个 TUI。
 - **防锁死设计**：强制 TTY（拒绝无人值守/cloud-init）；UFW 启用前自检目标端口在规则里；迁移期临时放行旧端口（不假设 22，厂商随机端口兼容），闸门二确认后才删除；所有写配置前 `backup_file` 到 `/root/vps-init-backups/`，无自动回滚（两处例外见 `docs/codewiki/architecture.md`）。
 - **Swap 段保留原风格**：自有 `swap_*` helper 与 `set -uo pipefail`（不开 `-e`），由 `run_swap_menu()` 在子 shell 中运行，选项与 trap 不外泄。
-- **BBR（只读）与出站优先级**：菜单 `8` 对 BBR 与 `/etc/sysctl.d/99-bbr.conf` 严格只读，不内置或写入任何 sysctl 调优参数；仅在用户明确确认时维护 `/etc/gai.conf` 的 `precedence ::ffff:0:0/96 100` 行。
+- **原生两行 BBR 与出站优先级**：按 `docs/adr/0007-native-bbr-and-docker-official.md`，菜单 `8` 已移除未审计第三方 BBR 站点引流，改为在内核支持时提供受控开关，仅向 `/etc/sysctl.d/99-bbr.conf` 写入或移除两条标准参数（`net.core.default_qdisc = fq`、`net.ipv4.tcp_congestion_control = bbr`），绝不内置任何非标 TCP 调优参数集；另提供 `/etc/gai.conf` 的 `precedence ::ffff:0:0/96 100` 切换及纯本地只读 DNS/出站优先级验证。
 
 ## 工作区规范（保持干净、结构化）
 

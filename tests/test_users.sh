@@ -348,12 +348,12 @@ printf 'alice:101\n' > "${PGREP_FILE}"
 assert_rc 0 act user_do_delete <<< $'2\nwrongname\n'
 assert_rc 1 grep -qF "deluser" "${CALLS_LOG}"
 
-# 6g. 正常删除 bob（保留主目录 + 清理 sudoers.d/bob + 重置 ADMIN_USER + AllowUsers 提示）
+# 6g. 正常删除 bob（保留主目录 + 清理 sudoers.d/bob + 重置 ADMIN_USER + AllowUsers 提示后选 n 暂不重跑加固）
 printf 'bob ALL=(ALL) NOPASSWD: ALL\n' > "${SUDOERS_D_DIR}/bob"
 rm -rf -- "${BK_ROOT}"
 ADMIN_USER="bob"
 : > "${CALLS_LOG}"
-run_cap act user_do_delete <<< $'2\nbob\nn\n'
+run_cap act user_do_delete <<< $'2\nbob\nn\nn\n'
 assert_eq "${CAP_RC}" "0" "正常删除 bob 返回 0"
 assert_rc 1 test -f "${SUDOERS_D_DIR}/bob"
 assert_rc 0 grep -qxF "deluser bob" "${CALLS_LOG}"

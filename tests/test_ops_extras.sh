@@ -10,7 +10,9 @@ load_script_functions "${REPO_ROOT}/00-tui.sh"
 
 # ============ 1. 菜单 2 项 5：系统安全清理 ============
 APT_CACHE_DIR="${TEST_TMP}/apt_archives"
-mkdir -p "${APT_CACHE_DIR}"
+APT_SOURCES_DIR="${TEST_TMP}/etc/apt"
+BK_ROOT="${TEST_TMP}/vps-init-backups"
+mkdir -p "${APT_CACHE_DIR}" "${APT_SOURCES_DIR}"
 printf 'dummy-deb' > "${APT_CACHE_DIR}/foo.deb"
 
 APT_CALLS="${TEST_TMP}/apt_calls.log"

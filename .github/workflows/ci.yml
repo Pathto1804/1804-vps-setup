@@ -96,4 +96,5 @@ jobs:
             fi
           done
           bash tools/sync_check.sh
+          apt-get install -y --no-install-recommends jq
           bash tests/run.sh

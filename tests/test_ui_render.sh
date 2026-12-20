@@ -15,6 +15,10 @@ ADMIN_USER="alice"
 REPORT="${TEST_TMP}/vps-init-report.md"
 HARD="${TEST_TMP}/01-hardening.conf"
 JAIL="${TEST_TMP}/jail.local"
+APT_SOURCES_DIR="${TEST_TMP}/etc/apt"
+# shellcheck disable=SC2034
+CLOUD_CFG_DIR="${TEST_TMP}/etc/cloud"
+mkdir -p "${APT_SOURCES_DIR}"
 # shellcheck disable=SC2034
 BBR_CONF="${TEST_TMP}/99-bbr.conf"
 # shellcheck disable=SC2034

@@ -104,12 +104,12 @@ assert_rc 1 grep -qF -- "-n 50" "${JRN_LOG}"
 assert_contains "${CAP_OUT}" "已取消" "run_unit_journal 取消应提示已取消"
 
 : > "${JRN_LOG}"
-run_cap act run_unit_journal <<< "fail2ban"
+run_cap act run_unit_journal <<< $'fail2ban\n1\n'
 assert_eq "${CAP_RC}" "0" "run_unit_journal 查询 fail2ban 返回 0"
 assert_rc 0 grep -qF -- "-u fail2ban -n 50 --no-pager" "${JRN_LOG}"
 assert_contains "${CAP_OUT}" "Ban 198.51.100.77" "run_unit_journal 输出 journalctl 日志内容"
 
-run_cap act run_unit_journal <<< "broken"
+run_cap act run_unit_journal <<< $'broken\n1\n'
 assert_eq "${CAP_RC}" "0" "journalctl 非零退出时 run_unit_journal 仍优雅返回 0"
 assert_contains "${CAP_OUT}" "返回异常" "journalctl 异常时应提示返回异常"
 

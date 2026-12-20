@@ -14,7 +14,7 @@ SCRIPT_NAME="$(basename "${BASH_SOURCE[0]}")"
 ROOT_HOME="$(getent passwd root 2>/dev/null | cut -d: -f6)" || ROOT_HOME="/root"
 [[ -n "${ROOT_HOME}" ]] || ROOT_HOME="/root"
 BK_ROOT="/root/vps-init-backups"
-BK_KEEP=20
+BK_KEEP_PER_FILE="${BK_KEEP_PER_FILE:-10}"
 
 COMFY_BASE="git curl wget vim build-essential tmux htop ca-certificates ffmpeg libgl1 libglib2.0-0 aria2 nvtop ncdu pciutils iproute2"
 MINIFORGE_URL="https://mirrors.tuna.tsinghua.edu.cn/github-release/conda-forge/miniforge/LatestRelease/Miniforge3-Linux-x86_64.sh"
