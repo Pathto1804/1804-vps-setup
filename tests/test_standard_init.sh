@@ -252,8 +252,8 @@ make_mock_bin journalctl '[[ "${1:-}" == "--disk-usage" ]] && echo "Archived and
 rm -f -- "${JOURNALD_LIMIT_CONF}"
 # shellcheck disable=SC2034
 ADMIN_USER=""
-# 输入序列：换源=n | Snapshot=y | 可选工具=none | 旧内核清理=y | journald=y | 保持时区=y | 保持主机名=y | 选用户=1(alice)
-run_cap act do_standard_init <<< $'n\ny\nnone\ny\ny\ny\ny\n1\ny\n'
+# 输入序列：换源=n | Snapshot=y | 旧内核清理=y | journald=y | 保持时区=y | 保持主机名=y | 选用户=1(alice)（第2步默认额外工具已全装，自动跳过提问）
+run_cap act do_standard_init <<< $'n\ny\ny\ny\ny\ny\n1\ny\n'
 assert_eq "${CAP_RC}" "1" "第 4 步现有 AllowUsers 未包含管理员时中止"
 assert_contains "${CAP_OUT}" "未包含 alice" "应提示 AllowUsers 未包含 alice"
 : > "${SSHD_EXTRA_AU_FILE}"
@@ -270,16 +270,18 @@ rm -f -- "${REPORT}" "${JOURNALD_LIMIT_CONF}"
 # shellcheck disable=SC2034
 ADMIN_USER=""
 # 输入序列：
-# 换源=n | Snapshot=y | 可选工具=none | 旧内核清理=y | journald=y(100M) | 保持时区=y | 保持主机名=y
+# 换源=n | Snapshot=y | 旧内核清理=y | journald=y(100M) | 保持时区=y | 保持主机名=y（第2步默认额外工具已全装，自动跳过提问）
 # 第4步选用户=1(alice) | 第4步闸门=y
 # 第5步目标端口=23456 | 80/443=n | 额外端口="" | 闸门二=y | Docker=n（BBR 在 mock 中已启用，第 8 步自动跳过提问）
 SAVED_PATH_INIT="${PATH}"
 NARROW_INIT_BIN="${TEST_TMP}/narrow_init_bin"
 make_narrow_bin "${NARROW_INIT_BIN}" bash awk sed grep tr cat mkdir mv rm chmod cp cmp find sort tail head wc basename dirname mktemp date nproc free df seq sleep cut id getent
 export PATH="${MOCK_BIN}:${NARROW_INIT_BIN}"
-run_cap act do_standard_init <<< $'n\ny\nnone\ny\ny\ny\ny\n1\ny\n23456\nn\n\ny\nn\n'
+run_cap act do_standard_init <<< $'n\ny\ny\ny\ny\ny\n1\ny\n23456\nn\n\ny\nn\n'
 export PATH="${SAVED_PATH_INIT}"
 assert_eq "${CAP_RC}" "0" "do_standard_init 全流程打桩走通返回 0"
+assert_contains "${CAP_OUT}" "默认额外工具已全部安装（已满足" "第 2 步默认额外工具全装时应跳过提问并打印已满足"
+assert_contains "${CAP_OUT}" "[1] " "第 4 步已有公钥时应展示编号与摘要"
 assert_contains "${CAP_OUT}" "跳过重复闸门" "单用户标准初始化第 5 步应跳过重复密钥闸门"
 assert_contains "${CAP_OUT}" "BBR 已启用（已满足）" "第 8 步 BBR 已启用时应打印已满足"
 assert_contains "${CAP_OUT}" "跳过 Docker 安装" "第 9 步未安装 Docker 时应询问并支持跳过"
@@ -291,5 +293,90 @@ assert_rc 1 grep -qxF "22/tcp" "${UFW_STATE_DIR}/rules"
 assert_rc 0 grep -qxF "23456/tcp" "${UFW_STATE_DIR}/rules"
 assert_true "终检报告应生成且红灯 0" test -s "${REPORT}"
 assert_rc 0 grep -q "红灯 0" "${REPORT}"
+
+# ============ 5. base_do_extra --skip-if-default-installed ============
+# 5a. 默认额外工具全装 -> 无需输入直接跳过提问
+run_cap act base_do_extra --skip-if-default-installed < /dev/null
+assert_eq "${CAP_RC}" "0" "base_do_extra --skip-if-default-installed 全装时返回 0"
+assert_contains "${CAP_OUT}" "已满足" "全装跳过时输出应含已满足"
+
+# 5b. 存在未知参数 -> 返回 1
+run_cap act base_do_extra --unknown-flag < /dev/null
+assert_eq "${CAP_RC}" "1" "base_do_extra 未知参数应返回 1"
+
+# 5c. 默认额外工具存在缺失 -> 打印待补齐提示并接受输入安装
+APT_INSTALL_LOG="${TEST_TMP}/apt_install.log"
+: > "${APT_INSTALL_LOG}"
+export APT_INSTALL_LOG
+SAVED_DPKG_MOCK="$(cat "${MOCK_BIN}/dpkg-query")"
+make_mock_bin dpkg-query '
+for pkg in "$@"; do
+  [[ "${pkg}" == -* ]] && continue
+  if [[ "${pkg}" == "curl" || "${pkg}" == "jq" ]]; then continue; fi
+  printf "%s\tinstall ok installed\n" "${pkg}"
+done
+exit 0
+'
+SAVED_APT_MOCK="$(cat "${MOCK_BIN}/apt-get")"
+make_mock_bin apt-get '
+case " $* " in
+  *" install "*) printf "%s\n" "$*" >> "${APT_INSTALL_LOG}" ;;
+esac
+exit 0
+'
+run_cap act base_do_extra --skip-if-default-installed <<< $'jq\n'
+assert_eq "${CAP_RC}" "0" "base_do_extra --skip-if-default-installed 缺失时接受输入安装返回 0"
+assert_contains "${CAP_OUT}" "默认额外工具待补齐：" "缺失时应打印待补齐提示"
+assert_contains "${CAP_OUT}" "jq" "待补齐提示应包含缺失包 jq"
+assert_rc 0 grep -q "jq" "${APT_INSTALL_LOG}"
+printf '%s' "${SAVED_DPKG_MOCK}" > "${MOCK_BIN}/dpkg-query"
+printf '%s' "${SAVED_APT_MOCK}" > "${MOCK_BIN}/apt-get"
+chmod +x "${MOCK_BIN}/dpkg-query" "${MOCK_BIN}/apt-get"
+
+# ============ 6. 标准初始化第 4 步高危闸门原地修复闭环 ============
+# 6a. 闸门答 n -> 选 1 追加新公钥 -> 选 2 删除旧公钥 -> 选 4 回到闸门 -> 答 y 走通
+printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIoldKey old@host\n' > "${HOME_ALICE}/.ssh/authorized_keys"
+rm -f -- "${HARD}" "${REPORT}" "${JOURNALD_LIMIT_CONF}"
+printf '22\n' > "${SS_LISTEN_FILE}"
+printf 'inactive\n' > "${UFW_STATE_DIR}/status"
+: > "${UFW_STATE_DIR}/rules"
+# shellcheck disable=SC2034
+ADMIN_USER=""
+SAVED_PATH_INIT="${PATH}"
+export PATH="${MOCK_BIN}:${NARROW_INIT_BIN}"
+# 输入序列：
+# 换源=n | Snapshot=y | 旧内核清理=y | journald=y | 保持时区=y | 保持主机名=y | 选用户=1(alice)
+# 第4步闸门=n -> 修复菜单 1(追加) -> 1(手动) -> 新公钥 -> 空行
+# -> 修复菜单 2(删除) -> 1(旧公钥) -> y
+# -> 修复菜单 4(回到闸门) -> 闸门=y
+# 第5步目标端口=23456 | 80/443=n | 额外端口="" | 闸门二=y | Docker=n
+run_cap act do_standard_init <<< $'n\ny\ny\ny\ny\ny\n1\nn\n1\n1\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAInewKey new@host\n\n2\n1\ny\n4\ny\n23456\nn\n\ny\nn\n'
+export PATH="${SAVED_PATH_INIT}"
+assert_eq "${CAP_RC}" "0" "第 4 步原地修复追加+删除公钥后回到闸门通过"
+assert_contains "${CAP_OUT}" "密钥登录验证未通过" "答 n 后应进入原地修复菜单"
+assert_contains "${CAP_OUT}" "[1] " "修复前应展示旧公钥摘要"
+assert_rc 0 grep -qxF "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAInewKey new@host" "${HOME_ALICE}/.ssh/authorized_keys"
+assert_rc 1 grep -qxF "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIoldKey old@host" "${HOME_ALICE}/.ssh/authorized_keys"
+
+# 6b. 闸门答 n -> 删空唯一公钥 -> 选 4 被拦截不放行 -> 选 0 中止返回 1
+printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIonlyKey only@host\n' > "${HOME_ALICE}/.ssh/authorized_keys"
+rm -f -- "${HARD}"
+printf '22\n' > "${SS_LISTEN_FILE}"
+printf 'inactive\n' > "${UFW_STATE_DIR}/status"
+: > "${UFW_STATE_DIR}/rules"
+# shellcheck disable=SC2034
+ADMIN_USER=""
+run_cap act do_standard_init <<< $'n\ny\ny\ny\ny\ny\n1\nn\n2\n1\ny\n4\n0\n'
+assert_eq "${CAP_RC}" "1" "第 4 步闸门答 n 后选 0 中止返回 1"
+assert_contains "${CAP_OUT}" "无公钥，请先选 1 追加公钥" "公钥删空后选 4 应被拦截"
+assert_contains "${CAP_OUT}" "未确认密钥登录与 sudo 均可用" "选 0 应执行 flow_abort 并说明原因"
+
+# 6c. 闸门答 n 后直接选 0 中止返回 1
+printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIonlyKey only@host\n' > "${HOME_ALICE}/.ssh/authorized_keys"
+# shellcheck disable=SC2034
+ADMIN_USER=""
+run_cap act do_standard_init <<< $'n\ny\ny\ny\ny\ny\n1\nn\n0\n'
+assert_eq "${CAP_RC}" "1" "第 4 步闸门答 n 后直接选 0 中止返回 1"
+assert_contains "${CAP_OUT}" "未确认密钥登录与 sudo 均可用" "直接选 0 应中止标准初始化"
 
 finish_test_file "test_standard_init"

@@ -19,9 +19,9 @@
 | 步 | 动作 | 停点 |
 |---|---|---|
 | 1 | 一开始询问是否换源；显示环境与当前 SSH 端口 | 必须确认初始 Snapshot、安全组端口、密钥；换源选择在 Snapshot 确认后展示免责声明与命令并询问是否直接执行（默认否，也可手动完成），拒绝 Snapshot 即中止且不改系统 |
-| 2 | `apt-get update`；`apt-get -s full-upgrade` 有事务才 `full-upgrade -y`；补齐 `BASE`（安装前确认）；选装可选工具（支持 `+包名`/`-包名`）；`ua_enable`；可选配置 `journald` `100M` 上限（`base_do_journald_init`）；`maybe_reboot`（按 `SCRIPT_RUN_MODE` 动态打印 `raw` 或本地脚本续跑命令） | 需要重启时询问，选重启即结束并给出续跑命令；拒绝安装必要包则中止后续步骤 |
+| 2 | `apt-get update`；`apt-get -s full-upgrade` 有事务才 `full-upgrade -y`；补齐 `BASE`（安装前确认）；默认额外工具全装时自动跳过提问（`base_do_extra --skip-if-default-installed`，仍有缺失时提示待补齐后支持 `+包名`/`-包名` 选装）；`ua_enable`；可选配置 `journald` `100M` 上限（`base_do_journald_init`）；`maybe_reboot`（按 `SCRIPT_RUN_MODE` 动态打印 `raw` 或本地脚本续跑命令） | 需要重启时询问，选重启即结束并给出续跑命令；拒绝安装必要包则中止后续步骤 |
 | 3 | 检查当前时区、NTP 与主机名 `hosts` 映射；默认保持当前时区，选否则在同一流程中重选（常用预设或自定义 IANA 时区）；NTP 未 active 时询问是否调用 `ntp_do_repair`；询问是否保持当前主机名（选否复用 `hostname_do_set`） | 时区须是 `timedatectl list-timezones` 返回的有效值；修改后重新校验时区；NTP 仍未 active 即中止（硬门槛）；当前 RFC 1123 主机名缺 `/etc/hosts` 映射时提示确认（默认 `y`）补写 `127.0.1.1` |
-| 4 | 固定选择器列出可登录用户（`0` 创建新用户，已有用户按字典序从 `1` 开始）→ `adduser --disabled-password` + 复查存在性 + 加入 sudo 组 → 新建用户默认询问并生成 22 位随机强密码 → 既有密码用户复查 / sudo 免密 → 公钥（手动粘贴或 GitHub 拉取，含 `sk-` 硬件密钥） | 使用高危闸门框并纯本地预填连接地址，必须在新终端强制公钥登录并通过 `sudo -v`；有效 `AllowUsers` 仅允许 root 或未包含当前管理员用户时停止，不写 SSH 加固配置 |
+| 4 | 固定选择器列出可登录用户（`0` 创建新用户，已有用户按字典序从 `1` 开始）→ `adduser --disabled-password` + 复查存在性 + 加入 sudo 组 → 新建用户默认询问并生成 22 位随机强密码 → 既有密码用户复查 / sudo 免密 → 公钥（手动粘贴或 GitHub 拉取，含 `sk-` 硬件密钥）；已有公钥时在闸门前只读展示编号与 SHA256 指纹/注释摘要（复用 `_ak_format_line`） | 使用高危闸门框并纯本地预填连接地址，必须在新终端强制公钥登录并通过 `sudo -v`；答 `y` 时二次断言 `ak_count > 0`；答 `n` 进入原地修复菜单（`1` 追加 / `2` 删除 / `3` 查看 / `4` 回闸门且拦截空公钥 / `0` 或空回车提示后中止）；有效 `AllowUsers` 仅允许 root 或未包含当前管理员用户时停止，不写 SSH 加固配置 |
 | 5 | 读 sshd 实际端口；22/2222 时给随机建议并要求确认/输入目标端口，已是自定义端口则沿用 → `fw_prepare_for_ssh` → `ssh_harden --key-verified` | 单用户沿用第 4 步密钥验证（跳过重复闸门一），多用户白名单仍过闸门一；闸门二使用高危闸门框与纯本地 IP 预填，拒绝时旧端口规则保留且中止；通过后输出 `~/.ssh/config` 片段 |
 | 6 | jail 未就绪或端口不一致才 `f2b_apply --quick`（展示默认参数并支持一键确认，选否转逐项输入） | 读不到 sshd 端口或 jail 未就绪即中止 |
 | 7 | swap 未启用时按内存定档（≤2048MB → 2048，否则 4096）自动创建 `/swapfile` 并设 `vm.swappiness=10`（`run_swap_auto`） | 一次确认；btrfs/ZFS、OpenVZ/LXC、`/swapfile` 已存在但 fstab 无条目、空间不足等情况说明原因后跳过并继续 |

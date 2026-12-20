@@ -1549,6 +1549,7 @@ standard_init_preview() {   # 纯只读：零写盘、零外网，展示第 1-9 
 
 do_standard_init() {
   local cur target tz change_sources=0 size_mb cur_host sudo_st cur_eff cur_au created_user=0
+  local ak_file="" ak_line="" ak_idx=0
   scr_clear
   ui_box_top "标准初始化" "按步骤引导：系统更新 → 时区/NTP → 用户/密钥 → UFW/SSH → fail2ban → Swap → BBR → 终检"
   ui_box_line "${C_D}每一步只修改未达标项；任何安全检查失败都会中止剩余步骤。${C_0}"
@@ -1588,7 +1589,7 @@ do_standard_init() {
   apt_update_index     || { flow_abort "apt 索引刷新失败，未继续后续步骤"; return 1; }
   apt_full_upgrade     || { flow_abort "系统升级失败，未继续后续步骤"; return 1; }
   install_missing_base || { flow_abort "必要包安装失败，未继续后续步骤"; return 1; }
-  base_do_extra        || { flow_abort "可选工具安装失败，未继续后续步骤"; return 1; }
+  base_do_extra --skip-if-default-installed || { flow_abort "可选工具安装失败，未继续后续步骤"; return 1; }
   ua_enable            || { flow_abort "自动安全更新启用失败，未继续后续步骤"; return 1; }
   base_do_journald_init || warn "journald 日志上限配置未完成（可稍后回主菜单 2 项 6 重试），继续后续步骤"
   maybe_reboot
@@ -1694,6 +1695,16 @@ do_standard_init() {
     (( $(ak_count) > 0 ))         || { flow_abort "仍未写入公钥，继续会锁死登录"; return 1; }
   else
     log "authorized_keys 已有 $(ak_count) 把公钥（已满足）"
+    ak_file="$(ak_path)"
+    if [[ -n "${ak_file}" && -f "${ak_file}" ]]; then
+      ak_idx=0
+      while IFS= read -r ak_line || [[ -n "${ak_line}" ]]; do
+        ak_line="${ak_line%$'\r'}"
+        [[ -n "${ak_line}" ]] || continue
+        ak_idx=$((ak_idx + 1))
+        printf '  [%d] %s\n' "${ak_idx}" "$(_ak_format_line "${ak_line}")"
+      done < "${ak_file}"
+    fi
   fi
   cur_eff="$(ssh_eff)"
   if ssh_root_only_allowusers; then
@@ -1710,14 +1721,49 @@ do_standard_init() {
   cur="$(sshd_port)"
   [[ -n "${cur}" ]] || { flow_abort "无法读取当前 SSH 端口，未继续管理员登录验证"; return 1; }
   detect_connect_host
-  ui_gate_top "验证管理员密钥登录与 sudo"
-  ui_gate_line "风险后果：未验证即进入第 5 步禁密码/限 AllowUsers 可能导致锁死。"
-  ui_gate_line "必做动作：保持当前 root 会话开启，在新终端执行："
-  ui_gate_line "  ssh -o PreferredAuthentications=publickey -o PasswordAuthentication=no -p ${cur} ${ADMIN_USER}@${CONNECT_HOST_DISPLAY}"
-  [[ -n "${CONNECT_HOST_NOTE}" ]] && ui_gate_line "${CONNECT_HOST_NOTE}"
-  ui_gate_line "  登录成功后执行 sudo -v，退出码为 0 才通过（sudo 密码非 SSH 密码）。"
-  ui_gate_end
-  ask_yesno "已用上述命令通过密钥登录，并以 sudo -v 验证 sudo？" n || { flow_abort "未确认密钥登录与 sudo 均可用，未继续 UFW/SSH 加固"; return 1; }
+  while :; do
+    ui_gate_top "验证管理员密钥登录与 sudo"
+    ui_gate_line "风险后果：未验证即进入第 5 步禁密码/限 AllowUsers 可能导致锁死。"
+    ui_gate_line "必做动作：保持当前 root 会话开启，在新终端执行："
+    ui_gate_line "  ssh -o PreferredAuthentications=publickey -o PasswordAuthentication=no -p ${cur} ${ADMIN_USER}@${CONNECT_HOST_DISPLAY}"
+    [[ -n "${CONNECT_HOST_NOTE}" ]] && ui_gate_line "${CONNECT_HOST_NOTE}"
+    ui_gate_line "  登录成功后执行 sudo -v，退出码为 0 才通过（sudo 密码非 SSH 密码）。"
+    ui_gate_end
+    if ask_yesno "已用上述命令通过密钥登录，并以 sudo -v 验证 sudo？" n; then
+      if (( $(ak_count) > 0 )); then
+        break
+      fi
+      warn "当前 authorized_keys 中无公钥，无法通过密钥登录验证闸门；请先追加公钥"
+      continue
+    fi
+    while :; do
+      ui_box_top "密钥登录验证未通过 · 原地修复"
+      ui_box_item 1 "追加公钥"
+      ui_box_item 2 "删除公钥（按行）"
+      ui_box_item 3 "查看 authorized_keys"
+      ui_box_item 4 "重新测试并回到闸门确认"
+      ui_box_quit "中止标准初始化"
+      ui_box_end
+      ask_menu "选择修复操作" 4 "中止标准初始化"
+      case "${UI_REPLY}" in
+        0)
+          warn "若为 sudo 密码/免密或云安全组问题，可去主菜单 4 调整或排查后重跑标准初始化。"
+          flow_abort "未确认密钥登录与 sudo 均可用，未继续 UFW/SSH 加固"
+          return 1
+          ;;
+        1) user_do_key_add || true ;;
+        2) user_do_key_del || true ;;
+        3) user_do_show_keys || true ;;
+        4)
+          if (( $(ak_count) == 0 )); then
+            warn "当前 authorized_keys 中无公钥，请先选 1 追加公钥后再回到闸门确认"
+            continue
+          fi
+          break
+          ;;
+      esac
+    done
+  done
   ui_step_done 4 9 "管理员账号与密钥"
 
   # ---- 步骤 5：UFW 先于 sshd ----
