@@ -58,7 +58,7 @@
 | 2026-12-11 | 精简 CI/pre-push（文档快通道、并行测试）；repo 瘦身（提取 `src/lib/` 共享原语、`sync_check --full`、精简三入口与测试夹具） | 交付体积净减 >=30%，行为与测试全绿 |
 | 2026-12-18 | 统一纯 ASCII 盒框/高危闸门/Diff 着色/分页与主菜单待办联动；打通标准初始化断点（`+`/`-` 包名、`journald` 100M、重启续跑、可选 NTP/主机名、fail2ban `--quick`）与 SSH 键盘交互关闭/Docker 警示；补齐三档终检、`~/.ssh/config`、GitHub 公钥（含 `sk-`）、ARM64 探测、安全审计与 4 类白名单受控恢复 | `00-tui.sh` 交互体验、安全基线与运维闭环增强，全量测试与校验扩展 |
 | 2026-12-19 | 新增 [ADR-0007](../adr/0007-native-bbr-and-docker-official.md)：模块 `8` 移除第三方 BBR 引流并改为受控原生两行 BBR 开关及只读 DNS/出站优先级验证；模块 `2` 项 `7` 新增 Docker 官方 APT 仓库安装路径与 `/etc/docker/daemon.json` 日志轮转配置（均含失败自动回滚） | 信任面收敛、海外 Docker 零第三方脚本安装、防容器日志撑爆根分区 |
-| 2026-12-19 | Phase 1–5 全面收口：Phase 1 运行时互斥锁、进程替换脚本名兜底、按目标文件保留备份元数据与审计日志；Phase 2 防锁死/sudoers/删户安全强化；Phase 3 Debian/Ubuntu 兼容与自动更新清理/fail2ban drop-in 扩展；Phase 4 原生两行 BBR 与 Docker 官方 APT 源/日志轮转；Phase 5（US-7~9、US-38~42）补齐标准初始化 9 步只读预览、重启续跑动态适配 `raw`/`local`、待升级计数内存缓存与项 `8` 刷新、终检红/黄项快捷跳转复检闭环、扩展受控恢复白名单（含 `01-hardening.conf` 与 `fw_do_restore` 收口、`hosts`/`20auto-upgrades`/`51unattended-upgrades-1804`/`99-bbr.conf`/`daemon.json` 及 `.N` 后缀）、5 模式服务日志含 `-f` 信号隔离、动态核心服务审计、报告 `0600` 原子写与覆写前基线漂移对比 | Day-2 运维闭环、受控恢复统一化与安全审计完善，新增 `tests/test_phase5_day2.sh` 并消除 `test_phase1_infra.sh` 跨秒抖动 |
+| 2026-12-19 | 补齐运行时互斥锁、进程替换脚本名兜底、按目标文件保留备份元数据与审计日志；强化防锁死、sudoers 与删户安全；完善 Debian/Ubuntu 兼容、自动更新清理与 fail2ban drop-in；收敛为原生两行 BBR 与 Docker 官方 APT 源/日志轮转；新增标准初始化 9 步只读预览、重启续跑动态适配 `raw`/`local`、待升级计数内存缓存与刷新、终检红/黄项快捷跳转复检、扩展受控恢复白名单（统一 `fw_do_restore`、含 `01-hardening.conf`/`hosts`/`20auto-upgrades`/`51unattended-upgrades-1804`/`99-bbr.conf`/`daemon.json` 及 `.N` 后缀）、5 模式服务日志含 `-f` 信号隔离、动态核心服务审计、报告 `0600` 原子写与覆写前基线漂移对比 | Day-2 运维闭环、受控恢复统一化与安全审计完善，隔离回归测试同步扩展 |
 
 ## 文档职责
 

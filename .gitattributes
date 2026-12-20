@@ -4,3 +4,6 @@
 *.yml text eol=lf
 tools/hooks/* text eol=lf
 LICENSE text eol=lf
+.gitattributes text eol=lf
+.gitignore text eol=lf
+

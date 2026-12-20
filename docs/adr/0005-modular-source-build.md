@@ -16,10 +16,10 @@
 ## 决策
 
 1. **源码层与交付层分离**：
-   - 根目录 [`00-tui.sh`](../../00-tui.sh) 与 [`comfyui-tui.sh`](../../comfyui-tui.sh) 继续作为**唯二用户交付入口**并保留在 Git 跟踪中（由构建脚本生成，保持单文件自包含、LF 换行、无外部 `source`）。
+   - 根目录 [`00-tui.sh`](../../00-tui.sh) 与 [`comfyui-tui.sh`](../../comfyui-tui.sh) 作为两个由 `src/` 构建的用户交付入口并保留在 Git 跟踪中（保持单文件自包含、LF 换行、无外部 `source`）；其后按 [ADR-0006](0006-local-tunnel-entry.md) 新增独立直接维护的第三入口 `tunnel-tui.sh`（兼容 macOS Bash 3.2+）。
    - 源码按职责拆分为三棵目录：
-     - `src/lib/`：双入口共享原语库（`ui_screen.sh`、`prompts.sh`、`backup.sh`）。
-     - `src/00-tui/`：基础运维脚本各独立模块（`00-header.sh`、`10-probes.sh`、`20-base.sh`、`30-users.sh`、`40-ssh_ufw.sh`、`50-fail2ban.sh`、`60-swap.sh`、`70-bbr.sh`、`80-verify_flow.sh`、`90-main.sh`）。其中 `60-swap.sh` 保留子 shell + `set -uo pipefail`（不开 `-e`）隔离风格不变。
+     - `src/lib/`：双入口共享原语库（`ui_screen.sh`、`prompts.sh`、`backup.sh`、`sys_common.sh`）。
+     - `src/00-tui/`：基础运维脚本各独立模块（`00-header.sh`、`05-ui.sh`、`10-probes.sh`、`15-probes_audit.sh`、`20-base.sh`、`30-users.sh`、`40-ssh_ufw.sh`、`50-fail2ban.sh`、`60-swap.sh`、`70-bbr.sh`、`80-verify.sh`、`82-backup_ops.sh`、`85-standard_init.sh`、`90-main.sh`）。其中 `60-swap.sh` 保留子 shell + `set -uo pipefail`（不开 `-e`）隔离风格不变。
      - `src/comfyui/`：ComfyUI 脚本各独立模块（`00-header.sh`、`10-probes_pkg.sh`、`20-driver.sh`、`30-python.sh`、`40-comfyui.sh`、`50-autostart.sh`、`60-verify_deploy.sh`、`70-menus.sh`、`90-main.sh`）。
 2. **零依赖构建与一致性门禁**：
    - 新增 [`tools/build.sh`](../../tools/build.sh)（纯 Bash，无 Make/Node 等外部构建依赖），按固定清单顺序拼装生成根目录 `00-tui.sh` 与 `comfyui-tui.sh`。

@@ -3,8 +3,8 @@
 ## 命令
 
 ```bash
-bash -n 00-tui.sh && shellcheck -S warning 00-tui.sh
-bash -n comfyui-tui.sh && shellcheck -S warning comfyui-tui.sh
+bash -n 00-tui.sh comfyui-tui.sh tunnel-tui.sh
+shellcheck -S warning 00-tui.sh comfyui-tui.sh tunnel-tui.sh
 bash tools/build.sh --check
 bash tools/sync_check.sh          # 必须输出「一致性 OK」
 bash tests/run.sh                 # 隔离打桩回归测试
@@ -16,10 +16,10 @@ bash tests/run.sh                 # 隔离打桩回归测试
 
 | 改动 | 必须做的 |
 |---|---|
-| 任何脚本改动 | 双脚本 `bash -n` + `shellcheck -S warning` + `sync_check` |
+| 任何脚本改动 | 三入口 `bash -n` + `shellcheck -S warning` + `sync_check` |
 | 改菜单编号/子菜单/默认参数 | 同批改 `features.md`、根 `README.md`、`comfyui-docs/README.md` |
 | 改状态来源或写入落点 | 同批改 `architecture.md` |
-| 改 `COMFY_BASE` | 同批改根 `README.md` 的 ComfyUI 包清单；`sync_check` 会比对 |
+| 改 `COMFY_BASE` | 同批改根 `README.md` 与 `comfyui-docs/README.md` 的 ComfyUI 包清单；`sync_check` 会比对 |
 | 改默认访问/UFW/自启 | 同批改 `features.md` 与本页验收步骤；必须真机验证 |
 | 新架构取舍 | 新建 `docs/adr/000N-*.md`，再回填 `architecture.md` |
 
