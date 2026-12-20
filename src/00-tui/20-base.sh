@@ -127,8 +127,22 @@ base_do_update() {
 }
 
 base_do_extra() {
-  local sel miss tok op pkg existing dup has_mod=0 has_plain=0
+  local sel miss tok op pkg existing dup has_mod=0 has_plain=0 skip_if_default_installed=0
   local -a sel_pkgs=() valid_pkgs=() next_pkgs=() miss_arr=()
+  case "${1:-}" in
+    "") ;;
+    --skip-if-default-installed) skip_if_default_installed=1 ;;
+    *) die_action "base_do_extra 未知参数：$1"; return 1 ;;
+  esac
+  if (( skip_if_default_installed )); then
+    # shellcheck disable=SC2086
+    miss="$(missing_pkgs ${TOOLS_EXTRA_DEFAULT})"
+    if [[ -z "${miss}" ]]; then
+      log "默认额外工具已全部安装（已满足；如需增装其他工具可在主菜单 2 项 3 操作）"
+      return 0
+    fi
+    printf '默认额外工具待补齐：%s\n' "${miss}"
+  fi
   read -rp "额外工具（空格分隔；支持 +包名/-包名 基于默认增减；none=不装）（回车=默认 ${TOOLS_EXTRA_DEFAULT}）: " sel || die "输入中断"
   sel="${sel:-${TOOLS_EXTRA_DEFAULT}}"
   [[ "${sel}" == "none" ]] && sel=""
