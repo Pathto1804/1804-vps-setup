@@ -592,4 +592,4 @@ run_cap _swap_subshell _swap_check_oom_risk "${SWAP_FILE}"
 assert_eq "${CAP_RC}" "0" "US-33 充足安全余量直接放行"
 assert_not_contains "${CAP_OUT}" "OOM Killer" "US-33 充足余量不弹 OOM 闸门"
 
-finish_test_file "test_phase2_safety"
+finish_test_file "test_safety_ssh_ufw_swap"

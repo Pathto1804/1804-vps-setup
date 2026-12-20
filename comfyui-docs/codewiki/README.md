@@ -24,5 +24,4 @@
 
 ## 维护规则
 
-遵循根 `AGENTS.md`「CodeWiki 维护原则」：行为/参数变更须同批更新 `features.md`、`comfyui-docs/README.md` 与根 `README.md`；共享术语仅维护于 `docs/codewiki/terms.md`；新取舍先写 `docs/adr/` 再回填 `architecture.md`。
-5. 改脚本后必须 `bash -n` + `shellcheck -S warning` + `tools/sync_check.sh`。
+遵循根 `AGENTS.md`「CodeWiki 维护原则」：行为/参数变更须同批更新 `features.md`、`comfyui-docs/README.md` 与根 `README.md`；共享术语仅维护于 `docs/codewiki/terms.md`；新取舍先写 `docs/adr/` 再回填 `architecture.md`；改脚本后必须 `bash -n` + `shellcheck -S warning` + `tools/sync_check.sh`。

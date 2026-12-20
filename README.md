@@ -50,7 +50,7 @@ bash <(curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/Pathto18
 | `6` | fail2ban（写入独立 `jail.d/99-1804-sshd.local` 兼容老机器 `jail.local`；标准初始化一键默认参数；含封禁后端展示、可选累进封禁、`ignoreip` 白名单管理与选号/手输解封 IPv4/IPv6） |
 | `7` | Swap（两阶段无损替换、低内存防 OOM 预警、原子写 swappiness 与 zram 探测提示） |
 | `8` | 网络与 BBR（原生两行 BBR 开关、`/etc/gai.conf` IPv4/IPv6 优先级切换、只读 DNS 与出站优先级验证） |
-| `9` | 终检与报告 / 排障（三档分层终检、`0600` 报告与覆写前基线漂移对比、红/黄项快捷跳转修复与一键复检、本机概览、动态服务与登录审计、5 模式服务日志含 `-f` 实时追踪、磁盘、定时任务、进程与 OOM、备份浏览与 9 类核心配置白名单受控恢复中心） |
+| `9` | 终检与报告 / 排障（三档分层终检、`0600` 报告与覆写前基线漂移对比、红/黄项快捷跳转修复与一键复检、本机概览、动态服务与登录审计、5 模式服务日志含 `-f` 实时追踪、磁盘、定时任务、进程与 OOM、备份浏览与 11 类核心配置白名单受控恢复中心） |
 | `q` | 退出 |
 
 进入编号只打开状态页或子菜单，不自动写入；主菜单空回车重问，子菜单 `0` 或空回车返回主菜单。
@@ -94,7 +94,7 @@ bash <(curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/Pathto18
 <!-- 与 comfyui-tui.sh 的 COMFY_BASE 保持一致；tools/sync_check.sh 会比对 -->
 ComfyUI 基础包：`git curl wget vim build-essential tmux htop ca-certificates ffmpeg libgl1 libglib2.0-0 aria2 nvtop ncdu pciutils iproute2`
 
-详细说明见 [ComfyUI 文档](comfyui-docs/README.md) 与 [部署指南（含 CPU 无卡测试）](comfyui-docs/deployment-guide.md)。
+详细说明见 [ComfyUI 文档](comfyui-docs/README.md) 与 [部署指南（含 CPU 测试模式）](comfyui-docs/deployment-guide.md)。
 
 ---
 

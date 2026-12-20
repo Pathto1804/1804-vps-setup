@@ -10,7 +10,7 @@ condarc_write() {
   cur="$(cat "${f}" 2>/dev/null || true)"
   [[ "${cur}" == *"${CONDA_MIRROR}"* ]] && { log ".condarc 已指向清华镜像（已满足）"; return 0; }
   if [[ -e "${f}" ]]; then
-    backup_file "${f}" >/dev/null || true
+    backup_file "${f}" >/dev/null || { die_action "备份 ${f} 失败"; return 1; }
     ask_yesno "覆盖现有 .condarc（将备份）？" y || { warn "保留现有 .condarc；mamba 可能仍走旧源"; return 0; }
   fi
   cat > "${f}" <<EOF
@@ -24,7 +24,7 @@ EOF
 }
 
 conda_init_bash() {
-  backup_file "${ROOT_HOME}/.bashrc" >/dev/null || true
+  backup_file "${ROOT_HOME}/.bashrc" >/dev/null || { die_action "备份 ${ROOT_HOME}/.bashrc 失败"; return 1; }
   HOME="${ROOT_HOME}" "${CONDA_BIN}" init bash || warn "conda init bash 失败；脚本仍用绝对路径调用 conda"
 }
 
@@ -33,11 +33,13 @@ miniforge_install() {
   if conda_ok; then
     if [[ "${MINIFORGE_DIR}" == "${ROOT_HOME}/miniforge3" ]]; then
       log "Miniforge 已安装（已满足）：$("${CONDA_BIN}" --version 2>/dev/null || true)"
-      conda_init_bash; condarc_write; return $?
+      conda_init_bash || return 1
+      condarc_write; return $?
     fi
     warn "检测到系统已有其他 conda：${CONDA_BIN}（$("${CONDA_BIN}" --version 2>/dev/null || true)）"
     if ask_yesno "直接复用已有 conda（选 n 则另行安装 Miniforge 到 ${ROOT_HOME}/miniforge3）？" y; then
-      conda_init_bash; condarc_write; return $?
+      conda_init_bash || return 1
+      condarc_write; return $?
     fi
     target_dir="${ROOT_HOME}/miniforge3"; want_new_miniforge=1
   fi
@@ -53,7 +55,7 @@ miniforge_install() {
   MINIFORGE_DIR="${target_dir}"; CONDA_BIN="${MINIFORGE_DIR}/bin/conda"; MAMBA_BIN="${MINIFORGE_DIR}/bin/mamba"
   _set_conda_env
   (( want_new_miniforge )) && CUSTOM_TARGET_SET=1
-  conda_init_bash
+  conda_init_bash || return 1
   condarc_write || return 1
   log "Miniforge 安装完成：$("${CONDA_BIN}" --version 2>/dev/null || true)"
 }

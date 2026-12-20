@@ -143,12 +143,12 @@ aria2c -x 16 -s 16 -c "https://hf-mirror.com/stabilityai/stable-diffusion-xl-bas
 
 ## 6. 远程访问与防火墙配置
 
-> `comfyui-tui.sh` 默认采用**方案 B（`--listen 0.0.0.0:8188`）**；方案 A（SSH 隧道）为菜单 `7` 后备。前端建议 **Google Chrome 143+**（[官方要求](https://docs.comfy.org/installation/system_requirements)）。
+> `comfyui-tui.sh` 默认采用**监听模式（`--listen 0.0.0.0:8188`）**；**隧道模式（SSH 隧道）**为菜单 `7` 后备。前端建议 **Google Chrome 143+**（[官方要求](https://docs.comfy.org/installation/system_requirements)）。
 
-| 访问方案 | 开放端口 | 安全组与 UFW | 说明 |
+| 访问方式 | 开放端口 | 安全组与 UFW | 说明 |
 | --- | --- | --- | --- |
-| **方案 A：SSH 隧道（推荐）** | 仅 `22/tcp` | 不放行 `8188` | 服务端仅绑回环；本地 `ssh -N -L 8188:127.0.0.1:8188 <user>@<IP>`，Manager 可直接界面装插件 |
-| **方案 B：直连 (`--listen 0.0.0.0`)** | `22/tcp` + `8188/tcp` | 安全组限本人 IP/32 + `sudo ufw allow 8188/tcp` | ComfyUI 无鉴权，勿对 `0.0.0.0/0` 裸露；Manager 默认拦截界面装插件，须终端 clone 或改用方案 A / 菜单 7 |
+| **隧道模式：SSH 隧道（推荐）** | 仅 `22/tcp` | 不放行 `8188` | 服务端仅绑回环；本地 `ssh -N -L 8188:127.0.0.1:8188 <user>@<IP>`，Manager 可直接界面装插件 |
+| **监听模式：直连 (`--listen 0.0.0.0`)** | `22/tcp` + `8188/tcp` | 安全组限本人 IP/32 + `sudo ufw allow 8188/tcp` | ComfyUI 无鉴权，勿对 `0.0.0.0/0` 裸露；Manager 默认拦截界面装插件，须终端 clone 或改用隧道模式 / 菜单 7 |
 
 ## 7. 配置开机自启与后台守护
 
@@ -188,7 +188,7 @@ aria2c -x 16 -s 16 -c "https://hf-mirror.com/stabilityai/stable-diffusion-xl-bas
 
 * **运维命令**：`sudo systemctl status|restart|stop comfyui`、`ss -tlnp | grep 8188`、`journalctl -u comfyui -f`、`nvtop`、`ncdu ~`。
 
-## 8. 无卡（CPU）快速测试模式
+## 8. CPU 测试模式
 
 在**无 GPU 的普通云服务器或虚拟机**验证搭建、网页 UI、Manager 与自启时，**跳过所有显卡驱动与 CUDA 步骤**，可仅安装最小系统依赖（`git wget curl vim ffmpeg libgl1 libglib2.0-0`）与纯 CPU PyTorch（省去 3–4 GB CUDA 依赖）：
 

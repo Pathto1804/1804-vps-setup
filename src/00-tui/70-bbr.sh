@@ -252,9 +252,9 @@ bbr_menu() {
     case "${UI_REPLY}" in
       0) return 0 ;;
       1) act bbr_do_toggle || true ;;
-      2) bbr_do_show ;;
-      3) act net_do_toggle_gai ;;
-      4) net_do_dns_check ;;
+      2) act bbr_do_show || true ;;
+      3) act net_do_toggle_gai || true ;;
+      4) act net_do_dns_check || true ;;
     esac
     page_wait "按回车返回网络与 BBR 菜单…"
   done

@@ -18,7 +18,7 @@
 ## 决策
 
 1. **第二入口** `comfyui-tui.sh` 放在仓库根目录，与 `00-tui.sh` 并列，单文件自包含；不 `source` 仓库文件，UI 原语与备份函数允许重复。
-2. **双文档树**：`docs/` 继续服务基础脚本；`comfyui-docs/` 服务 ComfyUI 脚本，包含 README、两份指南与 `codewiki/`。共享术语只在 `docs/codewiki/terms.md` 定义，`comfyui-docs/codewiki/terms.md` 只写专属术语并链接回去。ADR 共用 `docs/adr/`，本页为仓库级决策。
+2. **双文档树**：`docs/` 继续服务基础脚本；`comfyui-docs/` 服务 ComfyUI 脚本，包含 README、部署指南与 `codewiki/`。共享术语只在 `docs/codewiki/terms.md` 定义，`comfyui-docs/codewiki/terms.md` 只写专属术语并链接回去。ADR 共用 `docs/adr/`，本页为仓库级决策。
 3. **平台优先级**：`00-tui.sh` 保持 Debian 12/13 一等；`comfyui-tui.sh` 以 Ubuntu 22.04/24.04 为一等，Debian 12/13 仅走 NVIDIA 官方源、兼容但未逐版本验证。
 4. **root-only**：`sudo -i` 后运行，安装到 `/root`；systemd `User=root`。非 root/多用户不在 v1 范围。
 5. **驱动门槛**：GPU 模式要求 `nvidia-smi` CUDA Version >= 13.0（驱动 >=580）。不足只提供升级路径，装完停流程等重启；**不提供 `cu126` 回退**。

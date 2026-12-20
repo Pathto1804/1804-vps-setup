@@ -53,7 +53,14 @@ apt_update_index() {
   apt_run update || { die_action "apt-get update 失败（检查网络与软件源）"; return 1; }
   # shellcheck disable=SC2034
   APT_UPDATED=1
+  declare -F apt_pending_invalidate >/dev/null 2>&1 && apt_pending_invalidate || true
   return 0
+}
+
+fw_added() {
+  local out
+  out="$(LC_ALL=C ufw show added 2>/dev/null)" || true
+  printf '%s' "${out}"
 }
 
 mirror_instructions() {
@@ -86,4 +93,12 @@ exec_linuxmirrors_script() {   # exec_linuxmirrors_script <标签> <URL> [额外
   (( rc == 0 )) || { die_action "${label}脚本退出异常（exit ${rc}）"; return 1; }
   log "${label}脚本执行完成"
   return 0
+}
+
+mirror_execute_linuxmirrors() {   # mirror_execute_linuxmirrors [标签]
+  local label="${1:-换源}"
+  if declare -F apt_backup_sources >/dev/null 2>&1; then
+    apt_backup_sources
+  fi
+  exec_linuxmirrors_script "${label}" "${LINUXMIRRORS_URL}"
 }

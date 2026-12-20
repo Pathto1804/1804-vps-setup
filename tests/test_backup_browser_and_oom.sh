@@ -172,4 +172,4 @@ assert_contains_all "${deg_diff}" "降级 diff" "未安装 diff 命令" "Passwor
 
 assert_no_net_calls "阶段 A 不应触发任何网络命令"
 
-finish_test_file "test_ops_closures_a"
+finish_test_file "test_backup_browser_and_oom"

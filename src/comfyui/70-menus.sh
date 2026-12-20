@@ -58,8 +58,6 @@ status_menu() {
 }
 
 # ============ 菜单：基础包与镜像 ============
-mirror_execute_linuxmirrors() { exec_linuxmirrors_script "系统换源" "${LINUXMIRRORS_URL}"; }
-
 # 返回：0 已执行成功；1 执行失败；2 用户未执行（仅展示说明）
 mirror_change_action() {
   printf '\n'
@@ -69,7 +67,7 @@ mirror_change_action() {
   ui_sep
   printf '\n'
   if ask_yesno "已阅读以上免责声明并自愿承担风险，是否立即执行换源命令？" n; then
-    mirror_execute_linuxmirrors || return 1
+    mirror_execute_linuxmirrors "系统换源" || return 1
     return 0
   fi
   log "未自动执行；如需手动运行可复制上方命令"
@@ -428,7 +426,7 @@ write_manager_security_level() {
   comfy_present || { die_action "未在 ${COMFY_DIR} 检测到 ComfyUI（缺少 main.py）"; return 1; }
   cfg="$(manager_config_file)"; [[ -n "${cfg}" ]] || cfg="${COMFY_DIR}/user/__manager/config.ini"
   mkdir -p "$(dirname "${cfg}")" || { die_action "创建 Manager 配置目录失败：$(dirname "${cfg}")"; return 1; }
-  [[ -f "${cfg}" ]] && { backup_file "${cfg}" >/dev/null || true; src="${cfg}"; }
+  [[ -f "${cfg}" ]] && { backup_file "${cfg}" >/dev/null || { die_action "备份 ${cfg} 失败"; return 1; }; src="${cfg}"; }
   tmp="${TMPD}/manager-config.ini.new"
   if ! awk -v lvl="${level}" '
     BEGIN { done=0; in_def=0; has_def=0 }

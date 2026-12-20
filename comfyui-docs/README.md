@@ -60,7 +60,7 @@ ComfyUI 基础包：`git curl wget vim build-essential tmux htop ca-certificates
 
 ## 详细文档与维护
 
-- [部署指南（手动等价流程与 CPU 无卡测试）](deployment-guide.md)
+- [部署指南（手动等价流程与 CPU 测试模式）](deployment-guide.md)
 - [维护者知识库](codewiki/README.md) · [ADR-0004：ComfyUI 第二入口](../docs/adr/0004-comfyui-entry.md)
 - **约束要点**：无项目私有状态（只读 `nvidia-smi`/conda/systemd/`/start.d`/`ss`/`ufw`/git），菜单动作经 `act` 隔离，改配置前备份至 `/root/vps-init-backups/`。
 - 共享术语只在 [`docs/codewiki/terms.md`](../docs/codewiki/terms.md) 定义；本目录的 `codewiki/terms.md` 只写 ComfyUI 专属术语。

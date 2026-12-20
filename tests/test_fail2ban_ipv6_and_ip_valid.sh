@@ -168,4 +168,4 @@ assert_rc 0 grep -qxF "set sshd unbanip 2001:db8::99" "${F2B_LOG}"
 menu_out="$(COLUMNS=80 act f2b_menu <<< $'0\n' 2>&1)"
 assert_contains_all "${menu_out}" "f2b_menu" "白名单" "2001:db8::/32" "管理白名单"
 
-finish_test_file "test_ops_closures_c"
+finish_test_file "test_fail2ban_ipv6_and_ip_valid"

@@ -613,7 +613,7 @@ fw_menu() {
     e_kbd="$(eff_val "${eff}" "${kbd_key}")"
     e_users="$(sshd_allowusers_raw "${eff}")"; [[ -n "${e_users}" ]] || e_users="未限制"
     e_tries="$(eff_val "${eff}" maxauthtries)"
-    hard_users=""; [[ -f "${HARD}" ]] && hard_users="$(sed -n 's/^AllowUsers[[:space:]]\+//p' "${HARD}" | tr -d '\r')"
+    hard_users=""; [[ -f "${HARD}" ]] && hard_users="$(sed -n 's/^AllowUsers[[:space:]]\+//p' "${HARD}" | tr -d '\r' || true)"
     if [[ -n "${hard_users}" && -n "${ADMIN_USER:-}" && "${hard_users}" != "${ADMIN_USER}" ]]; then
       e_users="${e_users} ${C_Y}（本进程管理员为 ${ADMIN_USER}，改用单用户加固后将覆盖）${C_0}"
     fi

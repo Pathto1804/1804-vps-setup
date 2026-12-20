@@ -281,7 +281,6 @@ port_listening() {
 
 fw_installed() { command -v ufw >/dev/null 2>&1; }
 fw_raw()       { LC_ALL=C ufw status 2>/dev/null || true; }
-fw_added()     { LC_ALL=C ufw show added 2>/dev/null || true; }
 fw_active()    { [[ "$(fw_raw)" == Status:\ active* ]]; }
 fw_has_port_from_raw() {
   local out="$1"
@@ -859,7 +858,14 @@ apt_update_index() {
   apt_run update || { die_action "apt-get update 失败（检查网络与软件源）"; return 1; }
   # shellcheck disable=SC2034
   APT_UPDATED=1
+  declare -F apt_pending_invalidate >/dev/null 2>&1 && apt_pending_invalidate || true
   return 0
+}
+
+fw_added() {
+  local out
+  out="$(LC_ALL=C ufw show added 2>/dev/null)" || true
+  printf '%s' "${out}"
 }
 
 mirror_instructions() {
@@ -892,6 +898,14 @@ exec_linuxmirrors_script() {   # exec_linuxmirrors_script <标签> <URL> [额外
   (( rc == 0 )) || { die_action "${label}脚本退出异常（exit ${rc}）"; return 1; }
   log "${label}脚本执行完成"
   return 0
+}
+
+mirror_execute_linuxmirrors() {   # mirror_execute_linuxmirrors [标签]
+  local label="${1:-换源}"
+  if declare -F apt_backup_sources >/dev/null 2>&1; then
+    apt_backup_sources
+  fi
+  exec_linuxmirrors_script "${label}" "${LINUXMIRRORS_URL}"
 }
 # ============ 驱动 ============
 nvidia_repo_name() {
@@ -1112,7 +1126,7 @@ cuda_toolkit_install() {
   fi
   apt_run install "${apt_flags[@]}" cuda-toolkit || { die_action "cuda-toolkit 安装失败"; return 1; }
   apt_clean_archives
-  backup_file "${bashrc}" >/dev/null || true
+  backup_file "${bashrc}" >/dev/null || { die_action "备份 ${bashrc} 失败"; return 1; }
   if ! grep -qF '/usr/local/cuda/bin' "${bashrc}" 2>/dev/null; then
     # shellcheck disable=SC2016
     printf '\nexport PATH="/usr/local/cuda/bin${PATH:+:${PATH}}"\nexport LD_LIBRARY_PATH="/usr/local/cuda/lib64${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"\n' \
@@ -1178,7 +1192,7 @@ condarc_write() {
   cur="$(cat "${f}" 2>/dev/null || true)"
   [[ "${cur}" == *"${CONDA_MIRROR}"* ]] && { log ".condarc 已指向清华镜像（已满足）"; return 0; }
   if [[ -e "${f}" ]]; then
-    backup_file "${f}" >/dev/null || true
+    backup_file "${f}" >/dev/null || { die_action "备份 ${f} 失败"; return 1; }
     ask_yesno "覆盖现有 .condarc（将备份）？" y || { warn "保留现有 .condarc；mamba 可能仍走旧源"; return 0; }
   fi
   cat > "${f}" <<EOF
@@ -1192,7 +1206,7 @@ EOF
 }
 
 conda_init_bash() {
-  backup_file "${ROOT_HOME}/.bashrc" >/dev/null || true
+  backup_file "${ROOT_HOME}/.bashrc" >/dev/null || { die_action "备份 ${ROOT_HOME}/.bashrc 失败"; return 1; }
   HOME="${ROOT_HOME}" "${CONDA_BIN}" init bash || warn "conda init bash 失败；脚本仍用绝对路径调用 conda"
 }
 
@@ -1201,11 +1215,13 @@ miniforge_install() {
   if conda_ok; then
     if [[ "${MINIFORGE_DIR}" == "${ROOT_HOME}/miniforge3" ]]; then
       log "Miniforge 已安装（已满足）：$("${CONDA_BIN}" --version 2>/dev/null || true)"
-      conda_init_bash; condarc_write; return $?
+      conda_init_bash || return 1
+      condarc_write; return $?
     fi
     warn "检测到系统已有其他 conda：${CONDA_BIN}（$("${CONDA_BIN}" --version 2>/dev/null || true)）"
     if ask_yesno "直接复用已有 conda（选 n 则另行安装 Miniforge 到 ${ROOT_HOME}/miniforge3）？" y; then
-      conda_init_bash; condarc_write; return $?
+      conda_init_bash || return 1
+      condarc_write; return $?
     fi
     target_dir="${ROOT_HOME}/miniforge3"; want_new_miniforge=1
   fi
@@ -1221,7 +1237,7 @@ miniforge_install() {
   MINIFORGE_DIR="${target_dir}"; CONDA_BIN="${MINIFORGE_DIR}/bin/conda"; MAMBA_BIN="${MINIFORGE_DIR}/bin/mamba"
   _set_conda_env
   (( want_new_miniforge )) && CUSTOM_TARGET_SET=1
-  conda_init_bash
+  conda_init_bash || return 1
   condarc_write || return 1
   log "Miniforge 安装完成：$("${CONDA_BIN}" --version 2>/dev/null || true)"
 }
@@ -1337,7 +1353,7 @@ pip_config_write() {
   fi
   [[ "${cur}" == "${PIP_MIRROR}" ]] && { log "pip 已指向阿里云镜像（已满足）"; return 0; }
   if [[ -e "${f}" ]]; then
-    backup_file "${f}" >/dev/null || true
+    backup_file "${f}" >/dev/null || { die_action "备份 ${f} 失败"; return 1; }
     ask_yesno "覆盖现有 pip 配置 ${f}（将备份）？" y || { warn "保留现有 pip 配置"; return 0; }
   fi
   mkdir -p "$(dirname "${f}")" || { die_action "创建 pip 配置目录失败"; return 1; }
@@ -1612,7 +1628,7 @@ EOF
     systemctl start "${SERVICE_NAME}" || { die_action "systemctl start ${SERVICE_NAME} 失败"; return 1; }
     return 0
   fi
-  backup_file "${UNIT_FILE}" >/dev/null || true
+  backup_file "${UNIT_FILE}" >/dev/null || { rm -f -- "${tmp_unit}"; die_action "备份 ${UNIT_FILE} 失败"; return 1; }
   mv -f -- "${tmp_unit}" "${UNIT_FILE}" || { die_action "写入 ${UNIT_FILE} 失败"; return 1; }
   AUTOSTART_CHANGED=1
   systemctl daemon-reload               || { die_action "systemctl daemon-reload 失败"; return 1; }
@@ -1636,7 +1652,7 @@ EOF
   if [[ -f "${STARTD_FILE}" && -x "${STARTD_FILE}" ]] && cmp -s "${tmp_script}" "${STARTD_FILE}"; then
     rm -f -- "${tmp_script}"; log "${STARTD_FILE} 配置未变化（已满足）"; return 0
   fi
-  backup_file "${STARTD_FILE}" >/dev/null || true
+  backup_file "${STARTD_FILE}" >/dev/null || { rm -f -- "${tmp_script}"; die_action "备份 ${STARTD_FILE} 失败"; return 1; }
   mv -f -- "${tmp_script}" "${STARTD_FILE}" || { die_action "写入 ${STARTD_FILE} 失败"; return 1; }
   chmod +x "${STARTD_FILE}" || { die_action "chmod +x ${STARTD_FILE} 失败"; return 1; }
   AUTOSTART_CHANGED=1
@@ -1713,14 +1729,14 @@ autostart_write() {
 autostart_remove() {
   ask_yesno "删除 ComfyUI 开机自启配置？" n || { log "已取消"; return 0; }
   if unit_exists; then
-    backup_file "${UNIT_FILE}" >/dev/null || true
+    backup_file "${UNIT_FILE}" >/dev/null || { die_action "备份 ${UNIT_FILE} 失败"; return 1; }
     systemctl disable --now "${SERVICE_NAME}" >/dev/null 2>&1 || true
     rm -f "${UNIT_FILE}" || { die_action "删除 ${UNIT_FILE} 失败"; return 1; }
     systemctl daemon-reload >/dev/null 2>&1 || true
     log "已删除 systemd 服务"
   fi
   if startd_exists && [[ -f "${STARTD_FILE}" ]]; then
-    backup_file "${STARTD_FILE}" >/dev/null || true
+    backup_file "${STARTD_FILE}" >/dev/null || { die_action "备份 ${STARTD_FILE} 失败"; return 1; }
     rm -f "${STARTD_FILE}" || { die_action "删除 ${STARTD_FILE} 失败"; return 1; }
     log "已删除 /start.d 自启脚本"
   fi
@@ -2062,8 +2078,6 @@ status_menu() {
 }
 
 # ============ 菜单：基础包与镜像 ============
-mirror_execute_linuxmirrors() { exec_linuxmirrors_script "系统换源" "${LINUXMIRRORS_URL}"; }
-
 # 返回：0 已执行成功；1 执行失败；2 用户未执行（仅展示说明）
 mirror_change_action() {
   printf '\n'
@@ -2073,7 +2087,7 @@ mirror_change_action() {
   ui_sep
   printf '\n'
   if ask_yesno "已阅读以上免责声明并自愿承担风险，是否立即执行换源命令？" n; then
-    mirror_execute_linuxmirrors || return 1
+    mirror_execute_linuxmirrors "系统换源" || return 1
     return 0
   fi
   log "未自动执行；如需手动运行可复制上方命令"
@@ -2432,7 +2446,7 @@ write_manager_security_level() {
   comfy_present || { die_action "未在 ${COMFY_DIR} 检测到 ComfyUI（缺少 main.py）"; return 1; }
   cfg="$(manager_config_file)"; [[ -n "${cfg}" ]] || cfg="${COMFY_DIR}/user/__manager/config.ini"
   mkdir -p "$(dirname "${cfg}")" || { die_action "创建 Manager 配置目录失败：$(dirname "${cfg}")"; return 1; }
-  [[ -f "${cfg}" ]] && { backup_file "${cfg}" >/dev/null || true; src="${cfg}"; }
+  [[ -f "${cfg}" ]] && { backup_file "${cfg}" >/dev/null || { die_action "备份 ${cfg} 失败"; return 1; }; src="${cfg}"; }
   tmp="${TMPD}/manager-config.ini.new"
   if ! awk -v lvl="${level}" '
     BEGIN { done=0; in_def=0; has_def=0 }

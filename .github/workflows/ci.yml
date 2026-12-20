@@ -36,9 +36,10 @@ jobs:
             echo "docs_only=false" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
+          DOCS_ONLY_RE='^(README\.md|AGENTS\.md|LICENSE|\.gitignore|\.gitattributes)$|^(docs|comfyui-docs)/'
           while IFS= read -r path; do
             [[ -z "${path}" ]] && continue
-            if [[ ! "${path}" =~ ^(README\.md|docs/|comfyui-docs/|LICENSE|\.gitignore)$ ]]; then
+            if [[ ! "${path}" =~ ${DOCS_ONLY_RE} ]]; then
               echo "docs_only=false" >> "${GITHUB_OUTPUT}"
               exit 0
             fi
@@ -98,3 +99,36 @@ jobs:
           bash tools/sync_check.sh
           apt-get install -y --no-install-recommends jq
           bash tests/run.sh
+
+  ubuntu24-comfy-smoke:
+    needs: changes
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:24.04
+    steps:
+      - name: Skip container smoke on docs-only changes
+        if: needs.changes.outputs.docs_only == 'true'
+        shell: bash
+        run: |
+          echo "Docs-only change: skipping Ubuntu 24.04 COMFY_BASE apt smoke."
+
+      - uses: actions/checkout@v7
+        if: needs.changes.outputs.docs_only != 'true'
+
+      - name: Verify COMFY_BASE packages exist in Ubuntu 24.04 apt repository
+        if: needs.changes.outputs.docs_only != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          apt-get -o Acquire::Retries=3 update
+          comfy_pkgs="$(sed -n 's/^COMFY_BASE="\(.*\)"$/\1/p' comfyui-tui.sh)"
+          if [[ -z "${comfy_pkgs}" ]]; then
+            echo "Failed to extract COMFY_BASE from comfyui-tui.sh" >&2
+            exit 1
+          fi
+          for pkg in ${comfy_pkgs}; do
+            if ! apt-cache show "${pkg}" >/dev/null 2>&1; then
+              echo "Package not found in Ubuntu 24.04 apt repository: ${pkg}" >&2
+              exit 1
+            fi
+          done

@@ -494,4 +494,4 @@ ntp_synced >/dev/null || true
 f2b_banaction >/dev/null || true
 assert_no_net_calls "Phase 3 只读探针不得触发外网命令"
 
-finish_test_file "test_phase3_compat"
+finish_test_file "test_compat_fail2ban_apt_ntp"

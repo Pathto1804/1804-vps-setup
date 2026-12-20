@@ -6,9 +6,10 @@
 #   3. 包清单：00-tui.sh 的 BASE/TOOLS_EXTRA_DEFAULT vs README/教程；
 #      comfyui-tui.sh 的 COMFY_BASE vs README 及 comfyui-docs/README 的 ComfyUI 包清单
 #   4. 项目私有状态文件不得复活：/root/.vps-init.conf、/root/.comfyui-tui.conf、~/.tunnel-tui.conf
+#      tunnel-tui.sh Bash 3.2 静态兼容性门禁
 #   5. 两套文档树存在（docs/、comfyui-docs/）
 #   6. 源码构建一致性：tools/build.sh --check
-#   [--full] 追加：逐文件 bash -n、shellcheck -S warning、bash tests/run.sh
+#   [--full] 追加：逐文件 bash -n（含 src/**/*.sh）、shellcheck -S warning、bash tests/run.sh
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -107,6 +108,17 @@ for f in "${ENTRY}" "${COMFY_ENTRY}" "${TUNNEL_ENTRY}"; do
   fi
 done
 
+# ---- 4b. tunnel-tui.sh Bash 3.2 静态兼容性门禁 ----
+if [[ -f "${TUNNEL_ENTRY}" ]]; then
+  bash32_re='(^|[^[:alnum:]_])(declare[[:space:]]+-[a-zA-Z]*[An]|local[[:space:]]+-[a-zA-Z]*n|mapfile|readarray|coproc)([^[:alnum:]_]|$)|shopt[[:space:]]+-s[[:space:]]+globstar|\[\[[[:space:]]+-v([^[:alnum:]_]|$)|\$\{[^}]*(,,|\^\^)[^}]*\}|&>>|\|&|;;&|;&'
+  bash32_hits="$(awk '!/^[[:space:]]*#/ { printf "%d:%s\n", NR, $0 }' "${TUNNEL_ENTRY}" | grep -E "${bash32_re}" || true)"
+  if [[ -n "${bash32_hits}" ]]; then
+    echo "❌ ${TUNNEL_ENTRY} 检测到 Bash 4+ 语法（须兼容 macOS Bash 3.2）："
+    printf '%s\n' "${bash32_hits}" | sed 's/^/    /'
+    BAD+=1
+  fi
+fi
+
 # ---- 5. 两套文档树 ----
 for d in docs/codewiki comfyui-docs/codewiki; do
   [[ -d "${d}" ]] || { echo "❌ 缺少文档目录：${d}"; BAD+=1; }
@@ -142,6 +154,10 @@ if (( FULL_MODE )); then
   for f in "${ALL_SCRIPTS[@]}"; do
     bash -n "${f}" || BAD+=1
   done
+  while IFS= read -r f; do
+    [[ -z "${f}" ]] && continue
+    bash -n "${f}" || BAD+=1
+  done < <(find src -type f -name '*.sh' | LC_ALL=C sort)
   if sc_bin="$(find_shellcheck)"; then
     "${sc_bin}" -S warning "${ALL_SCRIPTS[@]}" || BAD+=1
   elif [[ "${SYNC_CHECK_ALLOW_NO_SHELLCHECK:-0}" == "1" ]]; then

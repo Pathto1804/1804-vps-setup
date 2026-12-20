@@ -217,7 +217,7 @@ cuda_toolkit_install() {
   fi
   apt_run install "${apt_flags[@]}" cuda-toolkit || { die_action "cuda-toolkit 安装失败"; return 1; }
   apt_clean_archives
-  backup_file "${bashrc}" >/dev/null || true
+  backup_file "${bashrc}" >/dev/null || { die_action "备份 ${bashrc} 失败"; return 1; }
   if ! grep -qF '/usr/local/cuda/bin' "${bashrc}" 2>/dev/null; then
     # shellcheck disable=SC2016
     printf '\nexport PATH="/usr/local/cuda/bin${PATH:+:${PATH}}"\nexport LD_LIBRARY_PATH="/usr/local/cuda/lib64${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"\n' \

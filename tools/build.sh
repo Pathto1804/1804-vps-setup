@@ -42,6 +42,7 @@ declare -a BASE_PARTS=(
   "src/lib/ui_screen.sh"
   "src/00-tui/05-ui.sh"
   "src/00-tui/10-probes.sh"
+  "src/00-tui/15-probes_audit.sh"
   "src/lib/prompts.sh"
   "src/lib/backup.sh"
   "src/lib/sys_common.sh"
@@ -51,7 +52,9 @@ declare -a BASE_PARTS=(
   "src/00-tui/50-fail2ban.sh"
   "src/00-tui/60-swap.sh"
   "src/00-tui/70-bbr.sh"
-  "src/00-tui/80-verify_flow.sh"
+  "src/00-tui/80-verify.sh"
+  "src/00-tui/82-backup_ops.sh"
+  "src/00-tui/85-standard_init.sh"
   "src/00-tui/90-main.sh"
 )
 

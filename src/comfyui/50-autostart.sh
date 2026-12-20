@@ -94,7 +94,7 @@ EOF
     systemctl start "${SERVICE_NAME}" || { die_action "systemctl start ${SERVICE_NAME} 失败"; return 1; }
     return 0
   fi
-  backup_file "${UNIT_FILE}" >/dev/null || true
+  backup_file "${UNIT_FILE}" >/dev/null || { rm -f -- "${tmp_unit}"; die_action "备份 ${UNIT_FILE} 失败"; return 1; }
   mv -f -- "${tmp_unit}" "${UNIT_FILE}" || { die_action "写入 ${UNIT_FILE} 失败"; return 1; }
   AUTOSTART_CHANGED=1
   systemctl daemon-reload               || { die_action "systemctl daemon-reload 失败"; return 1; }
@@ -118,7 +118,7 @@ EOF
   if [[ -f "${STARTD_FILE}" && -x "${STARTD_FILE}" ]] && cmp -s "${tmp_script}" "${STARTD_FILE}"; then
     rm -f -- "${tmp_script}"; log "${STARTD_FILE} 配置未变化（已满足）"; return 0
   fi
-  backup_file "${STARTD_FILE}" >/dev/null || true
+  backup_file "${STARTD_FILE}" >/dev/null || { rm -f -- "${tmp_script}"; die_action "备份 ${STARTD_FILE} 失败"; return 1; }
   mv -f -- "${tmp_script}" "${STARTD_FILE}" || { die_action "写入 ${STARTD_FILE} 失败"; return 1; }
   chmod +x "${STARTD_FILE}" || { die_action "chmod +x ${STARTD_FILE} 失败"; return 1; }
   AUTOSTART_CHANGED=1
@@ -195,14 +195,14 @@ autostart_write() {
 autostart_remove() {
   ask_yesno "删除 ComfyUI 开机自启配置？" n || { log "已取消"; return 0; }
   if unit_exists; then
-    backup_file "${UNIT_FILE}" >/dev/null || true
+    backup_file "${UNIT_FILE}" >/dev/null || { die_action "备份 ${UNIT_FILE} 失败"; return 1; }
     systemctl disable --now "${SERVICE_NAME}" >/dev/null 2>&1 || true
     rm -f "${UNIT_FILE}" || { die_action "删除 ${UNIT_FILE} 失败"; return 1; }
     systemctl daemon-reload >/dev/null 2>&1 || true
     log "已删除 systemd 服务"
   fi
   if startd_exists && [[ -f "${STARTD_FILE}" ]]; then
-    backup_file "${STARTD_FILE}" >/dev/null || true
+    backup_file "${STARTD_FILE}" >/dev/null || { die_action "备份 ${STARTD_FILE} 失败"; return 1; }
     rm -f "${STARTD_FILE}" || { die_action "删除 ${STARTD_FILE} 失败"; return 1; }
     log "已删除 /start.d 自启脚本"
   fi

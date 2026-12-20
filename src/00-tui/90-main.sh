@@ -172,15 +172,15 @@ main() {
         act do_standard_init || true
         page_wait "按回车返回主菜单…"
         ;;
-      1) act mirror_info_menu ;;
-      2) act base_menu ;;
-      3) act timezone_menu ;;
-      4) act user_menu ;;
-      5) act fw_menu ;;
-      6) act f2b_menu ;;
+      1) act mirror_info_menu || true ;;
+      2) act base_menu || true ;;
+      3) act timezone_menu || true ;;
+      4) act user_menu || true ;;
+      5) act fw_menu || true ;;
+      6) act f2b_menu || true ;;
       7) scr_clear; act run_swap_menu || true ;;
-      8) act bbr_menu ;;
-      9) act verify_menu ;;
+      8) act bbr_menu || true ;;
+      9) act verify_menu || true ;;
     esac
   done
   printf '\n%s再见。%s\n' "${C_D}" "${C_0}"

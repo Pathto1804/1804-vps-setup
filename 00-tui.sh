@@ -821,7 +821,6 @@ ss_listen_ports() {   # 监听端口的本地地址列（如 0.0.0.0:2222）
 _ufw_out()           { local out; out="$(LC_ALL=C ufw "$@" 2>/dev/null)" || true; printf '%s' "${out}"; }
 fw_status_numbered() { _ufw_out status numbered; }
 fw_status_verbose()  { _ufw_out status verbose; }
-fw_added()           { _ufw_out show added; }
 FW_RAW="" FW_VERB="" FW_ADDED=""
 fw_refresh() {
   if ! command -v ufw >/dev/null 2>&1; then FW_RAW=""; FW_VERB=""; FW_ADDED=""; return 0; fi
@@ -2465,7 +2464,14 @@ apt_update_index() {
   apt_run update || { die_action "apt-get update 失败（检查网络与软件源）"; return 1; }
   # shellcheck disable=SC2034
   APT_UPDATED=1
+  declare -F apt_pending_invalidate >/dev/null 2>&1 && apt_pending_invalidate || true
   return 0
+}
+
+fw_added() {
+  local out
+  out="$(LC_ALL=C ufw show added 2>/dev/null)" || true
+  printf '%s' "${out}"
 }
 
 mirror_instructions() {
@@ -2499,6 +2505,14 @@ exec_linuxmirrors_script() {   # exec_linuxmirrors_script <标签> <URL> [额外
   log "${label}脚本执行完成"
   return 0
 }
+
+mirror_execute_linuxmirrors() {   # mirror_execute_linuxmirrors [标签]
+  local label="${1:-换源}"
+  if declare -F apt_backup_sources >/dev/null 2>&1; then
+    apt_backup_sources
+  fi
+  exec_linuxmirrors_script "${label}" "${LINUXMIRRORS_URL}"
+}
 # ============ 模块 2：系统更新与基础工具 ============
 APT_UPDATED=0
 # 进程内轻量缓存待升级包计数（绝不落盘；写包操作或手动刷新后失效）
@@ -2516,14 +2530,6 @@ apt_pending_cached() {
     APT_PENDING_CACHED=1
   fi
   printf '%s' "${APT_PENDING_CACHE}"
-}
-
-apt_update_index() {
-  log "apt-get update"
-  apt_run update || { die_action "apt-get update 失败（检查网络与软件源）"; return 1; }
-  APT_UPDATED=1
-  apt_pending_invalidate
-  return 0
 }
 
 apt_list_has_index() {
@@ -3268,10 +3274,16 @@ base_menu() {
       5) act base_do_clean ;;
       6) act base_do_journald_limit || true ;;
       7) act base_do_docker || true ;;
-      8) apt_pending_invalidate; apt_pending_cached >/dev/null; log "已刷新待升级包计数：${APT_PENDING_CACHE} 项" ;;
+      8) act _base_refresh_pending || true ;;
     esac
     page_wait "按回车返回系统更新菜单…"
   done
+}
+
+_base_refresh_pending() {
+  apt_pending_invalidate
+  apt_pending_cached >/dev/null || { die_action "刷新待升级包计数失败"; return 1; }
+  log "已刷新待升级包计数：${APT_PENDING_CACHE} 项"
 }
 
 # ============ 模块 4：用户、密码、sudo 和密钥 ============
@@ -4715,7 +4727,7 @@ fw_menu() {
     e_kbd="$(eff_val "${eff}" "${kbd_key}")"
     e_users="$(sshd_allowusers_raw "${eff}")"; [[ -n "${e_users}" ]] || e_users="未限制"
     e_tries="$(eff_val "${eff}" maxauthtries)"
-    hard_users=""; [[ -f "${HARD}" ]] && hard_users="$(sed -n 's/^AllowUsers[[:space:]]\+//p' "${HARD}" | tr -d '\r')"
+    hard_users=""; [[ -f "${HARD}" ]] && hard_users="$(sed -n 's/^AllowUsers[[:space:]]\+//p' "${HARD}" | tr -d '\r' || true)"
     if [[ -n "${hard_users}" && -n "${ADMIN_USER:-}" && "${hard_users}" != "${ADMIN_USER}" ]]; then
       e_users="${e_users} ${C_Y}（本进程管理员为 ${ADMIN_USER}，改用单用户加固后将覆盖）${C_0}"
     fi
@@ -5077,7 +5089,7 @@ f2b_menu() {
       f2b_desc="$(ui_badge_eq "${st:-未知}" "active" "active" warn "${st:-未知}")"
       raw="$(f2b_status_raw)"
       if [[ -n "${raw}" ]]; then
-        banned="$(printf '%s\n' "${raw}" | awk '/Currently banned:/{c=$NF} END{print c+0}')"
+        banned="$(printf '%s\n' "${raw}" | awk '/Currently banned:/{c=$NF} END{print c+0}' || true)"
         jail_desc="$(ui_badge ok "运行中（封禁 ${banned} 个）")"
       else
         jail_desc="$(ui_badge warn "未启用")"
@@ -5390,7 +5402,7 @@ swap_do_status() {
     ui_box_line "${C_D}无${C_0}"
   fi
   ui_box_sec "根分区空间"
-  line="$(df -h / | sed -n '2p')"
+  line="$(df -h / | sed -n '2p' || true)"
   [[ -n "${line}" ]] && ui_box_line "${line}" || ui_box_line "${C_D}不可用${C_0}"
   ui_box_end
 }
@@ -5938,9 +5950,9 @@ bbr_menu() {
     case "${UI_REPLY}" in
       0) return 0 ;;
       1) act bbr_do_toggle || true ;;
-      2) bbr_do_show ;;
-      3) act net_do_toggle_gai ;;
-      4) net_do_dns_check ;;
+      2) act bbr_do_show || true ;;
+      3) act net_do_toggle_gai || true ;;
+      4) act net_do_dns_check || true ;;
     esac
     page_wait "按回车返回网络与 BBR 菜单…"
   done
@@ -7135,7 +7147,7 @@ verify_menu() {
     case "${UI_REPLY}" in
       0) return 0 ;;
       1) act verify_do_run_and_remediate || true ;;
-      2) [[ -f "${REPORT}" ]] && ui_pager < "${REPORT}" || warn "报告尚未生成" ;;
+      2) act _verify_show_report || true ;;
       3) act run_sysinfo || true ;;
       4) act run_service_audit || true ;;
       5) act run_unit_journal || true ;;
@@ -7163,9 +7175,9 @@ apt_backup_sources() {
   return 0
 }
 
-mirror_execute_linuxmirrors() {
-  apt_backup_sources
-  exec_linuxmirrors_script "换源" "${LINUXMIRRORS_URL}"
+_verify_show_report() {
+  [[ -f "${REPORT}" ]] || { warn "报告尚未生成"; return 0; }
+  ui_pager < "${REPORT}"
 }
 
 mirror_info_menu() {
@@ -7744,7 +7756,7 @@ do_standard_init() {
   else
     size_mb="$(swap_recommend_mb)"
     printf '  当前内存： %s；swap 未启用\n  将创建：   /swapfile %sM，写入 fstab 持久化，并设 vm.swappiness=10\n' \
-      "$(LC_ALL=C free -h 2>/dev/null | awk '/^Mem:/{print $2}')" "${size_mb}"
+      "$(LC_ALL=C free -h 2>/dev/null | awk '/^Mem:/{print $2}' || true)" "${size_mb}"
     if ask_yesno "按以上默认自动创建 swap？" y; then
       if ! run_swap_auto "${size_mb}"; then
         swap_active && warn "swap 已启用，但自动流程未全部完成（见上方说明）；可回菜单 7 复查 swappiness" \
@@ -7968,15 +7980,15 @@ main() {
         act do_standard_init || true
         page_wait "按回车返回主菜单…"
         ;;
-      1) act mirror_info_menu ;;
-      2) act base_menu ;;
-      3) act timezone_menu ;;
-      4) act user_menu ;;
-      5) act fw_menu ;;
-      6) act f2b_menu ;;
+      1) act mirror_info_menu || true ;;
+      2) act base_menu || true ;;
+      3) act timezone_menu || true ;;
+      4) act user_menu || true ;;
+      5) act fw_menu || true ;;
+      6) act f2b_menu || true ;;
       7) scr_clear; act run_swap_menu || true ;;
-      8) act bbr_menu ;;
-      9) act verify_menu ;;
+      8) act bbr_menu || true ;;
+      9) act verify_menu || true ;;
     esac
   done
   printf '\n%s再见。%s\n' "${C_D}" "${C_0}"
