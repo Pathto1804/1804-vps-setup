@@ -36,3 +36,11 @@
 - **边界保持**：仍不保存任何项目私有状态文件；仍不内置非标 TCP 调优参数集；仍不默认自动加入 `docker` 组；仍保持单文件交付与 `act`/`die_action` 动作隔离；所有系统配置写/删/回滚统一经 `atomic_write_file` / `backup_file` / `audit_log`。
 - **新增回滚例外**：`99-bbr.conf`（`sysctl -p` 或复查失败时）与 `/etc/docker/daemon.json`（写入校验或 `reload`/`restart` 失败时）纳入受控自动回滚例外，已回填至 [architecture.md](../codewiki/architecture.md#失败与恢复语义)。
 - **触发重评条件**：若 Docker 官方改变 APT 仓库 GPG 路径/签名规范，或 Debian/Ubuntu 后续版本更改默认 `nftables`/`sysctl` 语义导致两行标准配置不再适用，或用户明确要求引入多档网络调优参数集时，需另立 ADR 重新评估。
+
+## 增补修订（2026-12-27）
+
+为避免硬编码第三方脚本参数（`--close-firewall false`、`--only-registry`）在 LinuxMirrors 上游更新时失配，并降低菜单阅读负担，模块 `2` 项 `7` 由 4 项精简为 3 项且场景标签前置：
+
+1. `【国内推荐】` 无参原生执行 LinuxMirrors 脚本（二次确认前强提示交互中务必保留防火墙，执行后保留 `docker_ufw_postcheck` 自动复查）；原 `--only-registry` 退为顶部手动参考命令。
+2. `【海外推荐】` Docker 官方 APT 仓库安装 / 升级（原项 `3` 前移）。
+3. `【运维可选】` 配置容器默认日志轮转上限 `/etc/docker/daemon.json`（原项 `4` 前移）。
