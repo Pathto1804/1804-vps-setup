@@ -216,7 +216,7 @@ cat > "${OS_RELEASE_FILE}" <<'EOF'
 ID=alpine
 VERSION_CODENAME=v3.19
 EOF
-run_cap act base_do_docker <<< $'3\n'
+run_cap act base_do_docker <<< $'2\n'
 assert_eq "${CAP_RC}" "1" "非 Debian/Ubuntu 应拒绝官方 Docker APT 安装"
 assert_contains "${CAP_OUT}" "仅支持 Debian/Ubuntu" "应明确提示发行版不支持"
 assert_true "发行版拦截时不应写 docker.list" test ! -e "${DOCKER_APT_LIST}"
@@ -238,8 +238,8 @@ printf "%s\n" "-----BEGIN PGP PUBLIC KEY BLOCK-----" > "${out}"
 exit 0'
 : > "${AUDIT_LOG_FILE}"
 rm -f -- "${DOCKER_KEYRING}" "${DOCKER_APT_LIST}"
-run_cap act base_do_docker <<< $'3\ny\n'
-assert_eq "${CAP_RC}" "0" "base_do_docker 选项 3 官方源安装返回 0"
+run_cap act base_do_docker <<< $'2\ny\n'
+assert_eq "${CAP_RC}" "0" "base_do_docker 选项 2 官方源安装返回 0"
 assert_rc 0 grep -qF -- "${DOCKER_DOWNLOAD_BASE}/debian/gpg" "${CURL_CALLS}"
 assert_true "GPG 公钥应非空落盘" test -s "${DOCKER_KEYRING}"
 assert_eq "$(cat "${DOCKER_APT_LIST}")" "deb [arch=amd64 signed-by=${DOCKER_KEYRING}] ${DOCKER_DOWNLOAD_BASE}/debian bookworm stable" "docker.list 内容精确匹配"
@@ -285,7 +285,7 @@ exit 0'
 # 5a. 新建 daemon.json（预设 1: 10m / 3）
 rm -f -- "${DOCKER_DAEMON_JSON}"
 assert_eq "$(docker_log_rotation_state)" "未配置（默认不限制）" "文件缺失时状态为未配置"
-run_cap act base_do_docker <<< $'4\n1\ny\n'
+run_cap act base_do_docker <<< $'3\n1\ny\n'
 assert_eq "${CAP_RC}" "0" "新建 daemon.json 日志轮转返回 0"
 assert_contains "$(docker_log_rotation_state)" "max-size=10m, max-file=3" "状态探针读回 10m/3"
 assert_rc 0 grep -qF -- '"log-driver": "json-file"' "${DOCKER_DAEMON_JSON}"

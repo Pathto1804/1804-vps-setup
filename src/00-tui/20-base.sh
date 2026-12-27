@@ -319,20 +319,21 @@ base_do_journald_init() {
 
 docker_instructions() {
   cat <<EOF
-  方式 1/2（国内推荐）：SuperManito 的 LinuxMirrors（${LINUXMIRRORS_DOCKER_URL}）
+  【国内推荐】原生执行 LinuxMirrors（${LINUXMIRRORS_DOCKER_URL}）：
+    不附加任何上游参数，原样交互运行，避免上游更新参数导致不适配。
     免责声明：本项目不提供或维护该脚本，也未对当前在线版本完成全量安全审计。
     只有在你自行审阅并接受以 root 执行第三方代码的风险后才运行。
-  方式 3（海外推荐）：Docker 官方 APT 仓库（${DOCKER_DOWNLOAD_BASE}/<distro>）
+  【海外推荐】Docker 官方 APT 仓库（${DOCKER_DOWNLOAD_BASE}/<distro>）：
     零第三方脚本：下载官方 GPG 公钥 + 写入标准 APT 源 + apt-get 安装官方套件。
-  方式 4：配置容器默认日志轮转上限（${DOCKER_DAEMON_JSON}），防止日志撑爆根分区。
+  【运维可选】配置容器默认日志轮转上限（${DOCKER_DAEMON_JSON}），防止日志撑爆根分区。
   安全提醒：
     1) 运行前建议先在云平台创建 Snapshot。
-    2) 使用 LinuxMirrors 时若询问是否关闭防火墙，必须选否（已默认附加 --close-firewall false）。
+    2) 原生执行 LinuxMirrors 时若交互询问是否关闭防火墙，务必选「否」。
     3) 将普通用户加入 docker 组等价于授予 root 权限，知情后按需决定。
     4) Docker 默认直接操作 iptables/nftables 规则，容器 -p 8080:80 映射会绕过 UFW 直接暴露公网；仅限本机访问的服务务必绑定回环（如 -p 127.0.0.1:8080:80）。
-  LinuxMirrors 手动参考命令：
-    安装/升级：bash <(curl -fsSL ${LINUXMIRRORS_DOCKER_URL}) --close-firewall false
-    仅换加速： bash <(curl -fsSL ${LINUXMIRRORS_DOCKER_URL}) --only-registry
+  手动参考命令：
+    原生执行：bash <(curl -fsSL ${LINUXMIRRORS_DOCKER_URL})
+    仅换加速：bash <(curl -fsSL ${LINUXMIRRORS_DOCKER_URL}) --only-registry
 EOF
 }
 
@@ -662,7 +663,6 @@ docker_status_badge() {
 
 base_do_docker() {
   local before_fw before_ssh line mode_label=""
-  local -a extra_args=()
   before_fw="$(fw_state_quick)"; before_ssh="$(sshd_port)"
 
   scr_clear
@@ -674,24 +674,23 @@ base_do_docker() {
   ui_box_sec "来源、免责声明与安全提醒"
   while IFS= read -r line; do ui_box_line "${line#  }"; done < <(docker_instructions)
   ui_box_sec "执行方式"
-  ui_box_item 1 "通过 LinuxMirrors 安装 / 升级 Docker Engine（国内推荐，自动附加 --close-firewall false）"
-  ui_box_item 2 "通过 LinuxMirrors 仅配置 / 更换镜像加速器（--only-registry）"
-  ui_box_item 3 "通过 Docker 官方 APT 仓库安装 / 升级 Docker Engine（海外推荐，零第三方脚本）"
-  ui_box_item 4 "配置 Docker 容器默认日志轮转上限（${DOCKER_DAEMON_JSON}）"
+  ui_box_item 1 "【国内推荐】原生执行 LinuxMirrors 脚本（不附加参数，原样交互运行）"
+  ui_box_item 2 "【海外推荐】Docker 官方 APT 仓库安装 / 升级（零第三方脚本）"
+  ui_box_item 3 "【运维可选】配置容器默认日志轮转上限（${DOCKER_DAEMON_JSON}）"
   ui_box_quit "返回系统更新菜单"
   ui_box_end
-  ask_menu "选择操作" 4 "返回系统更新菜单"
+  ask_menu "选择操作" 3 "返回系统更新菜单"
   case "${UI_REPLY}" in
     0) log "已取消 Docker 操作"; return 0 ;;
-    1) mode_label="Docker 安装"; extra_args=("--close-firewall" "false") ;;
-    2) mode_label="Docker 镜像加速配置"; extra_args=("--only-registry") ;;
-    3) docker_install_official; return $? ;;
-    4) docker_do_log_rotation; return $? ;;
+    1) mode_label="Docker 第三方脚本（LinuxMirrors 原生交互）" ;;
+    2) docker_install_official; return $? ;;
+    3) docker_do_log_rotation; return $? ;;
   esac
 
-  ask_yesno "已阅读以上免责声明并自愿承担风险，是否立即执行${mode_label}？" n || { log "未自动执行；如需手动运行可复制上方命令"; return 0; }
-  if ! exec_linuxmirrors_script "${mode_label}" "${LINUXMIRRORS_DOCKER_URL}" "${extra_args[@]}"; then
-    warn "若因上游脚本参数变更导致失败，可手动执行：bash <(curl -fsSL ${LINUXMIRRORS_DOCKER_URL})（交互中务必选不关闭防火墙）"
+  warn "交互询问是否关闭防火墙时务必选「否」，避免 UFW 与 SSH 保护失效。"
+  ask_yesno "已阅读以上免责声明并自愿承担风险，是否立即原生执行${mode_label}？" n || { log "未自动执行；如需手动运行可复制上方命令"; return 0; }
+  if ! exec_linuxmirrors_script "${mode_label}" "${LINUXMIRRORS_DOCKER_URL}"; then
+    warn "若下载或执行失败，可手动执行：bash <(curl -fsSL ${LINUXMIRRORS_DOCKER_URL})（交互中务必选不关闭防火墙）"
     docker_ufw_postcheck "${before_fw}" "${before_ssh}" || true
     return 1
   fi
@@ -747,7 +746,7 @@ base_menu() {
     ui_box_item 4 "启用自动安全更新"
     ui_box_item 5 "系统安全清理"
     ui_box_item 6 "配置 systemd-journald 日志上限"
-    ui_box_item 7 "安装 / 配置 Docker（官方源 / LinuxMirrors / 日志轮转）"
+    ui_box_item 7 "安装 / 配置 Docker（LinuxMirrors / 官方源 / 日志轮转）"
     ui_box_item 8 "刷新待升级包计数（重新模拟检测）"
     ui_box_quit
     ui_box_end

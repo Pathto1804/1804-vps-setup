@@ -42,7 +42,7 @@
 | `4` 自动安全更新 | 写 `20auto-upgrades`（已为 `"1"` 跳过），启用 `apt-daily*.timer`，引导写 `51unattended-upgrades-1804` 开启旧内核/无用依赖清理 |
 | `5` 系统安全清理 | 预览 `autoremove`（默认 `n`）→ 清理 apt 缓存（默认 `y`）→ 可选 `journalctl --vacuum-time=7d --vacuum-size=100M`（默认 `n`） |
 | `6` journald 上限 | 预设 `100M`/`200M`/`500M`、自定义（`>=16M`）或移除；备份并原子写 `/etc/systemd/journald.conf.d/99-limit.conf` 后重启复查（非 systemd 跳过） |
-| `7` Docker | 展示 `docker_state`、`docker_log_rotation_state`、UFW 状态及 `docker` 组/`-p` 绕过 UFW 警示。4 项：`1` LinuxMirrors 安装/升级（`--close-firewall false`）；`2` 仅换加速（`--only-registry`）；`3` 官方 APT 仓库（Debian/Ubuntu，写 `/etc/apt/keyrings/docker.asc` 与 `/etc/apt/sources.list.d/docker.list`）；`4` 受控合并校验 `/etc/docker/daemon.json` 日志轮转（`10m×3`/`50m×3`/`100m×5` 或自定义，`reload`/`restart` 失败自动回滚）。`1`–`3` 前后比对 UFW 与 SSH 端口 |
+| `7` Docker | 展示 `docker_state`、`docker_log_rotation_state`、UFW 状态及 `docker` 组/`-p` 绕过 UFW 警示。3 项（标签前置）：`1` `【国内推荐】`无参原生执行 LinuxMirrors（执行前提醒保留防火墙，原 `--only-registry` 退为顶部参考命令）；`2` `【海外推荐】`官方 APT 仓库（Debian/Ubuntu，写 `/etc/apt/keyrings/docker.asc` 与 `/etc/apt/sources.list.d/docker.list`）；`3` `【运维可选】`受控合并校验 `/etc/docker/daemon.json` 日志轮转（`10m×3`/`50m×3`/`100m×5` 或自定义，`reload`/`restart` 失败自动回滚）。`1`–`2` 前后比对 UFW 与 SSH 端口 |
 | `8` 刷新待升级计数 | 进程内缓存 `APT_PENDING_CACHE`（不落盘），包变更自动失效；本项即时重测 |
 
 **写**：`20auto-upgrades`、`51unattended-upgrades-1804`、`99-limit.conf`、apt 包（统一经 `DPkg::Lock::Timeout=60` 的 `apt_run`）、Docker 官方源与 `daemon.json`。**不写**：tcpdump/strace/sysstat、`/etc/systemd/journald.conf`、`get.docker.com`、用户 `docker` 组。

@@ -228,21 +228,15 @@ assert_rc 0 act base_do_docker <<< $'0\n'
 assert_rc 0 act base_do_docker <<< $'1\n\n'
 assert_true "选 0 或默认回车 n 不应触发下载与执行" test ! -s "${CURL_STUB_LOG}" -a ! -s "${DOCKER_STUB_LOG}"
 
-# 3c. 安装模式（1 + y）：透传 --close-firewall false，UFW 复查通过且无临时脚本残留
+# 3c. 原生执行模式（1 + y）：不附加任何上游参数，UFW 复查通过且无临时脚本残留
 : > "${CURL_STUB_LOG}"
 : > "${DOCKER_STUB_LOG}"
 assert_rc 0 act base_do_docker <<< $'1\ny\n'
 assert_rc 0 grep -qF -- "-fsSL" "${CURL_STUB_LOG}"
 assert_rc 0 grep -qF -- "${LINUXMIRRORS_DOCKER_URL}" "${CURL_STUB_LOG}"
-assert_rc 0 grep -qxF -- "RUN_ARGS:--close-firewall false" "${DOCKER_STUB_LOG}"
+assert_rc 0 grep -qxF -- "RUN_ARGS:" "${DOCKER_STUB_LOG}"
 leftover_tmp="$(find "${TEST_TMP}" -maxdepth 1 -name 'linuxmirrors.*.sh' 2>/dev/null || true)"
 assert_eq "${leftover_tmp}" "" "exec_linuxmirrors_script 执行后应清理临时脚本"
-
-# 3d. 仅配置镜像加速器（2 + y）：透传 --only-registry
-: > "${CURL_STUB_LOG}"
-: > "${DOCKER_STUB_LOG}"
-assert_rc 0 act base_do_docker <<< $'2\ny\n'
-assert_rc 0 grep -qxF -- "RUN_ARGS:--only-registry" "${DOCKER_STUB_LOG}"
 
 # 3e. mirror_execute_linuxmirrors 共用执行器：拉取 LINUXMIRRORS_URL 且无额外参数
 : > "${CURL_STUB_LOG}"

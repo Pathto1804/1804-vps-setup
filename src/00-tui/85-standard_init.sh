@@ -425,7 +425,7 @@ do_standard_init() {
     ui_ok "Docker：已安装（$(docker_state)），跳过安装询问"
   else
     printf '\n  %sDocker（可选）：%s\n' "${C_D}" "${C_0}"
-    printf '    - 支持 Docker 官方 APT 仓库（海外）或 LinuxMirrors（国内，保留防火墙）\n'
+    printf '    - 【国内推荐】原生执行 LinuxMirrors 脚本 / 【海外推荐】Docker 官方 APT 仓库\n'
     printf '    - 将普通用户加入 docker 组等价于授予 root 权限，请按需决定\n'
     printf '    - 容器 -p 端口映射默认绕过 UFW 暴露公网，仅本机访问请绑 127.0.0.1:8080:80\n\n'
     if ask_yesno "是否现在安装 / 配置 Docker（默认跳过，也可稍后在主菜单 2 项 7 操作）？" n; then
