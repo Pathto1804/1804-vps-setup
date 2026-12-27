@@ -224,11 +224,11 @@ install_net_spy
 UI_TEST_TTY=0 NO_COLOR=1 ui_init_caps
 prev_out="$(COLUMNS=80 standard_init_preview)"
 assert_contains_all "${prev_out}" "standard_init_preview 覆盖 1-9 步" \
-  "标准初始化前置预览" "1 环境确认" "2 更新与工具" "3 时区/NTP" "4 用户与密钥" \
-  "5 UFW 与 SSH" "6 fail2ban" "7 Swap" "8 原生 BBR" "9 复核与终检" "[OK] 达标" "[-] 可选"
+  "标准初始化前置预览" "1 环境确认" "2 更新与工具" "3 时区与主机名" "4 用户与密钥" \
+  "5 UFW 与 SSH" "6 fail2ban" "7 Swap" "8 原生 BBR" "9 复核与终检" "[OK] 达标" "[-] 待执行"
 assert_no_net_calls "standard_init_preview 不得调用外网"
 
-init_prev="$(COLUMNS=80 act do_standard_init <<< $'n\nn\n')" || true
+init_prev="$(COLUMNS=80 act do_standard_init <<< $'n\n')" || true
 assert_contains "${init_prev}" "标准初始化前置预览" "do_standard_init 开头展示 9 步预览"
 assert_contains "${init_prev}" "1 环境确认" "do_standard_init 预览位于 Snapshot 确认前"
 

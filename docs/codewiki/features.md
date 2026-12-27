@@ -14,9 +14,9 @@
 
 | 步 | 动作 | 停点 |
 |---|---|---|
-| 1 | 询问是否换源；显示环境与当前 SSH 端口 | 须确认初始 Snapshot、安全组端口、密钥；拒绝 Snapshot 即中止。换源在 Snapshot 后展示免责声明并询问是否执行（默认否） |
+| 1 | 显示环境概览与当前 SSH 端口，确认初始 Snapshot 后再询问是否换源（默认否） | 须确认初始 Snapshot、安全组端口、密钥；拒绝 Snapshot 即中止。换源在 Snapshot 后以独立框展示免责声明并询问是否执行（默认否） |
 | 2 | `apt-get update`；按需 `full-upgrade -y`；补齐 `BASE`（确认后装）；默认额外工具全装时跳过（支持 `+包名`/`-包名`）；`ua_enable`；可选 `journald` `100M`；`maybe_reboot` | 需重启且选是时打印 `raw`/`local` 续跑命令并退出；拒绝安装必要包中止 |
-| 3 | 检查时区、NTP 与主机名 `hosts` 映射；可选重选时区、调用 `ntp_do_repair` 与 `hostname_do_set` | 时区须在 `timedatectl list-timezones` 中；NTP 仍未 active 中止（硬门槛）；缺 `127.0.1.1` 映射时确认补写 |
+| 3 | 时区、NTP 与主机名：检查时区、NTP 与 `hosts` 映射；可选重选时区、调用 `ntp_do_repair` 与 `hostname_do_set` | 时区须在 `timedatectl list-timezones` 中；NTP 仍未 active 中止（硬门槛）；缺 `127.0.1.1` 映射时确认补写 |
 | 4 | `select_admin_user --allow-new`（`0` 新建，其余按字典序从 `1` 开始）→ 强加 `sudo` 组 → 默认生成 22 位随机强密码 → 公钥（手动或 GitHub，含 `sk-`） | 高危闸门框 + 本地 IP 预填，须新终端公钥登录并 `sudo -v`；答 `y` 断言 `ak_count > 0`，答 `n` 进原地修复菜单；`AllowUsers` 仅含 root 或不含管理员则停止 |
 | 5 | 22/2222 给随机建议端口，自定义端口沿用 → `fw_prepare_for_ssh` → `ssh_harden --key-verified` | 单用户沿用第 4 步验证（多用户仍过闸门一）；闸门二拒绝保留旧端口并中止；通过后输出 `~/.ssh/config` 片段 |
 | 6 | jail 未就绪或端口不一致才 `f2b_apply --quick` | 读不到 sshd 端口或 jail 未就绪即中止 |

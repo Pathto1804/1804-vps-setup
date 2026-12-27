@@ -209,7 +209,7 @@ ssh_harden() {   # ssh_harden <目标端口> [--key-verified]：写 drop-in + �
   ui_gate_top "切端口后新终端验证"
   ui_gate_line "风险后果：未确认前关闭旧会话或错配安全组会导致无法连接 VPS。"
   ui_gate_line "必做动作：保持本会话不断开！立即新开终端执行："
-  ui_gate_line "  ssh -p ${target} ${login_hint_user}@${CONNECT_HOST_DISPLAY}"
+  ui_gate_line "  $(ui_cmd "ssh -p ${target} ${login_hint_user}@${CONNECT_HOST_DISPLAY}")"
   [[ -n "${CONNECT_HOST_NOTE}" ]] && ui_gate_line "${CONNECT_HOST_NOTE}"
   ui_gate_line "  确认密钥登录成功且 root 被拒。"
   if (( migration )); then
