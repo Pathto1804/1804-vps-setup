@@ -42,8 +42,8 @@ apt_install_pkgs() {   # apt_install_pkgs <pkg...>: 缺索引或安装失败时�
 install_missing_base() {
   local miss
   miss="$(missing_pkgs ${BASE})"
-  [[ -n "${miss}" ]] || { log "必要包已全部安装（已满足）"; return 0; }
-  printf '缺少必要包：%s\n' "${miss}"
+  [[ -n "${miss}" ]] || { ui_ok "必要包已全部安装（已满足）"; return 0; }
+  printf '  缺少必要包：%s\n\n' "${miss}"
   ask_yesno "确认安装以上必要包？" y || { log "已取消安装必要包"; return 1; }
   log "安装缺失包：${miss}"
   # shellcheck disable=SC2086
@@ -55,17 +55,17 @@ ua_configure_cleanup() {
   local cf
   cf="$(ua_clean_file_path)"
   if ua_cleanup_enabled; then
-    log "自动更新旧内核与无用依赖清理：已满足，跳过写入"
+    ui_ok "自动更新旧内核与无用依赖清理：已满足，跳过写入"
     return 0
   fi
   if ! ask_yesno "同时开启自动更新旧内核与无用依赖清理（写入独立片段 ${cf}）？" y; then
-    log "已跳过旧内核与无用依赖自动清理配置"
+    ui_info "已跳过旧内核与无用依赖自动清理配置"
     return 0
   fi
   printf 'Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";\nUnattended-Upgrade::Remove-Unused-Dependencies "true";\n' \
     | atomic_write_file "${cf}" 644 || return 1
   if ua_cleanup_enabled; then
-    log "已启用自动更新旧内核与无用依赖清理（${cf}）"
+    ui_ok "已启用自动更新旧内核与无用依赖清理（${cf}）"
   else
     warn "写入 ${cf} 后复查未通过，请手动检查"
     return 1
@@ -74,11 +74,11 @@ ua_configure_cleanup() {
 
 ua_enable() {
   if ua_enabled; then
-    log "自动安全更新：已满足，跳过写入"
+    ui_ok "自动安全更新：已满足，跳过写入"
   else
     printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' \
       | atomic_write_file "${UA_FILE}" 644 || return 1
-    log "自动安全更新已启用（${UA_FILE}）"
+    ui_ok "自动安全更新已启用（${UA_FILE}）"
   fi
   systemctl enable --now apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || \
     warn "apt-daily 定时器启用失败，请手动检查：systemctl status apt-daily.timer"
@@ -86,7 +86,7 @@ ua_enable() {
 }
 
 maybe_reboot() {
-  [[ -f /var/run/reboot-required ]] || { log "无需重启"; return 0; }
+  [[ -f /var/run/reboot-required ]] || { ui_ok "无需重启"; return 0; }
   warn "检测到需要重启（通常为内核更新）"
   if ask_yesno "现在重启吗？重启后重新登录并继续" y; then
     log "即将重启。重连后请以 root 执行以下命令续跑（进入主菜单 [0] 会按原生状态自动跳过已完成步骤）："
@@ -106,7 +106,7 @@ maybe_reboot() {
 apt_full_upgrade() {
   local n
   n="$(apt_pending_count)"
-  [[ "${n}" -eq 0 ]] && { log "无待升级/移除项（已满足）"; return 0; }
+  [[ "${n}" -eq 0 ]] && { ui_ok "无待升级/移除项（已满足）"; return 0; }
   log "待处理事务 ${n} 项，执行 full-upgrade"
   apt_run full-upgrade -y || { die_action "full-upgrade 失败（检查磁盘空间与软件源）"; return 1; }
   apt_pending_invalidate
@@ -130,12 +130,14 @@ base_do_extra() {
     # shellcheck disable=SC2086
     miss="$(missing_pkgs ${TOOLS_EXTRA_DEFAULT})"
     if [[ -z "${miss}" ]]; then
-      log "默认额外工具已全部安装（已满足；如需增装其他工具可在主菜单 2 项 3 操作）"
+      ui_ok "默认额外工具已全部安装（已满足；如需增装其他工具可在主菜单 2 项 3 操作）"
       return 0
     fi
-    printf '默认额外工具待补齐：%s\n' "${miss}"
+    printf '  默认额外工具待补齐：%s\n' "${miss}"
   fi
-  read -rp "额外工具（空格分隔；支持 +包名/-包名 基于默认增减；none=不装）（回车=默认 ${TOOLS_EXTRA_DEFAULT}）: " sel || die "输入中断"
+  printf '  默认额外工具：%s\n' "${TOOLS_EXTRA_DEFAULT}"
+  printf '  用法：空格分隔；支持 +包名/-包名 基于默认增减；输入 none 跳过\n'
+  read -rp "选择额外工具（回车=默认清单）: " sel || die "输入中断"
   sel="${sel:-${TOOLS_EXTRA_DEFAULT}}"
   [[ "${sel}" == "none" ]] && sel=""
   [[ -n "${sel}" ]] || { log "未选择额外工具"; return 0; }
@@ -301,18 +303,18 @@ base_do_journald_init() {
   fi
   cur_lim="$(journald_limit_val)"
   if [[ -n "${cur_lim}" ]]; then
-    log "journald 日志上限：SystemMaxUse=${cur_lim}（已满足，跳过）"
+    ui_ok "journald 日志上限：SystemMaxUse=${cur_lim}（已满足，跳过）"
     return 0
   fi
   if ! ask_yesno "配置 systemd-journald 日志上限为 100M（小盘 VPS 推荐）？" y; then
-    log "已跳过 journald 日志上限配置（可随时在主菜单 2 项 6 配置）"
+    ui_info "已跳过 journald 日志上限配置（可随时在主菜单 2 项 6 配置）"
     return 0
   fi
   printf '[Journal]\nSystemMaxUse=100M\n' | atomic_write_file "${JOURNALD_LIMIT_CONF}" 644 || return 1
   systemctl restart systemd-journald || { warn "重启 systemd-journald 失败；请手动排查：systemctl status systemd-journald"; return 1; }
   post_lim="$(journald_limit_val)"
   [[ "${post_lim}" == "100M" ]] || { warn "复查 ${JOURNALD_LIMIT_CONF} 失败（当前值：${post_lim:-空}）"; return 1; }
-  log "已将 journald SystemMaxUse 设为 100M（${JOURNALD_LIMIT_CONF}，当前占用：$(journald_disk_usage)）"
+  ui_ok "已将 journald SystemMaxUse 设为 100M（${JOURNALD_LIMIT_CONF}，当前占用：$(journald_disk_usage)）"
 }
 
 docker_instructions() {

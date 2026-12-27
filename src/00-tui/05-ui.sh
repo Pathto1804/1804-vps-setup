@@ -305,4 +305,16 @@ ui_step_done() {
   printf '  %s\n' "$(ui_badge ok "第 $1/$2 步完成：$3")"
 }
 
+# 步骤内子阶段轻量分隔行（纯 7-bit ASCII，前留空行）
+ui_substep() {
+  printf '\n  %s--%s %s%s%s\n' "${C_D}" "${C_0}" "${C_B}" "$1" "${C_0}"
+}
+
+# 清爽缩进状态行（纯 7-bit ASCII，用于默认流程减少日志前缀噪点）
+ui_ok()   { printf '  %s\n' "$(ui_badge ok "$*")"; }
+ui_info() { printf '  %s\n' "$(ui_badge none "$*")"; }
+
+# 需要用户复制执行的单行命令高亮（无色自动降级，保持单行完整可复制）
+ui_cmd() { printf '%s%s%s' "${C_C}${C_B}" "$1" "${C_0}"; }
+
 ui_init_caps

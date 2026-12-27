@@ -313,9 +313,32 @@ PATH="${SAVED_PATH_PAGER}"
 assert_eq "${nopager_out}" "fallback text" "无 less 时 ui_page_text 降级直接输出"
 assert_eq "${nopager_stream}" "fallback stream" "无 less 时 ui_pager 降级直接输出"
 
-# 6d. 标准初始化步骤回执格式
+# 6d. 标准初始化步骤回执与新增排版原语（彩色 + NO_COLOR 降级）
 UI_TEST_TTY=0; NO_COLOR=""; TERM="xterm-256color"; ui_init_caps
 assert_eq "$(ui_step_done 2 9 "系统更新")" "  [OK] 第 2/9 步完成：系统更新" "ui_step_done 纯 ASCII 格式"
+
+UI_TEST_TTY=1; NO_COLOR=""; TERM="xterm-256color"; ui_init_caps
+sub_tty="$(ui_substep "测试子阶段")"
+ok_tty="$(ui_ok "已满足项")"
+info_tty="$(ui_info "说明项")"
+cmd_tty="$(ui_cmd "ssh -p 22222 alice@example.com")"
+assert_contains_all "${sub_tty}" "ui_substep 彩色" "${ESC}[90m--${ESC}[0m" "${ESC}[1m测试子阶段${ESC}[0m"
+assert_contains_all "${ok_tty}" "ui_ok 彩色" "${ESC}[32m[OK]${ESC}[0m" "已满足项"
+assert_contains_all "${info_tty}" "ui_info 彩色" "${ESC}[90m[-] 说明项${ESC}[0m"
+assert_contains "${cmd_tty}" "${ESC}[36m${ESC}[1mssh -p 22222 alice@example.com${ESC}[0m" "ui_cmd 彩色高亮且单行完整"
+
+UI_TEST_TTY=1; NO_COLOR="1"; TERM="xterm-256color"; ui_init_caps
+sub_nc="$(ui_substep "测试子阶段")"
+ok_nc="$(ui_ok "已满足项")"
+info_nc="$(ui_info "说明项")"
+cmd_nc="$(ui_cmd "ssh -p 22222 alice@example.com")"
+assert_eq "${sub_nc}" $'\n  -- 测试子阶段' "ui_substep NO_COLOR 纯 ASCII 格式"
+assert_eq "${ok_nc}" "  [OK] 已满足项" "ui_ok NO_COLOR 纯 ASCII 格式"
+assert_eq "${info_nc}" "  [-] 说明项" "ui_info NO_COLOR 纯 ASCII 格式"
+assert_eq "${cmd_nc}" "ssh -p 22222 alice@example.com" "ui_cmd NO_COLOR 剥离全部转义"
+for nc_out in "${sub_nc}" "${ok_nc}" "${info_nc}" "${cmd_nc}"; do
+  assert_not_contains "${nc_out}" "${ESC}[" "NO_COLOR 下新增排版原语不含 ANSI 转义"
+done
 
 # ============ 7. Swap 模块盒框统一与子 shell 选项/trap 隔离 ============
 UI_TEST_TTY=0; NO_COLOR=""; TERM="xterm-256color"; ui_init_caps

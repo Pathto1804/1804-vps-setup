@@ -346,12 +346,12 @@ printf 'vps-b\n' > "${CUR_HOST_FILE}"
 printf '127.0.0.1 localhost\n127.0.1.1 vps-b\n' > "${HOSTS_FILE}"
 rm -f -- "${HARD}"
 printf '22\n' > "${SS_LISTEN_FILE}"
-# 输入：换源=n | Snapshot=y | 可选工具=none | 旧内核清理=y | journald(已100M跳过) | 保持时区=y
+# 输入：Snapshot=y | 换源=n | 可选工具=none | 旧内核清理=y | journald(已100M跳过) | 保持时区=y
 #       修复NTP=y | ntp_do_repair确认chrony=y
 #       保持主机名=n | 新主机名=new-vps | 确认改名=y
 #       选用户=1(alice) | 第4步闸门确认=n（中止即可验证第4步输出）
 ADMIN_USER=""
-SSH_CONNECTION="198.51.100.1 54321 203.0.113.55 22" run_cap act do_standard_init <<< $'n\ny\nnone\ny\ny\ny\ny\nn\nnew-vps\ny\n1\nn\n'
+SSH_CONNECTION="198.51.100.1 54321 203.0.113.55 22" run_cap act do_standard_init <<< $'y\nn\nnone\ny\ny\ny\ny\nn\nnew-vps\ny\n1\nn\n'
 assert_eq "${CAP_RC}" "1" "第 4 步拒绝闸门中止返回 1"
 assert_contains "${CAP_OUT}" "服务：chrony" "第 3 步应调用内置 ntp_do_repair 启用 chrony"
 assert_eq "$(cat "${CUR_HOST_FILE}")" "new-vps" "第 3 步选 n 后应修改主机名为 new-vps"
@@ -362,9 +362,9 @@ unset SSH_CONNECTION
 # 5b. NTP 修复失败 -> 暂停复检仍未 active -> flow_abort
 printf 'no\n' > "${NTP_ACTIVE_FILE}"
 printf '0\n' > "${NTP_REPAIR_WORKS}"
-# 输入：换源=n | Snapshot=y | 可选工具=none | 旧内核清理=y | journald(跳过) | 保持时区=y | 修复NTP=y | 确认启用chrony=y | pause回车=""
+# 输入：Snapshot=y | 换源=n | 可选工具=none | 旧内核清理=y | journald(跳过) | 保持时区=y | 修复NTP=y | 确认启用chrony=y | pause回车=""
 ADMIN_USER=""
-run_cap act do_standard_init <<< $'n\ny\nnone\ny\ny\ny\ny\ny\n\n'
+run_cap act do_standard_init <<< $'y\nn\nnone\ny\ny\ny\ny\ny\n\n'
 assert_eq "${CAP_RC}" "1" "NTP 修复后仍未 active 应中止"
 assert_contains "${CAP_OUT}" "NTP 仍未 active" "应输出 NTP 未 active 中止信息"
 printf 'yes\n' > "${NTP_ACTIVE_FILE}"

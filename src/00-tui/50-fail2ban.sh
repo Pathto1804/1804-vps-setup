@@ -108,7 +108,13 @@ f2b_apply() {
   fi
   f2b_write_jail "${port}" "${F2B_B}" "${F2B_F}" "${F2B_M}" "${cur_ignore}" "${F2B_INC}" "${F2B_FACTOR}" "${F2B_MAXTIME}" || return 1
   log "fail2ban sshd jail 已启用（${dp}，端口 ${port} / ${F2B_M} 次 / ${F2B_B}s）"
-  fail2ban-client status sshd
+  local f2b_st="" f2b_line=""
+  f2b_st="$(fail2ban-client status sshd 2>/dev/null || true)"
+  if [[ -n "${f2b_st}" ]]; then
+    while IFS= read -r f2b_line; do
+      [[ -n "${f2b_line}" ]] && printf '  %s\n' "${f2b_line}"
+    done <<< "${f2b_st}"
+  fi
 }
 
 f2b_do_status() {

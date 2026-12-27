@@ -103,6 +103,8 @@ _v_print_baseline_diff() {
 
 _run_verify_body() {
   # 只读：全部结论来自当前系统状态，不从任何缓存推断历史端口/历史选择
+  local in_init=0
+  [[ "${1:-}" == "--in-init" ]] && in_init=1
   local eff actual pwd_auth kbd_key kbd_auth root_login allow_users jail_raw cc disk_usage
   local extra_uid0="" priv_summary="" pub_ports="" ua_recent="" ssh_hint_user="" cfg_snippet=""
   local fw_is_active=0 _V_PREV_EXISTED=0 _V_PREV_SUMMARY=""
@@ -339,21 +341,29 @@ EOF
     warn "存在 ${V_RED} 项红灯（通过 ${V_OK} / 红灯 ${V_RED} / 运维告警 ${V_YEL} / 优化参考 ${V_INFO}）：安全基线未达成"
     return 1
   elif (( V_YEL > 0 )); then
-    warn "安全基线无红灯，存在 ${V_YEL} 项运维告警（通过 ${V_OK} / 红灯 0 / 运维告警 ${V_YEL} / 优化参考 ${V_INFO}）。核对报告后在云平台创建最终 Snapshot。"
+    if (( in_init )); then
+      warn "安全基线无红灯，存在 ${V_YEL} 项运维告警（通过 ${V_OK} / 红灯 0 / 运维告警 ${V_YEL} / 优化参考 ${V_INFO}）。"
+    else
+      warn "安全基线无红灯，存在 ${V_YEL} 项运维告警（通过 ${V_OK} / 红灯 0 / 运维告警 ${V_YEL} / 优化参考 ${V_INFO}）。核对报告后在云平台创建最终 Snapshot。"
+    fi
   else
-    log "安全基线全部通过，无红灯、无运维告警（通过 ${V_OK} / 红灯 0 / 运维告警 0 / 优化参考 ${V_INFO}）。核对报告后在云平台创建最终 Snapshot。"
+    if (( in_init )); then
+      log "安全基线全部通过，无红灯、无运维告警（通过 ${V_OK} / 红灯 0 / 运维告警 0 / 优化参考 ${V_INFO}）。"
+    else
+      log "安全基线全部通过，无红灯、无运维告警（通过 ${V_OK} / 红灯 0 / 运维告警 0 / 优化参考 ${V_INFO}）。核对报告后在云平台创建最终 Snapshot。"
+    fi
   fi
 }
 
 run_verify() {
   if _ui_can_page; then
     local out="" rc=0
-    out="$(_run_verify_body 2>&1)" || rc=$?
+    out="$(_run_verify_body "$@" 2>&1)" || rc=$?
     _v_collect_fix_from_text "${out}"
     ui_page_text "${out}"
     return "${rc}"
   fi
-  _run_verify_body
+  _run_verify_body "$@"
 }
 
 _v_show_fix_box() {
