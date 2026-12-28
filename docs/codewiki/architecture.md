@@ -67,8 +67,8 @@ graph TD
 | `/etc/apt/apt.conf.d/20auto-upgrades`、`/etc/apt/apt.conf.d/51unattended-upgrades-1804` | 菜单 2 / 标准初始化第 2 步 | 自动安全更新或旧内核/无用依赖清理关闭（`20auto-upgrades` 缺失终检判红） |
 | `/etc/systemd/journald.conf.d/99-limit.conf` | 菜单 2 项 6（写/删前先 `backup_file` 备份，原子替换） | 恢复 systemd-journald 默认容量上限 |
 | `/etc/sysctl.d/99-bbr.conf` | 菜单 8 项 1 / 标准初始化第 8 步（仅严格两行标准内核参数，写/删前先 `backup_file` 备份，失败自动回滚；不内置非标参数集） | 与 `sysctl` 当前值一起显示；缺失不影响安全基线，终检归为 `[-]` 可选优化参考 |
-| `/etc/apt/keyrings/docker.asc`、`/etc/apt/sources.list.d/docker.list` | 菜单 2 项 7 选项 3（Docker 官方 APT 仓库路径，先备份后原子写入） | 失去官方 Docker APT 仓库源定义 |
-| `/etc/docker/daemon.json` | 菜单 2 项 7 选项 4（受控合并日志轮转上限，写前校验并备份，重载/重启失败自动回滚） | 恢复 Docker 默认无上限容器日志 |
+| `/etc/apt/keyrings/docker.asc`、`/etc/apt/sources.list.d/docker.list` | 菜单 2 项 7 选项 2（Docker 官方 APT 仓库路径，先备份后原子写入） | 失去官方 Docker APT 仓库源定义 |
+| `/etc/docker/daemon.json` | 菜单 2 项 7 选项 3（受控合并日志轮转上限，写前校验并备份，重载/重启失败自动回滚） | 恢复 Docker 默认无上限容器日志 |
 | `/etc/gai.conf` | 菜单 8 项 3（存在时先 `backup_file` 备份，临时文件原子替换） | 恢复 glibc 默认（IPv6 优先） |
 | `/etc/sysctl.d/99-swappiness.conf`、`/etc/fstab` | 菜单 7（Swap） | swap 持久化丢失 |
 | `/etc/sudoers.d/<用户>` | 菜单 4（开启先写同目录隐藏临时文件 `.tmp.*`、`visudo -cf` 预检通过后备份原子替换，再 `visudo -c` 与 `sudo_state` 复核，失败回滚；关闭或删户前 `backup_file` 并删除后 `visudo -c`） | sudo 免密关闭 |
@@ -108,7 +108,7 @@ graph TD
   3. 菜单 7：fstab 修改后 `findmnt --verify` 失败且修改前基线正常时，从备份自动恢复（另有停用前低内存防 OOM 闸门）。
   4. 菜单 9 项 9 → 备份中心白名单受控恢复（兼容同秒 `.[0-9]+` 顺延后缀：`01-hardening.conf`、`jail.local`、`99-1804-sshd.local`、`99-limit.conf`、`99-swappiness.conf`、`gai.conf`、`hosts`、`20auto-upgrades`、`51unattended-upgrades-1804`、`99-bbr.conf`、`daemon.json`）：写前做前置校验、临时快照与 `BK_ROOT` 归档备份，原子写盘后做服务/语法/值复查，失败即用临时快照即时回滚。
   5. 菜单 8 项 1 / 标准初始化第 8 步 → 写入 `/etc/sysctl.d/99-bbr.conf` 后 `sysctl -p` 或复查（`bbr` / `fq`）失败时，从临时快照自动回滚文件并尝试恢复原 sysctl 值。
-  6. 菜单 2 项 7 选项 4 → 写入 `/etc/docker/daemon.json` 后 JSON 语法校验或 `systemctl reload/restart docker` 失败时，从临时快照自动回滚并记审计日志。
+  6. 菜单 2 项 7 选项 3 → 写入 `/etc/docker/daemon.json` 后 JSON 语法校验或 `systemctl reload/restart docker` 失败时，从临时快照自动回滚并记审计日志。
 - **锁死预案**：云控制台/VNC → 还原备份 → `systemctl reload ssh`；最终防线是上机前的 Snapshot。
 
 ## 基础脚本的交互形态：单入口 TUI

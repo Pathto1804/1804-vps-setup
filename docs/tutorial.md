@@ -198,7 +198,7 @@ systemctl enable --now apt-daily.timer apt-daily-upgrade.timer
 
 ## 11. Docker（可选：菜单 2 项 7）
 
-标准初始化默认不安装 Docker。菜单 `2` → `7` 提供 4 种操作：① 国内推荐通过 [linuxmirrors](https://linuxmirrors.cn/docker.sh) 安装/升级（默认附加 `--close-firewall false` 并在执行后复查 UFW 与 SSH 端口规则）；② 仅更换镜像加速（`--only-registry`）；③ **海外推荐通过 Docker 官方 APT 仓库安装**（零第三方脚本，显式 GPG 公钥 + 标准源 + `apt-get`）；④ **配置容器默认日志轮转上限**（`/etc/docker/daemon.json`，防止日志撑爆根分区）。
+标准初始化默认不安装 Docker。菜单 `2` → `7` 提供 3 项标签前置的操作：① `【国内推荐】` 无参原生执行 [LinuxMirrors Docker 脚本](https://linuxmirrors.cn/docker.sh)（避免上游参数变更失配；交互中务必选择**不关闭防火墙**，执行后自动复查 UFW 与 SSH 端口规则；`--only-registry` 仅作顶部手动参考命令）；② `【海外推荐】` **通过 Docker 官方 APT 仓库安装 / 升级**（零第三方脚本，显式 GPG 公钥 + 标准源 + `apt-get`）；③ `【运维可选】` **配置容器默认日志轮转上限**（`/etc/docker/daemon.json`，防止日志撑爆根分区）。
 
 ```bash
 # 方式 A：Docker 官方 APT 仓库（Debian/Ubuntu，海外推荐）
@@ -209,8 +209,10 @@ chmod a+r /etc/apt/keyrings/docker.asc
 echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $(. /etc/os-release && echo "$VERSION_CODENAME") stable" > /etc/apt/sources.list.d/docker.list
 apt-get update && apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
 
-# 方式 B：LinuxMirrors 国内镜像（注意选不关闭防火墙）
-bash <(curl -fsSL https://linuxmirrors.cn/docker.sh) --source mirrors.aliyun.com --source-registry docker.1ms.run --install-latest true --close-firewall false
+# 方式 B：LinuxMirrors 国内镜像（原生交互，询问关闭防火墙时务必选「否」）
+bash <(curl -fsSL https://linuxmirrors.cn/docker.sh)
+# 仅更换镜像加速（可选手动参考）：
+# bash <(curl -fsSL https://linuxmirrors.cn/docker.sh) --only-registry
 
 # 安全提醒：加入 docker 组等价 root 权限；容器 -p 8080:80 会绕过 UFW 暴露公网；仅本机访问请绑 -p 127.0.0.1:8080:80
 ```
