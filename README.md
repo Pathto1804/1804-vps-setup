@@ -120,11 +120,11 @@ ComfyUI 基础包：`git curl wget vim build-essential tmux htop ca-certificates
 
 三个脚本均支持 `--version` 与 `--help`（无需 `root` 或交互终端即可查看版本号与用法）。
 
-生产或高安全要求场景（尤其是通过第三方加速站中转下载时），建议将链接中的 `main` 替换为具体 Release Tag（如 `v0.1.0`），或先下载脚本与对应 Release 的 `SHA256SUMS` 校验无误后再执行：
+生产或高安全要求场景（尤其是通过第三方加速站中转下载时），建议将链接中的 `main` 替换为具体 Release Tag（如 `v0.2.0`），或先下载脚本与对应 Release 的 `SHA256SUMS` 校验无误后再执行：
 
 ```bash
-curl -fsSLO https://github.com/Pathto1804/1804-vps-setup/releases/download/v0.1.0/00-tui.sh
-curl -fsSLO https://github.com/Pathto1804/1804-vps-setup/releases/download/v0.1.0/SHA256SUMS
+curl -fsSLO https://github.com/Pathto1804/1804-vps-setup/releases/download/v0.2.0/00-tui.sh
+curl -fsSLO https://github.com/Pathto1804/1804-vps-setup/releases/download/v0.2.0/SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS && bash 00-tui.sh
 ```
 
